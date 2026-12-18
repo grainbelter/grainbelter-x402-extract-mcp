@@ -1,6 +1,7 @@
 # x402-extract-mcp (`https://ai-agentz.com`)
 
 [![x402-extract-mcp MCP connector](https://glama.ai/mcp/connectors/com.ai-agentz/x402-extract-mcp/badges/score.svg)](https://glama.ai/mcp/connectors/com.ai-agentz/x402-extract-mcp)
+[![grainbelter/grainbelter-x402-extract-mcp MCP server](https://glama.ai/mcp/servers/grainbelter/grainbelter-x402-extract-mcp/badges/score.svg)](https://glama.ai/mcp/servers/grainbelter/grainbelter-x402-extract-mcp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Network: Base Mainnet](https://img.shields.io/badge/x402_v2-Base_Mainnet_(eip155:8453)-0052FF.svg)](https://ai-agentz.com/.well-known/x402)
 
@@ -15,10 +16,11 @@ Every paid request enforces **Zero-Debit-on-Failure**:
 
 ## Try Online on Glama
 
-Browse our live hosted MCP connector listing on Glama: **[x402-extract-mcp on Glama](https://glama.ai/mcp/connectors/com.ai-agentz/x402-extract-mcp)**
+Browse our live listings on Glama:
+- **Open-Source MCP Server Listing:** [grainbelter/grainbelter-x402-extract-mcp on Glama](https://glama.ai/mcp/servers/grainbelter/grainbelter-x402-extract-mcp)
+- **Hosted MCP Connector (`https://ai-agentz.com/mcp`):** [com.ai-agentz/x402-extract-mcp on Glama](https://glama.ai/mcp/connectors/com.ai-agentz/x402-extract-mcp)
 
-- Inspect all 12 tool definitions, input/output schemas, and live quality score
-- Test the live `https://ai-agentz.com/mcp` endpoint directly in your browser using [Glama MCP Inspector](https://glama.ai/mcp/inspector)
+You can browse all 12 tool definitions, inspect their quality score, and test the server online using [Glama MCP Inspector](https://glama.ai/mcp/inspector).
 
 ---
 
