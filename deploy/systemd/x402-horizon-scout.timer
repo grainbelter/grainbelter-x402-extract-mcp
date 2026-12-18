@@ -1,0 +1,13 @@
+[Unit]
+Description=Run x402-extract-mcp HorizonScout Pre-Emptive Troubleshooter every 30 minutes (and 7:20 AM CST)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=30min
+OnCalendar=*-*-* 07:20:00 America/Chicago
+RandomizedDelaySec=30
+Persistent=true
+Unit=x402-horizon-scout.service
+
+[Install]
+WantedBy=timers.target

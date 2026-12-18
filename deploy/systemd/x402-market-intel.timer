@@ -1,0 +1,11 @@
+[Unit]
+Description=Run x402-extract-mcp Market & Competitive Intelligence Strategist daily at 7:25 AM CST
+
+[Timer]
+OnCalendar=*-*-* 07:25:00 America/Chicago
+RandomizedDelaySec=45
+Persistent=true
+Unit=x402-market-intel.service
+
+[Install]
+WantedBy=timers.target

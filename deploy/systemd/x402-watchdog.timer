@@ -1,0 +1,12 @@
+[Unit]
+Description=Run x402-extract-mcp Zero-Token Health & Auto-Heal Watchdog every 2 minutes
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=2min
+AccuracySec=15s
+Persistent=true
+Unit=x402-watchdog.service
+
+[Install]
+WantedBy=timers.target

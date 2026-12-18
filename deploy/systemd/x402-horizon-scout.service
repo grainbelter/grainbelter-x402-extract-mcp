@@ -1,0 +1,26 @@
+[Unit]
+Description=x402-extract-mcp HorizonScout 4-Step-Ahead Pre-Emptive Troubleshooter
+After=network-online.target ollama.service x402-extract-mcp.service caddy.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/x402-extract-mcp
+EnvironmentFile=-/opt/x402-extract-mcp/.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/x402-extract-mcp/.venv/bin/python -m swarm.horizon_scout --db /opt/x402-extract-mcp/finance/ledger.db --auto-fix --persist
+PrivateTmp=true
+ProtectHome=true
+NoNewPrivileges=true
+InaccessiblePaths=-/etc/x402-treasury.env -/etc/x402-mcp-registry.pem
+ReadOnlyPaths=/opt/x402-extract-mcp/benchmarks
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+TimeoutStartSec=60
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=x402-horizon-scout

@@ -1,0 +1,24 @@
+[Unit]
+Description=x402-extract-mcp Stage 2 60/30/10 Treasury Sweep
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Root-only execution isolates SWARM_RECEIVER_PRIVATE_KEY in /etc/x402-treasury.env (chmod 600) away from x402swarm worker/API processes.
+User=root
+Group=root
+WorkingDirectory=/opt/x402-extract-mcp
+EnvironmentFile=/opt/x402-extract-mcp/.env
+Environment=TREASURY_ENV_FILE=/etc/x402-treasury.env
+# Safe default: --dry-run. Flip to --live only after verifying TREASURY_COLD_WALLET_ADDRESS, MAX_SINGLE_RUN_OUTFLOW_ATOMIC, and /etc/x402-treasury.env (chmod 600).
+ExecStart=/opt/x402-extract-mcp/.venv/bin/python -m finance.treasury_sweep --dry-run --sweep-referrals
+ExecStartPost=-/usr/bin/chown -R x402swarm:x402swarm /opt/x402-extract-mcp/finance
+TimeoutStartSec=120
+
+# Security Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/x402-extract-mcp/finance

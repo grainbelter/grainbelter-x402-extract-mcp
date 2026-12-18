@@ -1,0 +1,28 @@
+[Unit]
+Description=x402-extract-mcp Zero-Token 8:00 AM CST Morning Briefing Emailer
+After=network-online.target x402-growth-strategist.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=x402swarm
+Group=x402swarm
+WorkingDirectory=/opt/x402-extract-mcp
+EnvironmentFile=/etc/x402-email.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/x402-extract-mcp/.venv/bin/python /opt/x402-extract-mcp/scripts/send_morning_briefing_email.py --db /opt/x402-extract-mcp/finance/ledger.db
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/x402-extract-mcp/finance
+ReadOnlyPaths=/opt/x402-extract-mcp/benchmarks
+InaccessiblePaths=-/etc/x402-treasury.env -/etc/x402-mcp-registry.pem
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+TimeoutStartSec=45
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=x402-morning-email

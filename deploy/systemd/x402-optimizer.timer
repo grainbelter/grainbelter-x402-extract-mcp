@@ -1,0 +1,11 @@
+[Unit]
+Description=Run x402-extract-mcp Evolutionary Prompt Optimizer hourly
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=120
+Persistent=true
+Unit=x402-optimizer.service
+
+[Install]
+WantedBy=timers.target

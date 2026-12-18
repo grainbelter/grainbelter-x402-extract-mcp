@@ -1,0 +1,65 @@
+[
+  {
+    "id": "product_card_v1",
+    "instruction": "Extract product_name, numeric price_usd, and boolean in_stock from the page.",
+    "html": "<!doctype html><html><head><title>Helios Micro-Router</title><script>var junk=999;</script></head><body><nav>Home | Cart</nav><main><h1>Helios Micro-Router</h1><p>Price: 129.95 USD</p><p>Status: In stock</p></main><footer>Footer</footer></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "product_name": {"type": "string", "minLength": 1},
+        "price_usd": {"type": "number", "minimum": 0},
+        "in_stock": {"type": "boolean"}
+      },
+      "required": ["product_name", "price_usd", "in_stock"],
+      "additionalProperties": false
+    },
+    "expected_fields": {
+      "product_name": "Helios Micro-Router",
+      "price_usd": 129.95,
+      "in_stock": true
+    }
+  },
+  {
+    "id": "pricing_table_v1",
+    "instruction": "Extract the Pro tier name, monthly_usd number, and requests_per_min integer.",
+    "html": "<html><body><main><h2>API Pricing</h2><table><tr><th>Tier</th><th>Monthly USD</th><th>Rate Limit</th></tr><tr><td>Pro</td><td>49</td><td>600</td></tr></table></main></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "tier": {"type": "string", "minLength": 1},
+        "monthly_usd": {"type": "number", "minimum": 0},
+        "requests_per_min": {"type": "integer", "minimum": 1}
+      },
+      "required": ["tier", "monthly_usd", "requests_per_min"],
+      "additionalProperties": false
+    },
+    "expected_fields": {
+      "tier": "Pro",
+      "monthly_usd": 49,
+      "requests_per_min": 600
+    }
+  },
+  {
+    "id": "release_metadata_v1",
+    "instruction": "Extract package name, semver version string, and boolean is_lts.",
+    "html": "<html><body><article><h1>x402-core</h1><p>Version: 2.1.0</p><p>Long-Term Support (LTS): No</p></article></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "package": {"type": "string", "minLength": 1},
+        "version": {"type": "string", "minLength": 1},
+        "is_lts": {"type": "boolean"}
+      },
+      "required": ["package", "version", "is_lts"],
+      "additionalProperties": false
+    },
+    "expected_fields": {
+      "package": "x402-core",
+      "version": "2.1.0",
+      "is_lts": false
+    }
+  }
+]

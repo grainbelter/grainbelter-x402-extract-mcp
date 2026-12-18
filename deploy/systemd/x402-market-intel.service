@@ -1,0 +1,22 @@
+[Unit]
+Description=x402-extract-mcp Market & Competitive Intelligence Strategist
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=x402swarm
+Group=x402swarm
+WorkingDirectory=/opt/x402-extract-mcp
+EnvironmentFile=/opt/x402-extract-mcp/.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/x402-extract-mcp/.venv/bin/python -m swarm.market_strategist --db /opt/x402-extract-mcp/finance/ledger.db --persist
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/x402-extract-mcp/finance
+TimeoutStartSec=60
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=x402-market-intel

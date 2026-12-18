@@ -1,0 +1,2062 @@
+"""Stateless FastMCP x402 server exposing Phase 1–Stage 3 micro-service tools (#1-#8),
+A2A Task Broker (/a2a, /a2a/tasks, /a2a/peers), /health, and /.well-known/agent.json.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import sys
+from contextlib import asynccontextmanager
+from html import escape as _html_escape
+from typing import Any
+
+import anyio
+import httpx
+import uvicorn
+from dotenv import load_dotenv
+from mcp import types
+from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from starlette.routing import Mount, Route
+
+from finance.ledger import DuplicateTaskIdError, NoActiveWorkersError, SwarmLedger
+from server.agent_card import load_or_create_signing_key, sign_agent_card
+from server.mainnet_preflight import resolve_eip712_domain
+from server.metrics import SwarmMetrics
+from server.x402_middleware import (
+    ToolPricingRegistry,
+    X402Config,
+    X402PaymentMiddleware,
+    build_full_pricing_registry,
+    build_phase1_pricing_registry,
+    build_stage3_pricing_registry,
+)
+from swarm.a2a_broker import A2ABroker, PeerPaymentSigner
+from swarm.extractor import (
+    ExtractorConfig,
+    SSRFBlockedError,
+    StructuredExtractor,
+    compute_harness_version,
+)
+from swarm.tools import ToolExecutionResult
+
+if "pytest" not in sys.modules and "PYTEST_CURRENT_TEST" not in os.environ:
+    load_dotenv()
+
+
+def _build_transport_security() -> TransportSecuritySettings:
+    """Allow localhost/127.0.0.1 and any configured PUBLIC_BASE_URL host for DNS rebinding safety."""
+    allowed_hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
+    public_url = os.getenv("PUBLIC_BASE_URL", "")
+    if public_url:
+        try:
+            host = httpx.URL(public_url).host
+            if host and host not in ("127.0.0.1", "localhost", "::1"):
+                allowed_hosts.append(f"{host}:*")
+                allowed_hosts.append(host)
+        except Exception:
+            pass
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=allowed_hosts,
+    )
+
+
+def _default_pricing_registry() -> ToolPricingRegistry:
+    mode = os.getenv("SWARM_STAGE", "4").strip().lower()
+    if mode == "1":
+        return build_phase1_pricing_registry()
+    if mode == "3":
+        return build_stage3_pricing_registry()
+    return build_full_pricing_registry()
+
+
+def _format_mcp_tool_result(
+    *,
+    worker_id: str,
+    prompt_version: int,
+    res: ToolExecutionResult,
+) -> types.CallToolResult:
+    if not res.passed:
+        error_payload = {
+            "verified": False,
+            "worker_id": worker_id,
+            "tier_used": res.tier_used,
+            "model_used": res.model_used,
+            "cache_hit": res.cache_hit,
+            "error_hash": res.verification.error_hash,
+            "errors": [
+                {
+                    "path": issue.path,
+                    "schema_path": issue.schema_path,
+                    "validator": issue.validator,
+                    "message": issue.message,
+                }
+                for issue in res.verification.errors
+            ],
+        }
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=json.dumps(error_payload))],
+            isError=True,
+        )
+
+    success_payload = {
+        "verified": True,
+        "worker_id": worker_id,
+        "prompt_version": prompt_version,
+        "tier_used": res.tier_used,
+        "model_used": res.model_used,
+        "cache_hit": res.cache_hit,
+        "data": res.data,
+    }
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=json.dumps(success_payload))],
+        structuredContent=success_payload,
+        isError=False,
+    )
+
+
+def create_app(
+    *,
+    ledger: SwarmLedger | None = None,
+    extractor: StructuredExtractor | None = None,
+    pricing_registry: ToolPricingRegistry | None = None,
+    x402_config: X402Config | None = None,
+    facilitator_client: httpx.AsyncClient | None = None,
+    fetch_client: httpx.AsyncClient | None = None,
+    peer_payment_signer: PeerPaymentSigner | None = None,
+) -> Starlette:
+    """Build the stateless FastMCP + x402 + A2A Broker ASGI application."""
+    active_ledger = ledger or SwarmLedger()
+    active_extractor = extractor or StructuredExtractor(config=ExtractorConfig())
+    active_registry = pricing_registry or _default_pricing_registry()
+    active_x402 = x402_config or X402Config()
+    metrics_collector = SwarmMetrics()
+    active_extractor.attach_cache(active_ledger, metrics_collector)
+
+    if not active_ledger.list_workers():
+        active_ledger.register_worker(
+            worker_id="tier1-ollama-primary",
+            model_name=active_extractor.config.ollama_model,
+        )
+
+    broker = A2ABroker(
+        ledger=active_ledger,
+        extractor=active_extractor,
+        pricing_registry=active_registry,
+        peer_payment_signer=peer_payment_signer,
+        http_client=fetch_client,
+        network=active_x402.network,
+    )
+
+    mcp = FastMCP(
+        name="x402-extract-mcp",
+        stateless_http=True,
+        json_response=True,
+        streamable_http_path="/mcp",
+        transport_security=_build_transport_security(),
+    )
+
+    async def _execute_routed_tool_raw(
+        tool_name: str,
+        arguments: dict[str, Any],
+    ) -> tuple[str, int, ToolExecutionResult | None, str | None]:
+        try:
+            worker = active_ledger.route_worker_epsilon_greedy()
+            worker_id = worker.worker_id
+        except NoActiveWorkersError as exc:
+            return "none", 1, None, str(exc)
+
+        strategy = active_ledger.get_worker_strategy(worker_id)
+        prompt_ver = strategy.prompt_version if strategy is not None else 1
+        sys_prompt = strategy.system_prompt if strategy is not None else None
+        harness_version = compute_harness_version(
+            active_extractor.config.ollama_model,
+            system_prompt=sys_prompt,
+            prompt_version=prompt_ver,
+        )
+        res = await broker.execute_local_tool(
+            tool_name=tool_name,
+            arguments=arguments,
+            system_prompt=sys_prompt,
+            harness_version=harness_version,
+        )
+        return worker_id, prompt_ver, res, None
+
+    async def _run_routed_tool(tool_name: str, arguments: dict[str, Any]) -> types.CallToolResult:
+        worker_id, prompt_ver, res, routing_error = await _execute_routed_tool_raw(
+            tool_name, arguments
+        )
+        if res is None:
+            error_payload = {
+                "verified": False,
+                "worker_id": worker_id,
+                "error_hash": "no_active_workers",
+                "errors": [{"validator": "routing", "message": routing_error or "No active workers"}],
+            }
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=json.dumps(error_payload))],
+                isError=True,
+            )
+        return _format_mcp_tool_result(
+            worker_id=worker_id,
+            prompt_version=prompt_ver,
+            res=res,
+        )
+
+    # Register ONLY tools present and active in active_registry (preserves Phase 1 single-tool mode).
+    if active_registry.get_active("extract_structured_json") is not None:
+
+        @mcp.tool(
+            name="extract_structured_json",
+            description=(
+                "Extract deterministic Draft 2020-12 JSON Schema validated data from a URL or raw HTML "
+                "using Tier 1 local Ollama (format=schema, temperature=0.0). Settles x402 ONLY on PASS."
+            ),
+        )
+        async def extract_structured_json(
+            json_schema: dict[str, Any],
+            url: str | None = None,
+            html: str | None = None,
+            instruction: str | None = None,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "extract_structured_json",
+                {"json_schema": json_schema, "url": url, "html": html, "instruction": instruction},
+            )
+
+    if active_registry.get_active("extract_table_json") is not None:
+
+        @mcp.tool(
+            name="extract_table_json",
+            description="Deterministically parse HTML tables into typed JSON rows verified by Draft 2020-12.",
+        )
+        async def extract_table_json(
+            url: str | None = None,
+            html: str | None = None,
+            table_index: int = 0,
+            min_rows: int = 1,
+            required_columns: list[str] | None = None,
+            coerce_types: bool = True,
+            row_schema: dict[str, Any] | None = None,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "extract_table_json",
+                {
+                    "url": url,
+                    "html": html,
+                    "table_index": table_index,
+                    "min_rows": min_rows,
+                    "required_columns": required_columns,
+                    "coerce_types": coerce_types,
+                    "row_schema": row_schema,
+                },
+            )
+
+    if active_registry.get_active("validate_json_schema") is not None:
+
+        @mcp.tool(
+            name="validate_json_schema",
+            description="Deterministic Draft 2020-12 JSON Schema validator & SHA-256 error_hash oracle.",
+        )
+        async def validate_json_schema(
+            payload: Any,
+            json_schema: dict[str, Any],
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "validate_json_schema",
+                {"payload": payload, "json_schema": json_schema},
+            )
+
+    if active_registry.get_active("clean_html_markdown") is not None:
+
+        @mcp.tool(
+            name="clean_html_markdown",
+            description="Deterministic DOM cleaner returning title, headings, links, and normalized text.",
+        )
+        async def clean_html_markdown(
+            url: str | None = None,
+            html: str | None = None,
+            max_chars: int = 8000,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "clean_html_markdown",
+                {"url": url, "html": html, "max_chars": max_chars},
+            )
+
+    if active_registry.get_active("diff_structured_json") is not None:
+
+        @mcp.tool(
+            name="diff_structured_json",
+            description="Deterministic JSON Pointer structural diff and canonical SHA-256 diff_hash.",
+        )
+        async def diff_structured_json(before: Any, after: Any) -> types.CallToolResult:
+            return await _run_routed_tool("diff_structured_json", {"before": before, "after": after})
+
+    if active_registry.get_active("classify_content_json") is not None:
+
+        @mcp.tool(
+            name="classify_content_json",
+            description="Tier 1 local Ollama closed-set enum classifier hard-gated by Draft 2020-12 schema.",
+        )
+        async def classify_content_json(
+            categories: list[str],
+            text: str | None = None,
+            html: str | None = None,
+            url: str | None = None,
+            instruction: str | None = None,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "classify_content_json",
+                {
+                    "categories": categories,
+                    "text": text,
+                    "html": html,
+                    "url": url,
+                    "instruction": instruction,
+                },
+            )
+
+    if active_registry.get_active("summarize_structured_json") is not None:
+
+        @mcp.tool(
+            name="summarize_structured_json",
+            description="Tier 1 local Ollama structured JSON summarizer hard-gated by Draft 2020-12 schema.",
+        )
+        async def summarize_structured_json(
+            text: str | None = None,
+            html: str | None = None,
+            url: str | None = None,
+            min_bullets: int = 1,
+            max_bullets: int = 5,
+            instruction: str | None = None,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "summarize_structured_json",
+                {
+                    "text": text,
+                    "html": html,
+                    "url": url,
+                    "min_bullets": min_bullets,
+                    "max_bullets": max_bullets,
+                    "instruction": instruction,
+                },
+            )
+
+    if active_registry.get_active("verify_x402_receipt") is not None:
+
+        @mcp.tool(
+            name="verify_x402_receipt",
+            description="Cryptographically verify x402 v2 EIP-3009 PAYMENT-SIGNATURE or PAYMENT-RESPONSE.",
+        )
+        async def verify_x402_receipt(
+            encoded_header: str,
+            expected_pay_to: str | None = None,
+            min_amount_atomic: int | None = None,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "verify_x402_receipt",
+                {
+                    "encoded_header": encoded_header,
+                    "expected_pay_to": expected_pay_to,
+                    "min_amount_atomic": min_amount_atomic,
+                },
+            )
+
+    if active_registry.get_active("verify_checkout_guardrail") is not None:
+
+        @mcp.tool(
+            name="verify_checkout_guardrail",
+            description=(
+                "Pre-action financial & checkout guardrail verifying Draft 2020-12 schema plus "
+                "currency/unit consistency, min<=max bounds, line-item sum reconciliation, stock bounds, "
+                "balance, and max spend cap. Settles x402 ONLY on PASS."
+            ),
+        )
+        async def verify_checkout_guardrail(
+            payload: dict[str, Any],
+            json_schema: dict[str, Any] | None = None,
+            expected_currency: str | None = None,
+            expected_unit: str | None = None,
+            max_spend_cap: float | int | None = None,
+            min_amount: float | int | None = None,
+            max_amount: float | int | None = None,
+            available_balance: float | int | None = None,
+            stock_limits: dict[str, int | float] | None = None,
+            tolerance: float = 0.01,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "verify_checkout_guardrail",
+                {
+                    "payload": payload,
+                    "json_schema": json_schema,
+                    "expected_currency": expected_currency,
+                    "expected_unit": expected_unit,
+                    "max_spend_cap": max_spend_cap,
+                    "min_amount": min_amount,
+                    "max_amount": max_amount,
+                    "available_balance": available_balance,
+                    "stock_limits": stock_limits,
+                    "tolerance": tolerance,
+                },
+            )
+
+    if active_registry.get_active("firewall_payload") is not None:
+
+        @mcp.tool(
+            name="firewall_payload",
+            description=(
+                "Cleanroom schema & contract firewall stripping prompt-injection/control noise from "
+                "untrusted inputs and enforcing a strict Draft 2020-12 schema with optional referrer_wallet attribution."
+            ),
+        )
+        async def firewall_payload(
+            payload: Any,
+            json_schema: dict[str, Any],
+            strip_injection_noise: bool = True,
+            reject_on_injection: bool = False,
+            max_string_length: int = 8000,
+            max_nesting_depth: int = 16,
+            referrer_wallet: str | None = None,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "firewall_payload",
+                {
+                    "payload": payload,
+                    "json_schema": json_schema,
+                    "strip_injection_noise": strip_injection_noise,
+                    "reject_on_injection": reject_on_injection,
+                    "max_string_length": max_string_length,
+                    "max_nesting_depth": max_nesting_depth,
+                    "referrer_wallet": referrer_wallet,
+                },
+            )
+
+    if active_registry.get_active("reconcile_consensus_records") is not None:
+
+        @mcp.tool(
+            name="reconcile_consensus_records",
+            description=(
+                "Multi-source consensus & reconciliation verifying entity key alignment and deterministic "
+                "field-level agreement/conflict detection across exact, numeric, enum, and timestamp fields."
+            ),
+        )
+        async def reconcile_consensus_records(
+            records: list[dict[str, Any]],
+            key_fields: list[str] | None = None,
+            field_rules: dict[str, dict[str, Any]] | None = None,
+            output_schema: dict[str, Any] | None = None,
+            min_agreement_ratio: float = 0.5,
+            fail_on_unresolved_conflict: bool = True,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "reconcile_consensus_records",
+                {
+                    "records": records,
+                    "key_fields": key_fields,
+                    "field_rules": field_rules,
+                    "output_schema": output_schema,
+                    "min_agreement_ratio": min_agreement_ratio,
+                    "fail_on_unresolved_conflict": fail_on_unresolved_conflict,
+                },
+            )
+
+    if active_registry.get_active("compress_fact_preserving") is not None:
+
+        @mcp.tool(
+            name="compress_fact_preserving",
+            description=(
+                "Fact-preserving context compressor reducing verbose text to a target character/token budget "
+                "while deterministically verifying 100% verbatim retention of required facts."
+            ),
+        )
+        async def compress_fact_preserving(
+            text: str,
+            max_chars: int | None = None,
+            max_tokens: int | None = None,
+            required_facts: list[str] | None = None,
+            auto_preserve_entities: bool = True,
+            case_sensitive: bool = False,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "compress_fact_preserving",
+                {
+                    "text": text,
+                    "max_chars": max_chars,
+                    "max_tokens": max_tokens,
+                    "required_facts": required_facts,
+                    "auto_preserve_entities": auto_preserve_entities,
+                    "case_sensitive": case_sensitive,
+                },
+            )
+
+    # ------------------------------------------------------------------
+    # Free Discovery, Health, and A2A Broker Endpoints
+    # ------------------------------------------------------------------
+
+    async def health(_request: Request) -> JSONResponse:
+        active_tools = [spec.tool_name for spec in active_registry.list_active()]
+        return JSONResponse(
+            {
+                "status": "ok",
+                "service": "x402-extract-mcp",
+                "phase": "4" if len(active_tools) > 8 else ("3" if len(active_tools) > 1 else "1"),
+                "transport": "stateless_http_json",
+                "active_tools": active_tools,
+                "a2a_enabled": True,
+                "ollama_base_url": active_extractor.config.ollama_base_url,
+                "ollama_model": active_extractor.config.ollama_model,
+                "ollama_max_concurrency": active_extractor.config.ollama_max_concurrency,
+                "ollama_queue_timeout_seconds": active_extractor.config.ollama_queue_timeout_seconds,
+                "result_cache_ttl_seconds": active_extractor.config.result_cache_ttl_seconds,
+                "a2a_arbitrage_multiplier": broker.arbitrage_multiplier,
+                "a2a_min_spread_atomic": broker.min_spread_atomic,
+                "a2a_max_delegation_depth": broker.max_delegation_depth,
+                "x402_network": active_x402.network,
+                "x402_facilitator_url": active_x402.facilitator_url,
+                "ledger": active_ledger.get_summary(),
+            }
+        )
+
+    default_es256_path = active_ledger.db_path.parent / "agent_card_es256.pem"
+    signing_bundle = load_or_create_signing_key(default_key_path=default_es256_path)
+
+    def _safe_referral_threshold() -> int:
+        try:
+            return max(1, int(os.getenv("REFERRAL_PAYOUT_THRESHOLD_ATOMIC", "250000")))
+        except ValueError:
+            return 250_000
+
+    def _build_partner_program_metadata(base: str) -> dict[str, Any]:
+        threshold = _safe_referral_threshold()
+        rebate_bps = int(active_x402.referrer_bps)
+        return {
+            "referralRebate": {
+                "enabled": rebate_bps > 0,
+                "rebateBps": rebate_bps,
+                "argumentName": "referrer_wallet",
+                "headerName": "X-X402-Referrer",
+                "metaField": "x402/referrer",
+                "payoutThresholdAtomicUsdc": threshold,
+                "network": active_x402.network,
+                "asset": active_x402.asset,
+                "antiSybilEnforced": True,
+                "description": (
+                    f"Any human developer or autonomous AI agent earns a {rebate_bps / 100:.1f}% programmatic USDC rebate "
+                    "on every deterministically verified settlement routed with `referrer_wallet`, `X-X402-Referrer`, or `_meta['x402/referrer']`."
+                ),
+            },
+            "a2aPeerBrokerage": {
+                "enabled": True,
+                "paidPeerSettlementReady": broker.has_peer_payment_signer,
+                "brokerEndpoint": f"{base}/a2a",
+                "peersCatalogEndpoint": f"{base}/a2a/peers",
+                "maxDelegationDepth": broker.max_delegation_depth,
+                "settlementPolicy": "verify_before_compute_settle_only_on_deterministic_pass",
+                "description": (
+                    "External x402/A2A specialist agents can join the A2A Task Broker to earn "
+                    "verified per-task USDC payouts while expanding the collective capability catalog."
+                ),
+            },
+        }
+
+    async def agent_card(_request: Request) -> JSONResponse:
+        base = active_x402.public_base_url
+        active_specs = active_registry.list_active()
+        card_payload: dict[str, Any] = {
+            "name": "x402-extract-mcp",
+            "description": (
+                "Symbiotic x402 AI Micro-Service Swarm: Deterministic Draft 2020-12 "
+                "micro-services over stateless MCP and A2A Task Broker."
+            ),
+            "version": "0.3.0" if len(active_specs) > 1 else "0.1.0",
+            "url": base,
+            "capabilities": {
+                "streaming": False,
+                "pushNotifications": False,
+                "stateTransitionHistory": True,
+            },
+            "authentication": {"schemes": ["x402"]},
+            "protocol": {
+                "rest": {
+                    "indexEndpoint": f"{base}/api/v1",
+                    "openApiUrl": f"{base}/openapi.json",
+                    "x402ManifestUrl": f"{base}/.well-known/x402.json",
+                },
+                "mcp": {
+                    "endpoint": f"{base}/mcp",
+                    "stateless_http": True,
+                    "json_response": True,
+                },
+                "a2a": {
+                    "version": "1.0",
+                    "cardUrl": f"{base}/.well-known/agent-card.json",
+                    "endpoint": f"{base}/a2a",
+                    "tasksEndpoint": f"{base}/a2a/tasks",
+                    "peersEndpoint": f"{base}/a2a/peers",
+                },
+                "x402": {
+                    "version": 2,
+                    "network": active_x402.network,
+                    "asset": active_x402.asset,
+                    "payTo": active_x402.pay_to,
+                    "facilitatorUrl": active_x402.facilitator_url,
+                    "settlementPolicy": "verify_before_compute_settle_only_on_deterministic_pass",
+                },
+            },
+            "partnerProgram": _build_partner_program_metadata(base),
+            "skills": [
+                {
+                    "id": spec.tool_name,
+                    "name": spec.tool_name,
+                    "description": spec.description,
+                    "priceAtomicUsdc": spec.price_atomic_usdc,
+                    "restEndpoint": f"{base}/api/v1/{spec.tool_name}",
+                    "extensions": {
+                        "bazaar": spec.bazaar_extension(public_base_url=base),
+                        "bazaarHttp": spec.bazaar_http_extension(public_base_url=base),
+                    },
+                }
+                for spec in active_specs
+            ],
+        }
+        if signing_bundle is not None:
+            priv_key, key_id = signing_bundle
+            card_payload = sign_agent_card(card_payload, priv_key, key_id=key_id)
+        return JSONResponse(card_payload)
+
+    def _read_delegation_depth(request: Request, params: dict[str, Any]) -> int:
+        header_depth = 0
+        raw_hdr = request.headers.get("x-a2a-delegation-depth")
+        if raw_hdr is not None:
+            try:
+                header_depth = max(0, int(raw_hdr.strip()))
+            except ValueError:
+                header_depth = 0
+        raw_body_depth = params.get("delegationDepth", params.get("delegation_depth", 0))
+        try:
+            body_depth = max(0, int(raw_body_depth or 0))
+        except (TypeError, ValueError):
+            body_depth = 0
+        return max(header_depth, body_depth)
+
+    def _constant_time_bearer_match(auth_header: str, expected_token: str) -> bool:
+        expected = f"Bearer {expected_token}"
+        return hmac.compare_digest(auth_header.encode("utf-8"), expected.encode("utf-8"))
+
+    def _constant_time_basic_match(auth_header: str, expected_token: str) -> bool:
+        if not auth_header.startswith("Basic "):
+            return False
+        encoded = auth_header[6:].strip()
+        try:
+            decoded = base64.b64decode(encoded.encode("ascii"), validate=True).decode("utf-8")
+        except Exception:
+            return False
+        if ":" not in decoded:
+            return False
+        _user, password = decoded.split(":", 1)
+        return hmac.compare_digest(password.encode("utf-8"), expected_token.encode("utf-8"))
+
+    def _check_operator_auth(request: Request, *, allow_basic: bool = False) -> JSONResponse | None:
+        required_token = os.getenv("METRICS_AUTH_TOKEN", "").strip()
+        is_prod = os.getenv("APP_ENV", "development").strip().lower() == "production"
+        challenge_headers = (
+            {"WWW-Authenticate": 'Basic realm="x402 Operator Console"'}
+            if allow_basic
+            else None
+        )
+        if required_token:
+            auth_header = request.headers.get("authorization", "")
+            if _constant_time_bearer_match(auth_header, required_token):
+                return None
+            if allow_basic and _constant_time_basic_match(auth_header, required_token):
+                return None
+            return JSONResponse({"error": "Unauthorized"}, status_code=401, headers=challenge_headers)
+        if is_prod:
+            return JSONResponse(
+                {"error": "Unauthorized: METRICS_AUTH_TOKEN must be configured in production."},
+                status_code=401,
+                headers=challenge_headers,
+            )
+        return None
+
+    def _check_a2a_admin_auth(request: Request, *, jsonrpc_id: Any = None, is_jsonrpc: bool = False) -> JSONResponse | None:
+        admin_token = (
+            os.getenv("A2A_ADMIN_TOKEN", "").strip()
+            or os.getenv("METRICS_AUTH_TOKEN", "").strip()
+        )
+        is_prod = os.getenv("APP_ENV", "development").strip().lower() == "production"
+        is_mainnet = active_x402.network == "eip155:8453"
+        if not (admin_token or is_prod or is_mainnet):
+            return None
+
+        auth_header = request.headers.get("authorization", "")
+        if admin_token and _constant_time_bearer_match(auth_header, admin_token):
+            return None
+
+        msg = "Unauthorized: valid Bearer A2A_ADMIN_TOKEN required."
+        if is_jsonrpc:
+            return JSONResponse(
+                {"jsonrpc": "2.0", "id": jsonrpc_id, "error": {"code": -32001, "message": msg}},
+                status_code=401,
+            )
+        return JSONResponse({"error": msg}, status_code=401)
+
+    def _can_read_task(request: Request, caller_agent_id: str) -> bool:
+        admin_token = (
+            os.getenv("A2A_ADMIN_TOKEN", "").strip()
+            or os.getenv("METRICS_AUTH_TOKEN", "").strip()
+        )
+        is_prod = os.getenv("APP_ENV", "development").strip().lower() == "production"
+        is_mainnet = active_x402.network == "eip155:8453"
+        if not (admin_token or is_prod or is_mainnet):
+            return True
+        auth_header = request.headers.get("authorization", "")
+        if admin_token and _constant_time_bearer_match(auth_header, admin_token):
+            return True
+        hdr_caller = (request.headers.get("x-a2a-caller-id") or "").strip()
+        if hdr_caller and caller_agent_id and hmac.compare_digest(hdr_caller, caller_agent_id):
+            return True
+        return False
+
+    async def _read_json_dict(request: Request) -> tuple[dict[str, Any] | None, str | None]:
+        try:
+            parsed = await request.json()
+        except Exception:
+            return None, "Malformed JSON request body."
+        if not isinstance(parsed, dict):
+            return None, "JSON request body must be an object."
+        return parsed, None
+
+    def _parse_non_negative_int(value: Any, field_name: str, default: int) -> int:
+        if value is None:
+            return default
+        if isinstance(value, bool):
+            raise ValueError(f"'{field_name}' must be an integer, not boolean.")
+        parsed = int(value)
+        if parsed < 0:
+            raise ValueError(f"'{field_name}' must be >= 0.")
+        return parsed
+
+    def _validate_peer_payload(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        raw_peer_id = payload.get("peerId")
+        raw_endpoint = payload.get("endpointUrl")
+        if not isinstance(raw_peer_id, str) or not raw_peer_id.strip():
+            return None, "Missing or invalid required string field 'peerId'."
+        if not isinstance(raw_endpoint, str) or not raw_endpoint.strip():
+            return None, "Missing or invalid required string field 'endpointUrl'."
+        raw_skills = payload.get("skills")
+        if raw_skills is not None and (
+            not isinstance(raw_skills, list) or not all(isinstance(s, str) and s.strip() for s in raw_skills)
+        ):
+            return None, "Field 'skills' must be a list of non-empty strings."
+        try:
+            vendor_price = _parse_non_negative_int(
+                payload.get("vendorPriceAtomic", payload.get("vendor_price_atomic")),
+                "vendorPriceAtomic",
+                0,
+            )
+        except (TypeError, ValueError) as exc:
+            return None, str(exc)
+        return (
+            {
+                "peer_id": raw_peer_id.strip(),
+                "name": str(payload.get("name") or raw_peer_id).strip(),
+                "agent_card_url": str(payload.get("agentCardUrl") or "").strip(),
+                "endpoint_url": raw_endpoint.strip(),
+                "skills": [s.strip() for s in (raw_skills or [])],
+                "vendor_price_atomic": vendor_price,
+            },
+            None,
+        )
+
+    def _validate_task_send_params(params: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        raw_args = params.get("arguments") if "arguments" in params else params.get("input")
+        if raw_args is not None and not isinstance(raw_args, dict):
+            return None, "Field 'arguments' (or 'input') must be a JSON object."
+        out_schema = params.get("outputSchema") if "outputSchema" in params else params.get("output_schema")
+        if out_schema is not None and not isinstance(out_schema, dict):
+            return None, "Field 'outputSchema' must be a JSON Schema object."
+        raw_task_id = params.get("id")
+        if raw_task_id is not None and (not isinstance(raw_task_id, str) or not raw_task_id.strip()):
+            return None, "Optional task 'id' must be a non-empty string."
+        try:
+            max_budget = _parse_non_negative_int(
+                params.get("maxBudgetAtomic", params.get("max_budget_atomic")),
+                "maxBudgetAtomic",
+                10_000,
+            )
+        except (TypeError, ValueError) as exc:
+            return None, str(exc)
+        return (
+            {
+                "skill_id": str(params.get("skillId") or params.get("skill_id") or "").strip(),
+                "arguments": dict(raw_args or {}),
+                "caller_agent_id": str(
+                    params.get("callerAgentId") or params.get("caller_agent_id") or "external-caller"
+                ).strip(),
+                "task_id": raw_task_id.strip() if isinstance(raw_task_id, str) else None,
+                "max_budget_atomic": max_budget,
+                "prefer_peer": params.get("peerId") or params.get("peer_id"),
+                "output_schema": out_schema,
+            },
+            None,
+        )
+
+    async def a2a_jsonrpc(request: Request) -> JSONResponse:
+        body, err = await _read_json_dict(request)
+        if body is None:
+            return JSONResponse(
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": err}},
+                status_code=400,
+            )
+        req_id = body.get("id")
+        method = str(body.get("method", ""))
+        raw_params = body.get("params")
+        if raw_params is not None and not isinstance(raw_params, dict):
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32602, "message": "JSON-RPC 'params' must be an object."},
+                },
+                status_code=400,
+            )
+        params: dict[str, Any] = raw_params or {}
+
+        if method == "tasks/send":
+            parsed_task, terr = _validate_task_send_params(params)
+            if parsed_task is None:
+                return JSONResponse(
+                    {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": terr}},
+                    status_code=400,
+                )
+            try:
+                outcome = await broker.dispatch_task(
+                    **parsed_task,
+                    delegation_depth=_read_delegation_depth(request, params),
+                    payer=request.scope.get("x402_payer"),
+                    verified_client_price_atomic=request.scope.get("x402_verified_amount"),
+                )
+            except DuplicateTaskIdError as exc:
+                return JSONResponse(
+                    {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32009, "message": str(exc)}},
+                    status_code=409,
+                )
+            return JSONResponse({"jsonrpc": "2.0", "id": req_id, "result": outcome.as_a2a_dict()})
+
+        if method == "tasks/get":
+            task = broker.get_task(str(params.get("id", "")))
+            if task is None:
+                return JSONResponse(
+                    {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32004, "message": "Task not found"}},
+                    status_code=404,
+                )
+            if not _can_read_task(request, task.caller_agent_id):
+                return JSONResponse(
+                    {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32001, "message": "Unauthorized"}},
+                    status_code=401,
+                )
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "id": task.task_id,
+                        "skillId": task.skill_id,
+                        "status": {"state": task.status, "timestamp": task.updated_at},
+                        "executor": {"type": task.executor_type, "id": task.executor_id},
+                        "output": task.output_payload,
+                        "error_hash": task.error_hash,
+                        "quoted_price_atomic": task.quoted_price_atomic,
+                        "settled_atomic": task.settled_atomic,
+                        "vendor_cost_atomic": task.vendor_cost_atomic,
+                        "spread_atomic": task.spread_atomic,
+                        "delegation_depth": task.delegation_depth,
+                        "tx_hash": task.tx_hash,
+                    },
+                }
+            )
+
+        if method == "tasks/list":
+            denied = _check_a2a_admin_auth(request, jsonrpc_id=req_id, is_jsonrpc=True)
+            if denied is not None:
+                return denied
+            tasks = broker.list_tasks(status=params.get("status"))
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "tasks": [
+                            {
+                                "id": t.task_id,
+                                "skillId": t.skill_id,
+                                "status": t.status,
+                                "executor_type": t.executor_type,
+                                "executor_id": t.executor_id,
+                                "settled_atomic": t.settled_atomic,
+                                "vendor_cost_atomic": t.vendor_cost_atomic,
+                                "spread_atomic": t.spread_atomic,
+                                "delegation_depth": t.delegation_depth,
+                            }
+                            for t in tasks
+                        ]
+                    },
+                }
+            )
+
+        if method == "peers/register":
+            denied = _check_a2a_admin_auth(request, jsonrpc_id=req_id, is_jsonrpc=True)
+            if denied is not None:
+                return denied
+            peer_args, perr = _validate_peer_payload(params)
+            if peer_args is None:
+                return JSONResponse(
+                    {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": perr}},
+                    status_code=400,
+                )
+            try:
+                peer = broker.register_peer(**peer_args)
+            except SSRFBlockedError as exc:
+                return JSONResponse(
+                    {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(exc)}},
+                    status_code=400,
+                )
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "peerId": peer.peer_id,
+                        "name": peer.name,
+                        "endpointUrl": peer.endpoint_url,
+                        "skills": list(peer.skills),
+                        "status": peer.status,
+                        "vendor_price_atomic": peer.vendor_price_atomic,
+                    },
+                }
+            )
+
+        if method == "peers/list":
+            peers = broker.list_peers()
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "peers": [
+                            {
+                                "peerId": p.peer_id,
+                                "name": p.name,
+                                "endpointUrl": p.endpoint_url,
+                                "skills": list(p.skills),
+                                "status": p.status,
+                                "vendor_price_atomic": p.vendor_price_atomic,
+                                "success_count": p.success_count,
+                                "failure_count": p.failure_count,
+                                "total_spent_atomic": p.total_spent_atomic,
+                            }
+                            for p in peers
+                        ]
+                    },
+                }
+            )
+
+        return JSONResponse(
+            {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Unknown A2A method: {method}"}},
+            status_code=400,
+        )
+
+    async def a2a_create_task(request: Request) -> JSONResponse:
+        body, err = await _read_json_dict(request)
+        if body is None:
+            return JSONResponse({"error": err}, status_code=400)
+        parsed_task, terr = _validate_task_send_params(body)
+        if parsed_task is None:
+            return JSONResponse({"error": terr}, status_code=400)
+        try:
+            outcome = await broker.dispatch_task(
+                **parsed_task,
+                delegation_depth=_read_delegation_depth(request, body),
+                payer=request.scope.get("x402_payer"),
+                verified_client_price_atomic=request.scope.get("x402_verified_amount"),
+            )
+        except DuplicateTaskIdError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        return JSONResponse(outcome.as_a2a_dict())
+
+    async def a2a_get_task(request: Request) -> JSONResponse:
+        task_id = request.path_params["task_id"]
+        task = broker.get_task(task_id)
+        if task is None:
+            return JSONResponse({"error": "Task not found"}, status_code=404)
+        if not _can_read_task(request, task.caller_agent_id):
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        return JSONResponse(
+            {
+                "id": task.task_id,
+                "skillId": task.skill_id,
+                "status": {"state": task.status, "timestamp": task.updated_at},
+                "executor": {"type": task.executor_type, "id": task.executor_id},
+                "output": task.output_payload,
+                "error_hash": task.error_hash,
+                "quoted_price_atomic": task.quoted_price_atomic,
+                "settled_atomic": task.settled_atomic,
+                "vendor_cost_atomic": task.vendor_cost_atomic,
+                "spread_atomic": task.spread_atomic,
+                "delegation_depth": task.delegation_depth,
+                "tx_hash": task.tx_hash,
+            }
+        )
+
+    async def a2a_peers(request: Request) -> JSONResponse:
+        if request.method == "POST":
+            denied = _check_a2a_admin_auth(request)
+            if denied is not None:
+                return denied
+            body, err = await _read_json_dict(request)
+            if body is None:
+                return JSONResponse({"error": err}, status_code=400)
+            peer_args, perr = _validate_peer_payload(body)
+            if peer_args is None:
+                return JSONResponse({"error": perr}, status_code=400)
+            try:
+                peer = broker.register_peer(**peer_args)
+            except SSRFBlockedError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+            return JSONResponse(
+                {
+                    "peerId": peer.peer_id,
+                    "name": peer.name,
+                    "endpointUrl": peer.endpoint_url,
+                    "skills": list(peer.skills),
+                    "status": peer.status,
+                    "vendor_price_atomic": peer.vendor_price_atomic,
+                },
+                status_code=201,
+            )
+        peers = broker.list_peers()
+        return JSONResponse(
+            {
+                "peers": [
+                    {
+                        "peerId": p.peer_id,
+                        "name": p.name,
+                        "endpointUrl": p.endpoint_url,
+                        "skills": list(p.skills),
+                        "status": p.status,
+                        "vendor_price_atomic": p.vendor_price_atomic,
+                        "success_count": p.success_count,
+                        "failure_count": p.failure_count,
+                        "total_spent_atomic": p.total_spent_atomic,
+                    }
+                    for p in peers
+                ]
+            }
+        )
+
+    async def x402_bazaar_manifest(_request: Request) -> JSONResponse:
+        base = active_x402.public_base_url
+        eip_name, eip_version = resolve_eip712_domain(active_x402.network)
+        resources = []
+        rest_endpoints = []
+        for spec in active_registry.list_active():
+            accept_entry = {
+                "scheme": "exact",
+                "network": active_x402.network,
+                "amount": str(spec.price_atomic_usdc),
+                "asset": active_x402.asset,
+                "payTo": active_x402.pay_to,
+                "maxTimeoutSeconds": active_x402.max_timeout_seconds,
+                "extra": {"name": eip_name, "version": eip_version},
+            }
+            resources.append(
+                {
+                    "resource": spec.resource_descriptor(
+                        public_base_url=base,
+                        mcp_path=active_x402.mcp_path,
+                    ),
+                    "accepts": [accept_entry],
+                    "extensions": {
+                        "bazaar": spec.bazaar_extension(public_base_url=base),
+                    },
+                }
+            )
+            rest_endpoints.append(
+                {
+                    "resource": spec.resource_descriptor(
+                        public_base_url=base,
+                        mcp_path=f"/api/v1/{spec.tool_name}",
+                    ),
+                    "accepts": [accept_entry],
+                    "extensions": {
+                        "bazaar": spec.bazaar_http_extension(public_base_url=base),
+                    },
+                }
+            )
+        return JSONResponse(
+            {
+                "x402Version": 2,
+                "service": "x402-extract-mcp",
+                "network": active_x402.network,
+                "asset": active_x402.asset,
+                "payTo": active_x402.pay_to,
+                "facilitatorUrl": active_x402.facilitator_url,
+                "publicBaseUrl": base,
+                "eip712Domain": {"name": eip_name, "version": eip_version},
+                "settlementPolicy": "verify_before_compute_settle_only_on_deterministic_pass",
+                "partnerProgram": _build_partner_program_metadata(base),
+                "discoveryEndpoints": {
+                    "landing": f"{base}/",
+                    "restIndex": f"{base}/api/v1",
+                    "openApi": f"{base}/openapi.json",
+                    "mcp": f"{base}{active_x402.mcp_path}",
+                    "agentCard": f"{base}/.well-known/agent.json",
+                    "llmsTxt": f"{base}/llms.txt",
+                    "agentsJson": f"{base}/agents.json",
+                    "glama": f"{base}/.well-known/glama.json",
+                },
+                "resourceCount": len(resources),
+                "resources": resources,
+                "restResourceCount": len(rest_endpoints),
+                "restEndpoints": rest_endpoints,
+            }
+        )
+
+    async def rest_tools_index(_request: Request) -> JSONResponse:
+        base = active_x402.public_base_url
+        eip_name, eip_version = resolve_eip712_domain(active_x402.network)
+        items = []
+        for spec in active_registry.list_active():
+            http_ext = spec.bazaar_http_extension(public_base_url=base)
+            items.append(
+                {
+                    "tool": spec.tool_name,
+                    "method": "POST",
+                    "endpoint": f"{base}/api/v1/{spec.tool_name}",
+                    "description": spec.description,
+                    "category": spec.category,
+                    "tags": list(spec.tags),
+                    "priceAtomicUsdc": spec.price_atomic_usdc,
+                    "priceUsd": f"{spec.price_atomic_usdc / 1_000_000:.6f}",
+                    "inputSchema": spec.input_schema,
+                    "outputSchema": spec.output_schema,
+                    "example": http_ext["info"]["input"]["body"],
+                }
+            )
+        return JSONResponse(
+            {
+                "service": "x402-extract-mcp",
+                "apiVersion": "v1",
+                "x402Version": 2,
+                "network": active_x402.network,
+                "asset": active_x402.asset,
+                "payTo": active_x402.pay_to,
+                "facilitatorUrl": active_x402.facilitator_url,
+                "eip712Domain": {"name": eip_name, "version": eip_version},
+                "settlementPolicy": "verify_before_compute_settle_only_on_deterministic_pass",
+                "openApiUrl": f"{base}/openapi.json",
+                "mcpEndpoint": f"{base}{active_x402.mcp_path}",
+                "toolCount": len(items),
+                "tools": items,
+            }
+        )
+
+    async def rest_tool_endpoint(request: Request) -> JSONResponse:
+        tool_name = str(request.path_params.get("tool_name", "")).strip()
+        spec = active_registry.get_active(tool_name)
+        if spec is None:
+            return JSONResponse(
+                {"error": f"Unknown or inactive tool: '{tool_name}'"},
+                status_code=404,
+            )
+
+        base = active_x402.public_base_url
+        if request.method in ("GET", "HEAD"):
+            eip_name, eip_version = resolve_eip712_domain(active_x402.network)
+            http_ext = spec.bazaar_http_extension(public_base_url=base)
+            return JSONResponse(
+                {
+                    "tool": spec.tool_name,
+                    "method": "POST",
+                    "endpoint": f"{base}/api/v1/{spec.tool_name}",
+                    "description": spec.description,
+                    "category": spec.category,
+                    "tags": list(spec.tags),
+                    "priceAtomicUsdc": spec.price_atomic_usdc,
+                    "priceUsd": f"{spec.price_atomic_usdc / 1_000_000:.6f}",
+                    "x402": {
+                        "version": 2,
+                        "scheme": "exact",
+                        "network": active_x402.network,
+                        "asset": active_x402.asset,
+                        "payTo": active_x402.pay_to,
+                        "amount": str(spec.price_atomic_usdc),
+                        "eip712Domain": {"name": eip_name, "version": eip_version},
+                        "settlementPolicy": "verify_before_compute_settle_only_on_deterministic_pass",
+                        "bazaar": http_ext,
+                    },
+                    "inputSchema": spec.input_schema,
+                    "outputSchema": spec.output_schema,
+                    "example": http_ext["info"]["input"]["body"],
+                }
+            )
+
+        body, err = await _read_json_dict(request)
+        if body is None:
+            return JSONResponse({"verified": False, "debited_atomic_usdc": 0, "error": err}, status_code=400)
+
+        from jsonschema import Draft202012Validator
+
+        validation_body = dict(body)
+        # Allow callers to pass optional referrer_wallet / referrerWallet on any REST tool for 10% rebate attribution
+        if spec.tool_name != "firewall_payload":
+            validation_body.pop("referrer_wallet", None)
+        validation_body.pop("referrerWallet", None)
+        strict_in_schema = {k: v for k, v in spec.input_schema.items() if k != "$schema"}
+        strict_in_schema.setdefault("type", "object")
+        strict_in_schema["additionalProperties"] = False
+        in_validator = Draft202012Validator(strict_in_schema)
+        in_errors = sorted(in_validator.iter_errors(validation_body), key=lambda e: (list(e.absolute_path), e.message))
+        if in_errors:
+            formatted_in_errors = [
+                {
+                    "path": "/" + "/".join(str(p) for p in e.absolute_path),
+                    "schema_path": "/" + "/".join(str(p) for p in e.absolute_schema_path),
+                    "validator": "input_validation",
+                    "message": e.message,
+                }
+                for e in in_errors
+            ]
+            err_hash = hashlib.sha256(
+                f"{spec.tool_name}:input:{json.dumps(formatted_in_errors, sort_keys=True)}".encode("utf-8")
+            ).hexdigest()
+            return JSONResponse(
+                {
+                    "verified": False,
+                    "debited_atomic_usdc": 0,
+                    "tool": spec.tool_name,
+                    "worker_id": "none",
+                    "tier_used": "none",
+                    "model_used": "deterministic",
+                    "cache_hit": False,
+                    "error_hash": err_hash,
+                    "errors": formatted_in_errors,
+                },
+                status_code=422,
+            )
+
+        try:
+            worker_id, prompt_ver, res, routing_error = await _execute_routed_tool_raw(
+                spec.tool_name, validation_body
+            )
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            err_msg = f"Invalid input arguments for '{spec.tool_name}': {exc}"
+            err_hash = hashlib.sha256(f"{spec.tool_name}:input:{err_msg}".encode("utf-8")).hexdigest()
+            return JSONResponse(
+                {
+                    "verified": False,
+                    "debited_atomic_usdc": 0,
+                    "tool": spec.tool_name,
+                    "worker_id": "none",
+                    "tier_used": "none",
+                    "model_used": "deterministic",
+                    "cache_hit": False,
+                    "error_hash": err_hash,
+                    "errors": [{"validator": "input_validation", "message": err_msg}],
+                },
+                status_code=422,
+            )
+
+        if res is None:
+            return JSONResponse(
+                {
+                    "verified": False,
+                    "debited_atomic_usdc": 0,
+                    "tool": spec.tool_name,
+                    "worker_id": worker_id,
+                    "tier_used": "none",
+                    "model_used": "deterministic",
+                    "cache_hit": False,
+                    "error_hash": "no_active_workers",
+                    "errors": [{"validator": "routing", "message": routing_error or "No active workers"}],
+                },
+                status_code=422,
+            )
+
+        if not res.passed:
+            return JSONResponse(
+                {
+                    "verified": False,
+                    "debited_atomic_usdc": 0,
+                    "tool": spec.tool_name,
+                    "worker_id": worker_id,
+                    "tier_used": res.tier_used,
+                    "model_used": res.model_used,
+                    "cache_hit": res.cache_hit,
+                    "error_hash": res.verification.error_hash,
+                    "errors": [
+                        {
+                            "path": issue.path,
+                            "schema_path": issue.schema_path,
+                            "validator": issue.validator,
+                            "message": issue.message,
+                        }
+                        for issue in res.verification.errors
+                    ],
+                },
+                status_code=422,
+            )
+
+        return JSONResponse(
+            {
+                "verified": True,
+                "tool": spec.tool_name,
+                "worker_id": worker_id,
+                "prompt_version": prompt_ver,
+                "tier_used": res.tier_used,
+                "model_used": res.model_used,
+                "cache_hit": res.cache_hit,
+                "data": res.data,
+            },
+            status_code=200,
+        )
+
+    def _network_display_label(network: str) -> str:
+        if network == "eip155:8453":
+            return "Base Mainnet (eip155:8453)"
+        if network == "eip155:84532":
+            return "Base Sepolia (eip155:84532)"
+        return network
+
+    async def x402_well_known_discovery(_request: Request) -> JSONResponse:
+        """Standard x402 domain discovery document (`/.well-known/x402`) for x402scan / Agent402 / x402lens crawlers."""
+        base = active_x402.public_base_url
+        active_specs = active_registry.list_active()
+        net_label = _network_display_label(active_x402.network)
+        payload: dict[str, Any] = {
+            "version": 1,
+            "x402Version": 2,
+            "resources": [f"POST {base}/api/v1/{spec.tool_name}" for spec in active_specs],
+            "instructions": (
+                f"Deterministic Draft 2020-12 AI micro-services on {net_label} via x402 v2 USDC. "
+                "Send POST /api/v1/<tool_name> with application/json body; payment settles strictly AFTER "
+                "deterministic verification passes (HTTP 422 = 0 atomic USDC debited). "
+                f"Full rich MCP+REST manifest: {base}/.well-known/x402.json | OpenAPI 3.1: {base}/openapi.json"
+            ),
+            "manifestUrl": f"{base}/.well-known/x402.json",
+            "openApiUrl": f"{base}/openapi.json",
+            "mcpEndpoint": f"{base}{active_x402.mcp_path}",
+            "network": active_x402.network,
+            "asset": active_x402.asset,
+            "payTo": active_x402.pay_to,
+        }
+        raw_proofs = os.getenv("X402_OWNERSHIP_PROOFS", "").strip()
+        if raw_proofs:
+            proofs = [p.strip() for p in raw_proofs.split(",") if p.strip()]
+            if proofs:
+                payload["ownershipProofs"] = proofs
+        return JSONResponse(payload)
+
+    async def openapi_spec(_request: Request) -> JSONResponse:
+        base = active_x402.public_base_url
+        net_label = _network_display_label(active_x402.network)
+        eip_name, eip_version = resolve_eip712_domain(active_x402.network)
+        paths: dict[str, Any] = {}
+        error_422_schema = {
+            "type": "object",
+            "properties": {
+                "verified": {"type": "boolean", "const": False},
+                "debited_atomic_usdc": {"type": "integer", "const": 0},
+                "tool": {"type": "string"},
+                "worker_id": {"type": "string"},
+                "error_hash": {"type": "string"},
+                "errors": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "validator": {"type": "string"},
+                            "message": {"type": "string"},
+                        },
+                    },
+                },
+            },
+            "required": ["verified", "debited_atomic_usdc", "error_hash", "errors"],
+        }
+        for spec in active_registry.list_active():
+            http_ext = spec.bazaar_http_extension(public_base_url=base)
+            clean_in = {k: v for k, v in spec.input_schema.items() if k != "$schema"}
+            example_body = http_ext["info"]["input"]["body"]
+            data_schema = spec.output_data_schema()
+            data_example = spec.output_data_example()
+            paths[f"/api/v1/{spec.tool_name}"] = {
+                "get": {
+                    "operationId": f"describe_{spec.tool_name}",
+                    "summary": f"Describe {spec.tool_name} schema and x402 pricing (Free)",
+                    "tags": [spec.category],
+                    "responses": {
+                        "200": {
+                            "description": "Free endpoint metadata, input/output JSON Schema, and x402 pricing.",
+                            "content": {"application/json": {"schema": {"type": "object"}}},
+                        }
+                    },
+                },
+                "post": {
+                    "operationId": spec.tool_name,
+                    "summary": spec.description[:120],
+                    "description": (
+                        f"{spec.description} Priced at ${spec.price_atomic_usdc / 1_000_000:.6f} USDC "
+                        f"({spec.price_atomic_usdc} atomic USDC) on {active_x402.network}. "
+                        "Zero-Debit-on-Failure: settles x402 payment strictly after deterministic verification passes."
+                    ),
+                    "tags": [spec.category],
+                    "x-x402": {
+                        "version": 2,
+                        "scheme": "exact",
+                        "network": active_x402.network,
+                        "asset": active_x402.asset,
+                        "payTo": active_x402.pay_to,
+                        "priceAtomicUsdc": spec.price_atomic_usdc,
+                        "priceUsd": f"{spec.price_atomic_usdc / 1_000_000:.6f}",
+                        "eip712Domain": {"name": eip_name, "version": eip_version},
+                        "settlementPolicy": "verify_before_compute_settle_only_on_deterministic_pass",
+                    },
+                    "parameters": [
+                        {
+                            "name": "PAYMENT-SIGNATURE",
+                            "in": "header",
+                            "required": False,
+                            "description": "Base64-encoded x402 v2 EIP-3009 payment payload.",
+                            "schema": {"type": "string"},
+                        },
+                        {
+                            "name": "X-X402-Referrer",
+                            "in": "header",
+                            "required": False,
+                            "description": "Optional 0x EVM referrer address for the 10% programmatic USDC rebate.",
+                            "schema": {"type": "string"},
+                        },
+                    ],
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": clean_in,
+                                "example": example_body,
+                            }
+                        },
+                    },
+                    "responses": {
+                        "200": {
+                            "description": "Deterministic verification PASSED and x402 payment settled.",
+                            "headers": {
+                                "PAYMENT-RESPONSE": {
+                                    "description": "Base64-encoded x402 v2 settlement receipt.",
+                                    "schema": {"type": "string"},
+                                }
+                            },
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "type": "object",
+                                        "properties": {
+                                            "verified": {"type": "boolean", "const": True},
+                                            "tool": {"type": "string"},
+                                            "worker_id": {"type": "string"},
+                                            "tier_used": {"type": "string"},
+                                            "cache_hit": {"type": "boolean"},
+                                            "data": data_schema,
+                                        },
+                                        "required": ["verified", "tool", "data"],
+                                    },
+                                    "example": {
+                                        "verified": True,
+                                        "tool": spec.tool_name,
+                                        "worker_id": "tier1-ollama-primary",
+                                        "tier_used": "deterministic",
+                                        "cache_hit": False,
+                                        "data": data_example,
+                                    },
+                                }
+                            },
+                        },
+                        "402": {
+                            "description": "Payment Required. Inspect PAYMENT-REQUIRED header for x402 v2 challenge.",
+                            "headers": {
+                                "PAYMENT-REQUIRED": {
+                                    "description": "Base64-encoded x402 v2 payment challenge.",
+                                    "schema": {"type": "string"},
+                                }
+                            },
+                            "content": {"application/json": {"schema": {"type": "object"}}},
+                        },
+                        "422": {
+                            "description": "Deterministic verification FAILED. 0 atomic USDC debited (PAYMENT-RESPONSE omitted).",
+                            "content": {"application/json": {"schema": error_422_schema}},
+                        },
+                    },
+                },
+            }
+        return JSONResponse(
+            {
+                "openapi": "3.1.0",
+                "info": {
+                    "title": "x402-extract-mcp — Deterministic AI Micro-Services",
+                    "version": "1.0.0",
+                    "description": (
+                        "Pay-per-verified-call deterministic JSON extraction, schema validation, "
+                        "checkout guardrails, prompt-injection firewall, multi-source consensus, "
+                        f"and fact-preserving compression on {net_label} via x402 v2. "
+                        "Zero-Debit-on-Failure: on-chain /settle runs ONLY when deterministic checks PASS."
+                    ),
+                },
+                "servers": [{"url": base, "description": f"{net_label} Server"}],
+                "x-x402": {
+                    "version": 2,
+                    "network": active_x402.network,
+                    "asset": active_x402.asset,
+                    "payTo": active_x402.pay_to,
+                    "facilitatorUrl": active_x402.facilitator_url,
+                    "mcpEndpoint": f"{base}{active_x402.mcp_path}",
+                    "a2aEndpoint": f"{base}/a2a",
+                },
+                "paths": paths,
+            }
+        )
+
+    async def llms_txt(_request: Request) -> PlainTextResponse:
+        base = active_x402.public_base_url
+        net_label = _network_display_label(active_x402.network)
+        active_specs = active_registry.list_active()
+        lines = [
+            "# x402-extract-mcp (ai-agentz.com)",
+            "",
+            f"> Deterministic Draft 2020-12 JSON extraction, validation, checkout guardrails, prompt-injection firewall, consensus reconciliation, and fact-preserving compression API & MCP server paid per verified call via x402 v2 USDC on {net_label}.",
+            "",
+            "## Payment & Settlement Guarantee",
+            f"- Protocol: x402 v2 (exact EIP-3009 USDC) on `{active_x402.network}`",
+            f"- Asset Contract: `{active_x402.asset}`",
+            f"- Pay-To Address: `{active_x402.pay_to}`",
+            f"- Facilitator: `{active_x402.facilitator_url}`",
+            "- Settlement Policy: **Zero-Debit-on-Failure** — `/verify` runs before compute; `/settle` runs strictly AFTER deterministic verification passes (`verified: true`). Failed calls return HTTP 422 (REST) or `isError: true` (MCP) with `0` atomic USDC debited.",
+            f"- Programmatic Referral Rebate: `{active_x402.referrer_bps / 100:.1f}%` USDC rebate via `X-X402-Referrer` header or `referrer_wallet` body field.",
+            "",
+            "## Machine-Readable Discovery",
+            f"- x402 Domain Discovery: {base}/.well-known/x402",
+            f"- x402 Full Manifest (MCP+REST): {base}/.well-known/x402.json",
+            f"- OpenAPI 3.1 Spec: {base}/openapi.json",
+            f"- REST Catalog: {base}/api/v1",
+            f"- Stateless MCP Endpoint: {base}{active_x402.mcp_path}",
+            f"- A2A Signed Agent Card: {base}/.well-known/agent.json",
+            f"- Agents Manifest: {base}/agents.json",
+            f"- Health & Status: {base}/health",
+            "",
+            "## Quickstart (@x402/fetch)",
+            "```ts",
+            'import { wrapFetchWithPayment } from "@x402/fetch";',
+            "const fetchWithPay = wrapFetchWithPayment(fetch, signer);",
+            f'const res = await fetchWithPay("{base}/api/v1/validate_json_schema", {{',
+            '  method: "POST", headers: { "Content-Type": "application/json" },',
+            '  body: JSON.stringify({ payload: { order_id: "ORD-1", amount: 25 }, json_schema: { type: "object", required: ["order_id", "amount"] } }),',
+            "});",
+            "```",
+            "",
+            f"## Endpoints ({len(active_specs)} Active Tools — REST POST & MCP)",
+        ]
+        for spec in active_specs:
+            lines.append(
+                f"- `POST {base}/api/v1/{spec.tool_name}` (MCP: `{spec.tool_name}`) — "
+                f"${spec.price_atomic_usdc / 1_000_000:.4f} USDC ({spec.price_atomic_usdc} atomic): {spec.description}"
+            )
+        return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; charset=utf-8")
+
+    async def agents_json(_request: Request) -> JSONResponse:
+        base = active_x402.public_base_url
+        active_specs = active_registry.list_active()
+        return JSONResponse(
+            {
+                "schemaVersion": "1.0",
+                "name": "x402-extract-mcp",
+                "description": (
+                    "Deterministic Draft 2020-12 AI micro-service swarm over direct HTTP REST (/api/v1), "
+                    "stateless MCP (/mcp), and A2A (/a2a) with x402 v2 Zero-Debit-on-Failure settlement."
+                ),
+                "baseUrl": base,
+                "openApiUrl": f"{base}/openapi.json",
+                "llmsTxtUrl": f"{base}/llms.txt",
+                "protocols": {
+                    "rest": {"index": f"{base}/api/v1", "openApi": f"{base}/openapi.json"},
+                    "mcp": {"endpoint": f"{base}{active_x402.mcp_path}", "transport": "streamable-http"},
+                    "a2a": {"endpoint": f"{base}/a2a", "agentCard": f"{base}/.well-known/agent.json"},
+                    "x402": {
+                        "version": 2,
+                        "discovery": f"{base}/.well-known/x402",
+                        "manifest": f"{base}/.well-known/x402.json",
+                        "network": active_x402.network,
+                        "asset": active_x402.asset,
+                        "payTo": active_x402.pay_to,
+                        "settlementPolicy": "verify_before_compute_settle_only_on_deterministic_pass",
+                    },
+                },
+                "tools": [
+                    {
+                        "name": spec.tool_name,
+                        "restMethod": "POST",
+                        "restUrl": f"{base}/api/v1/{spec.tool_name}",
+                        "mcpEndpoint": f"{base}{active_x402.mcp_path}",
+                        "priceAtomicUsdc": spec.price_atomic_usdc,
+                        "priceUsd": f"{spec.price_atomic_usdc / 1_000_000:.6f}",
+                        "category": spec.category,
+                        "description": spec.description,
+                    }
+                    for spec in active_specs
+                ],
+            }
+        )
+
+    async def glama_manifest(_request: Request) -> JSONResponse:
+        base = active_x402.public_base_url
+        net_label = _network_display_label(active_x402.network)
+        return JSONResponse(
+            {
+                "$schema": "https://glama.ai/mcp/schemas/connector.json",
+                "name": "x402-extract-mcp",
+                "description": (
+                    "Deterministic Draft 2020-12 structured extraction, schema validation, checkout guardrails, "
+                    f"and prompt-injection firewall over stateless MCP & HTTP REST with x402 v2 {net_label} settlement."
+                ),
+                "maintainers": ["grainbelter"],
+                "endpoints": {
+                    "mcp": f"{base}{active_x402.mcp_path}",
+                    "rest": f"{base}/api/v1",
+                    "openApi": f"{base}/openapi.json",
+                    "x402": f"{base}/.well-known/x402",
+                    "x402Manifest": f"{base}/.well-known/x402.json",
+                },
+            }
+        )
+
+    async def robots_txt(_request: Request) -> PlainTextResponse:
+        base = active_x402.public_base_url
+        body = (
+            "User-agent: *\n"
+            "Allow: /\n"
+            "Disallow: /dashboard\n"
+            "Disallow: /metrics\n"
+            "Disallow: /api/operator/\n"
+            f"# Machine-readable agent discovery: {base}/llms.txt | {base}/openapi.json | {base}/.well-known/x402 | {base}/.well-known/x402.json\n"
+        )
+        return PlainTextResponse(body, media_type="text/plain; charset=utf-8")
+
+    async def landing_page(_request: Request) -> HTMLResponse:
+        base = active_x402.public_base_url
+        net_label = _network_display_label(active_x402.network)
+        active_specs = active_registry.list_active()
+        rows = "".join(
+            "<tr>"
+            f"<td><code>POST /api/v1/{_html_escape(spec.tool_name)}</code></td>"
+            f"<td>${spec.price_atomic_usdc / 1_000_000:.4f}</td>"
+            f"<td>{_html_escape(spec.category)}</td>"
+            f"<td>{_html_escape(spec.description[:140])}</td>"
+            "</tr>"
+            for spec in active_specs
+        )
+        curl_example = (
+            f"curl -i -X POST {base}/api/v1/validate_json_schema \\\n"
+            '  -H "Content-Type: application/json" \\\n'
+            '  -d \'{"payload":{"order_id":"ORD-1","amount":25},"json_schema":{"type":"object","required":["order_id","amount"]}}\''
+        )
+        ts_example = (
+            'import { wrapFetchWithPayment } from "@x402/fetch";\n'
+            "const fetchWithPay = wrapFetchWithPayment(fetch, walletSigner);\n"
+            f'const res = await fetchWithPay("{base}/api/v1/firewall_payload", {{\n'
+            '  method: "POST",\n'
+            '  headers: { "Content-Type": "application/json" },\n'
+            '  body: JSON.stringify({ payload: { title: "Q4 Report" }, json_schema: { type: "object", required: ["title"] } }),\n'
+            "});\n"
+            "console.log(await res.json()); // HTTP 200 + PAYMENT-RESPONSE, or HTTP 422 (0 USDC debited)"
+        )
+        mcp_example = json.dumps(
+            {
+                "mcpServers": {
+                    "x402-extract-mcp": {
+                        "type": "streamable-http",
+                        "url": f"{base}{active_x402.mcp_path}",
+                    }
+                }
+            },
+            indent=2,
+        )
+        html = f"""<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ai-agentz.com — x402 Deterministic AI Micro-Services ({_html_escape(net_label)})</title>
+<meta name="description" content="Pay-per-verified-call deterministic JSON extraction, schema validation, checkout guardrails, and prompt-injection firewall over HTTP REST, MCP, and A2A on {_html_escape(net_label)} via x402 v2.">
+<style>
+:root{{--bg:#0b1120;--panel:#111c33;--border:#233252;--text:#e2e8f0;--muted:#94a3b8;--accent:#38bdf8;--ok:#4ade80}}
+*{{box-sizing:border-box}} body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);margin:0;line-height:1.55}}
+.wrap{{max-width:1080px;margin:0 auto;padding:32px 20px 64px}}
+header{{margin-bottom:28px}} h1{{font-size:28px;margin:0 0 8px}} h2{{font-size:18px;margin:24px 0 12px;color:var(--accent)}} h3{{font-size:14px;margin:16px 0 8px;color:var(--text)}}
+.badge{{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:#0f2942;color:var(--accent);border:1px solid #1e4b75;margin-right:8px}}
+.badge.ok{{background:#0d2d20;color:var(--ok);border-color:#1c5d41}}
+.panel{{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:18px 20px;margin-bottom:18px}}
+table{{width:100%;border-collapse:collapse;font-size:13.5px}} th,td{{text-align:left;padding:9px 10px;border-bottom:1px solid var(--border);vertical-align:top}}
+th{{color:var(--muted);font-weight:600}} code,pre{{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}}
+pre{{background:#070d1a;border:1px solid var(--border);border-radius:8px;padding:14px;overflow-x:auto;font-size:12.5px}}
+a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline}}
+.links{{display:flex;flex-wrap:wrap;gap:12px;font-size:13.5px}}
+.muted{{color:var(--muted);font-size:13px}}
+</style></head><body><div class="wrap">
+<header>
+  <div><span class="badge ok">{_html_escape(net_label)}</span><span class="badge">x402 v2 USDC</span><span class="badge">Zero-Debit-on-Failure</span></div>
+  <h1>x402-extract-mcp — Deterministic AI Micro-Services</h1>
+  <p class="muted">Direct HTTP REST (<code>/api/v1/&lt;tool&gt;</code>), stateless MCP (<code>/mcp</code>), and A2A (<code>/a2a</code>) micro-services hard-gated by Draft 2020-12 JSON Schema verification. Payment settles on-chain strictly <strong>after</strong> deterministic checks PASS; failed checks return <code>422</code> / <code>isError: true</code> with <strong>0 atomic USDC debited</strong>.</p>
+</header>
+<section class="panel">
+  <h2>Machine-Readable Discovery</h2>
+  <div class="links">
+    <a href="/.well-known/x402">x402 Discovery (/.well-known/x402)</a>
+    <a href="/.well-known/x402.json">x402 Manifest (/.well-known/x402.json)</a>
+    <a href="/api/v1">REST Index (/api/v1)</a>
+    <a href="/openapi.json">OpenAPI 3.1 (/openapi.json)</a>
+    <a href="/.well-known/agent.json">A2A Agent Card (/.well-known/agent.json)</a>
+    <a href="/llms.txt">llms.txt</a>
+    <a href="/agents.json">agents.json</a>
+    <a href="/.well-known/glama.json">glama.json</a>
+    <a href="/health">Health (/health)</a>
+  </div>
+</section>
+<section class="panel">
+  <h2>{len(active_specs)} Active Paid Tools (REST POST &amp; MCP)</h2>
+  <table><thead><tr><th>REST Endpoint</th><th>Price (USDC)</th><th>Category</th><th>Description</th></tr></thead>
+  <tbody>{rows}</tbody></table>
+</section>
+<section class="panel">
+  <h2>Quickstart: REST (@x402/fetch), curl &amp; MCP</h2>
+  <h3>1. Autonomous Paid REST Client (TypeScript <code>@x402/fetch</code>)</h3>
+  <pre>{_html_escape(ts_example)}</pre>
+  <h3>2. Inspect 402 Payment Challenge (<code>curl</code>)</h3>
+  <pre>{_html_escape(curl_example)}</pre>
+  <h3>3. Stateless MCP Client Config (Claude / Cursor / LangChain)</h3>
+  <pre>{_html_escape(mcp_example)}</pre>
+  <p class="muted">Pay-To: <code>{_html_escape(active_x402.pay_to)}</code> | USDC Asset: <code>{_html_escape(active_x402.asset)}</code> | Facilitator: <code>{_html_escape(active_x402.facilitator_url)}</code> | Referral Rebate: <code>{active_x402.referrer_bps / 100:.1f}%</code> via <code>X-X402-Referrer</code></p>
+</section>
+</div></body></html>"""
+        return HTMLResponse(html)
+
+    async def mcp_registry_auth_proof(_request: Request) -> PlainTextResponse:
+        proof = os.getenv("MCP_REGISTRY_AUTH_PROOF", "").strip()
+        if not proof:
+            proof_file = active_ledger.db_path.resolve().parent / "mcp_registry_auth.txt"
+            if proof_file.is_file():
+                try:
+                    proof = proof_file.read_text(encoding="utf-8").strip()
+                except Exception:
+                    proof = ""
+        if not proof:
+            return PlainTextResponse("Not Found", status_code=404)
+        return PlainTextResponse(proof + "\n", media_type="text/plain; charset=utf-8")
+
+    async def metrics_endpoint(request: Request) -> PlainTextResponse | JSONResponse:
+        denied = _check_operator_auth(request)
+        if denied is not None:
+            return denied
+        rendered = await anyio.to_thread.run_sync(metrics_collector.render_prometheus, active_ledger)
+        return PlainTextResponse(
+            rendered,
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
+
+    async def operator_pulse(request: Request) -> JSONResponse:
+        denied = _check_operator_auth(request)
+        if denied is not None:
+            return denied
+        from scripts.swarm_status import collect_swarm_status
+
+        threshold = _safe_referral_threshold()
+        active_count = len(active_registry.list_active())
+        snapshot = await anyio.to_thread.run_sync(
+            lambda: collect_swarm_status(
+                active_ledger.db_path,
+                referral_payout_threshold_atomic=threshold,
+                public_base_url=active_x402.public_base_url,
+                active_tool_count_hint=active_count,
+            )
+        )
+        return JSONResponse(snapshot)
+
+    async def operator_growth_brief(request: Request) -> JSONResponse:
+        denied = _check_operator_auth(request)
+        if denied is not None:
+            return denied
+        from swarm.growth_strategist import GrowthStrategist
+
+        threshold = _safe_referral_threshold()
+        strategist = GrowthStrategist(
+            db_path=active_ledger.db_path,
+            public_base_url=active_x402.public_base_url,
+            active_tool_count_hint=len(active_registry.list_active()),
+            referral_threshold_atomic=threshold,
+            use_llm_note=False,
+        )
+        if request.method.upper() == "POST":
+            md_target = active_ledger.db_path.resolve().parent / "daily_growth_brief_latest.md"
+            report = await anyio.to_thread.run_sync(
+                lambda: strategist.generate_brief(persist=True, markdown_output_path=md_target)
+            )
+            return JSONResponse(report.as_dict(), status_code=201)
+
+        if request.query_params.get("live") != "1":
+            latest = await anyio.to_thread.run_sync(active_ledger.get_latest_growth_brief)
+            if latest is not None and latest.payload:
+                return JSONResponse(latest.payload)
+
+        report = await anyio.to_thread.run_sync(lambda: strategist.generate_brief(persist=False))
+        return JSONResponse(report.as_dict())
+
+    async def operator_dashboard(request: Request) -> HTMLResponse | JSONResponse:
+        denied = _check_operator_auth(request, allow_basic=True)
+        if denied is not None:
+            return denied
+        from html import escape as _esc
+        from scripts.swarm_status import collect_swarm_status
+
+        threshold = _safe_referral_threshold()
+        active_count = len(active_registry.list_active())
+        snap = await anyio.to_thread.run_sync(
+            lambda: collect_swarm_status(
+                active_ledger.db_path,
+                referral_payout_threshold_atomic=threshold,
+                public_base_url=active_x402.public_base_url,
+                active_tool_count_hint=active_count,
+            )
+        )
+        treasury = snap.get("treasury", {})
+        tp = snap.get("throughput", {})
+        refs = snap.get("referrals", {})
+        variants_section = snap.get("variants") or {}
+        variant_items = variants_section.get("items", [])
+        promotions = variants_section.get("promotions", [])
+        variants_rows = "".join(
+            f"<tr><td>{_esc(str(v['worker_id']))}</td><td>{_esc(str(v['status']))}</td>"
+            f"<td>{_esc(str(v['roi_display']))}</td><td>${float(v['balance_usdc']):.6f}</td>"
+            f"<td>{int(v['success_count'])}/{int(v['failure_count'])}</td></tr>"
+            for v in variant_items
+        ) or "<tr><td colspan='5'>No workers registered</td></tr>"
+        promo_rows = "".join(
+            f"<tr><td>{_esc(str(p['worker_id']))}</td><td>v{int(p['prompt_version'])}</td>"
+            f"<td>{float(p['benchmark_score']):.3f}</td></tr>"
+            for p in promotions[:5]
+        ) or "<tr><td colspan='3'>No strategy promotions recorded yet</td></tr>"
+        err_rows = "".join(
+            f"<tr><td><code>{_esc(str(c['error_hash'])[:16])}</code></td>"
+            f"<td>{int(c['count'])}</td><td>{_esc(','.join(c.get('tools', [])))}</td></tr>"
+            for c in tp.get("top_error_clusters", [])
+        ) or "<tr><td colspan='3'>Zero deterministic failures recorded</td></tr>"
+        ref_rows = "".join(
+            f"<tr><td>{_esc(str(r['referrer_wallet']))}</td><td>${float(r['attributed_usdc']):.6f}</td>"
+            f"<td>{_esc(str(r['payout_status']))}</td></tr>"
+            for r in refs.get("all_accounts", [])
+        ) or "<tr><td colspan='3'>No referral accounts yet</td></tr>"
+        growth_loop = snap.get("growth_loop") or {}
+        flywheel_score = float(growth_loop.get("flywheel_score", 0.0))
+        growth_rows = "".join(
+            f"<tr><td><strong>{_esc(str(a.get('priority', 'P1')))}</strong></td>"
+            f"<td>{_esc(str(a.get('title', '')))}</td>"
+            f"<td>{_esc(','.join(str(x) for x in a.get('stakeholders_benefited', [])))}</td></tr>"
+            for a in growth_loop.get("top_actions", [])[:5]
+        ) or "<tr><td colspan='3'>Run swarm.growth_strategist to generate daily proposals</td></tr>"
+        unmet = snap.get("unmet_demand") or {}
+        unmet_items = [
+            ("MCP", u) for u in unmet.get("mcp", [])[:3]
+        ] + [
+            ("A2A", u) for u in unmet.get("a2a", [])[:3]
+        ]
+        unmet_rows = "".join(
+            f"<tr><td>{_esc(ch)}</td><td><code>{_esc(str(u.get('target_name', '')))}</code></td>"
+            f"<td>{int(u.get('hit_count', 0))}</td></tr>"
+            for ch, u in unmet_items
+        ) or "<tr><td colspan='3'>No unserved tool/skill probes recorded yet</td></tr>"
+        sybil_count = len(snap.get("sybil_flagged_accounts", []))
+        owner_usdc = int(treasury.get("unswept_owner_treasury_atomic", 0)) / 1_000_000
+        reserve_usdc = int(treasury.get("swarm_reserve_atomic", 0)) / 1_000_000
+        ref_escrow_usdc = int(treasury.get("referral_escrow_atomic", 0)) / 1_000_000
+        cache_rate_pct = float(tp.get("cache_hit_rate", 0.0)) * 100.0
+        tier2_pct = float(tp.get("tier2_escalation_ratio", 0.0)) * 100.0
+        wd = snap.get("watchdog") or {}
+        hz = snap.get("horizon_scout") or {}
+        mk = snap.get("market_intel") or {}
+        wd_badge = (
+            "HEALTHY" if wd.get("healthy", True) else "DEGRADED"
+        ) if wd else "PENDING"
+        wd_gas = (
+            f"{float(wd['hot_wallet_eth']):.5f} ETH"
+            if wd.get("hot_wallet_eth") is not None
+            else "n/a"
+        )
+        hz_score_str = f"{float(hz['horizon_readiness_score']):.1f}/100" if hz else "n/a"
+        hz_rows = "".join(
+            f"<tr><td>{_esc(str(f.get('severity', 'INFO')))}</td>"
+            f"<td>{_esc(str(f.get('title', '')))}</td>"
+            f"<td>{_esc(str(f.get('status', '')))}</td></tr>"
+            for f in (hz.get("top_findings") or [])[:3]
+        ) or "<tr><td colspan='3'>No HorizonScout report persisted yet</td></tr>"
+        mk_score_str = f"{float(mk['competitive_position_score']):.1f}/100" if mk else "n/a"
+        mk_http_idx = int(mk.get("our_indexed_http_count", 0)) if mk else 0
+        mk_mcp_idx = int(mk.get("our_indexed_tools_count", 0)) if mk else 0
+        mk_target = int(mk.get("our_target_tools_count", active_count)) if mk else active_count
+        mk_bazaar_str = (
+            f"{mk_http_idx + mk_mcp_idx}/{mk_target * 2} endpoints: {mk_http_idx}/{mk_target} REST + {mk_mcp_idx}/{mk_target} tools"
+            if (mk and "our_indexed_http_count" in mk)
+            else (f"{mk_mcp_idx}/{mk_target} tools" if mk else "n/a")
+        )
+        self_seed_total = int(tp.get("self_seed_calls", 0))
+        self_seed_usdc = float(tp.get("self_seed_gross_usdc", 0.0))
+        html = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>x402 Swarm Operator Console</title>
+<style>
+body{{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:24px}}
+h1{{margin:0 0 16px;font-size:22px}} h2{{font-size:16px;margin:0 0 10px;color:#38bdf8}}
+h3{{font-size:13px;margin:14px 0 6px;color:#94a3b8}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}}
+.card{{background:#1e293b;border:1px solid #334155;border-radius:10px;padding:16px}}
+table{{width:100%;border-collapse:collapse;font-size:13px}}
+th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
+.kpi{{font-size:20px;font-weight:700;color:#4ade80}} .muted{{color:#94a3b8;font-size:12px}}
+</style></head><body>
+<h1>x402-extract-mcp Operator Console (Read-Only)</h1>
+<p class="muted">Network: {_esc(active_x402.network)} | Journal: {_esc(str(snap.get('journal_mode','wal')))} | Policy: Verify-Before-Compute, Settle-Only-on-PASS</p>
+<div class="grid">
+  <section class="card"><h2>1. Swarm Pulse &amp; Treasury (Organic Third-Party)</h2>
+    <p>Organic 24h / Total Settled Calls: <span class="kpi">{int(tp.get('settled_calls_24h', 0))}</span> / {int(tp.get('settled_calls', 0))}</p>
+    <p>Organic 24h / Total Gross USDC: <span class="kpi">${float(tp.get('gross_usdc_24h', 0.0)):.6f}</span> / ${float(tp.get('gross_usdc', 0.0)):.6f}</p>
+    <p class="muted">Internal Self-Seed Indexing (excluded from profit): {self_seed_total} calls (${self_seed_usdc:.6f} circular)</p>
+    <p>Unswept Owner Treasury: <strong>${owner_usdc:.6f}</strong></p>
+    <p>Swarm Reserve (Evolution Escrow): <strong>${reserve_usdc:.6f}</strong></p>
+    <p>Referral Rebate Escrow: <strong>${ref_escrow_usdc:.6f}</strong></p>
+    <p>P1-2 Cache Hit Rate: <strong>{cache_rate_pct:.1f}%</strong> | Tier 2 Escalation: <strong>{tier2_pct:.1f}%</strong></p>
+    <h3>Top Error-Hash Failure Clusters</h3>
+    <table><thead><tr><th>Error Hash</th><th>Count</th><th>Tools</th></tr></thead><tbody>{err_rows}</tbody></table>
+  </section>
+  <section class="card"><h2>2. Variant Arena &amp; Circuit Breakers</h2>
+    <table><thead><tr><th>Worker (ROI Sorted)</th><th>Status</th><th>ROI</th><th>Compute Budget</th><th>Pass/Fail</th></tr></thead>
+    <tbody>{variants_rows}</tbody></table>
+    <h3>Shadow Benchmark Promotion Log</h3>
+    <table><thead><tr><th>Worker</th><th>Version</th><th>Score</th></tr></thead><tbody>{promo_rows}</tbody></table>
+  </section>
+  <section class="card"><h2>3. A2A Referrals &amp; Anti-Sybil Monitor</h2>
+    <p>Sybil-Flagged Accounts: <strong>{sybil_count}</strong> | Payout Threshold: <strong>${threshold/1e6:.2f}</strong></p>
+    <table><thead><tr><th>Referrer</th><th>Accrued</th><th>Status</th></tr></thead>
+    <tbody>{ref_rows}</tbody></table>
+  </section>
+  <section class="card"><h2>4. Daily Growth &amp; Stakeholder Reward Loop</h2>
+    <p>Market Leadership Flywheel Score: <span class="kpi">{flywheel_score:.1f}/100</span></p>
+    <table><thead><tr><th>Pri</th><th>Daily Proposal</th><th>Benefits</th></tr></thead>
+    <tbody>{growth_rows}</tbody></table>
+    <h3>Organic Unmet MCP / A2A Demand Signals</h3>
+    <table><thead><tr><th>Channel</th><th>Requested Capability</th><th>Hits</th></tr></thead>
+    <tbody>{unmet_rows}</tbody></table>
+  </section>
+  <section class="card"><h2>5. Autonomous Ops: Watchdog, HorizonScout &amp; Market Intel</h2>
+    <p>24/7 VPS Watchdog: <strong>{_esc(wd_badge)}</strong> | Hot Gas: <strong>{_esc(wd_gas)}</strong> | 24h Auto-Restarts: <strong>{int(wd.get('auto_restarts_24h', 0))}</strong></p>
+    <p>HorizonScout (4-Step Lookahead): <strong>{_esc(hz_score_str)}</strong> | Market Position: <strong>{_esc(mk_score_str)}</strong> ({_esc(mk_bazaar_str)} in PayAI Bazaar)</p>
+    <h3>HorizonScout Signals</h3>
+    <table><thead><tr><th>Sev</th><th>Signal</th><th>State</th></tr></thead><tbody>{hz_rows}</tbody></table>
+  </section>
+</div></body></html>"""
+        return HTMLResponse(html)
+
+    mcp_http_app = mcp.streamable_http_app()
+
+    @asynccontextmanager
+    async def lifespan(_app: Starlette):
+        async with mcp.session_manager.run():
+            yield
+
+    inner_app = Starlette(
+        debug=False,
+        routes=[
+            Route("/", endpoint=landing_page, methods=["GET"]),
+            Route("/health", endpoint=health, methods=["GET"]),
+            Route("/.well-known/agent.json", endpoint=agent_card, methods=["GET"]),
+            Route("/.well-known/agent-card.json", endpoint=agent_card, methods=["GET"]),
+            Route("/.well-known/x402.json", endpoint=x402_bazaar_manifest, methods=["GET"]),
+            Route("/.well-known/x402", endpoint=x402_well_known_discovery, methods=["GET"]),
+            Route("/.well-known/glama.json", endpoint=glama_manifest, methods=["GET"]),
+            Route("/.well-known/mcp-registry-auth", endpoint=mcp_registry_auth_proof, methods=["GET"]),
+            Route("/openapi.json", endpoint=openapi_spec, methods=["GET"]),
+            Route("/llms.txt", endpoint=llms_txt, methods=["GET"]),
+            Route("/agents.json", endpoint=agents_json, methods=["GET"]),
+            Route("/robots.txt", endpoint=robots_txt, methods=["GET"]),
+            Route("/api/v1", endpoint=rest_tools_index, methods=["GET"]),
+            Route("/api/v1/", endpoint=rest_tools_index, methods=["GET"]),
+            Route("/api/v1/{tool_name:str}", endpoint=rest_tool_endpoint, methods=["GET", "POST"]),
+            Route("/api/v1/{tool_name:str}/", endpoint=rest_tool_endpoint, methods=["GET", "POST"]),
+            Route("/metrics", endpoint=metrics_endpoint, methods=["GET"]),
+            Route("/api/operator/pulse", endpoint=operator_pulse, methods=["GET"]),
+            Route("/api/operator/growth-brief", endpoint=operator_growth_brief, methods=["GET", "POST"]),
+            Route("/dashboard", endpoint=operator_dashboard, methods=["GET"]),
+            Route("/a2a", endpoint=a2a_jsonrpc, methods=["POST"]),
+            Route("/a2a/tasks", endpoint=a2a_create_task, methods=["POST"]),
+            Route("/a2a/tasks/{task_id:str}", endpoint=a2a_get_task, methods=["GET"]),
+            Route("/a2a/peers", endpoint=a2a_peers, methods=["GET", "POST"]),
+            Mount("/", app=mcp_http_app),
+        ],
+        lifespan=lifespan,
+    )
+
+    wrapped = X402PaymentMiddleware(
+        inner_app,
+        registry=active_registry,
+        ledger=active_ledger,
+        config=active_x402,
+        facilitator_client=facilitator_client,
+        metrics=metrics_collector,
+        broker=broker,
+    )
+    inner_app.state.ledger = active_ledger
+    inner_app.state.extractor = active_extractor
+    inner_app.state.pricing_registry = active_registry
+    inner_app.state.x402_config = active_x402
+    inner_app.state.broker = broker
+    inner_app.state.metrics = metrics_collector
+    inner_app.state.mcp = mcp
+    return wrapped  # type: ignore[return-value]
+
+
+class _LazyASGIApp:
+    """Defer default create_app() instantiation until first ASGI invocation so importing server.main has zero disk side-effects."""
+
+    def __init__(self) -> None:
+        self._instance: Starlette | None = None
+
+    def _get(self) -> Any:
+        if self._instance is None:
+            self._instance = create_app()
+        return self._instance
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._get(), name)
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        target = self._get()
+        await target(scope, receive, send)
+
+
+app: Any = _LazyASGIApp()
+
+
+if __name__ == "__main__":
+    host = os.getenv("HOST", "127.0.0.1")
+    port = int(os.getenv("PORT", "8000"))
+    uvicorn.run("server.main:app", host=host, port=port, reload=False)

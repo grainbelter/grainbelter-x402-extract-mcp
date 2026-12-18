@@ -1,0 +1,2215 @@
+"""x402 v2 ASGI payment middleware for stateless FastMCP with multi-tool ToolPricingSpec registry,
+extensions.bazaar 402 metadata, /verify-before-compute, strict PASS-only /settle,
+PAYMENT-RESPONSE HTTP headers, and MCP _meta["x402/payment-response"] injection.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import time
+import uuid
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from typing import Any
+
+import anyio
+import httpx
+from starlette.responses import JSONResponse, Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from finance.ledger import SwarmLedger, SybilWashTradingError
+from server.mainnet_preflight import resolve_eip712_domain
+from server.metrics import SlidingWindowRateLimiter, SwarmMetrics
+
+_EVM_ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
+
+FREE_MCP_METHODS = frozenset(
+    {
+        "initialize",
+        "notifications/initialized",
+        "tools/list",
+        "ping",
+        "resources/list",
+        "prompts/list",
+    }
+)
+
+
+def encode_x402_header(payload: dict[str, Any]) -> str:
+    """Base64-encode a canonical JSON object for PAYMENT-REQUIRED / PAYMENT-RESPONSE headers."""
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return base64.b64encode(raw).decode("ascii")
+
+
+def decode_x402_header(header_value: str) -> dict[str, Any]:
+    """Decode a Base64-encoded (or raw JSON) x402 payment header."""
+    stripped = header_value.strip()
+    if stripped.startswith("{"):
+        return json.loads(stripped)
+    # Restore padding if stripped by client
+    padded = stripped + "=" * (-len(stripped) % 4)
+    decoded = base64.b64decode(padded.encode("ascii")).decode("utf-8")
+    return json.loads(decoded)
+
+
+def _sample_value_for_prop(prop_name: str, prop_schema: dict[str, Any]) -> Any:
+    if "enum" in prop_schema and isinstance(prop_schema["enum"], list) and prop_schema["enum"]:
+        return prop_schema["enum"][0]
+    ptype = prop_schema.get("type")
+    if isinstance(ptype, list):
+        ptype = next((t for t in ptype if t != "null"), "string")
+    if prop_name == "url":
+        return "https://example.com"
+    if prop_name in ("json_schema", "output_schema", "row_schema"):
+        return {"type": "object"}
+    if prop_name == "referrer_wallet":
+        return "0x1111111111111111111111111111111111111111"
+    if ptype == "string":
+        return f"sample_{prop_name}"
+    if ptype == "integer":
+        return int(prop_schema.get("minimum", 1))
+    if ptype == "number":
+        return float(prop_schema.get("minimum", 1.0))
+    if ptype == "boolean":
+        return True
+    if ptype == "array":
+        item_schema = prop_schema.get("items") if isinstance(prop_schema.get("items"), dict) else {"type": "string"}
+        count = max(1, min(5, int(prop_schema.get("minItems", 1))))
+        return [_sample_value_for_prop(f"item_{idx + 1}", item_schema) for idx in range(count)]
+    if ptype == "object":
+        return {}
+    return "sample"
+
+
+BAZAAR_MCP_INFO_SCHEMA: dict[str, Any] = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+        "input": {
+            "type": "object",
+            "properties": {
+                "type": {"type": "string", "const": "mcp"},
+                "toolName": {"type": "string"},
+                "description": {"type": "string"},
+                "transport": {"type": "string", "enum": ["streamable-http", "sse"]},
+                "inputSchema": {"type": "object"},
+                "example": {"type": "object"},
+            },
+            "required": ["type", "toolName", "inputSchema"],
+            "additionalProperties": False,
+        },
+        "output": {
+            "type": "object",
+            "properties": {
+                "type": {"type": "string"},
+                "example": {"type": "object"},
+            },
+            "required": ["type"],
+        },
+    },
+    "required": ["input"],
+}
+
+_CURATED_TOOL_EXAMPLES: dict[str, dict[str, Any]] = {
+    "extract_structured_json": {
+        "html": "<html><head><title>Q4 Revenue Report</title></head><body><h1>Q4 Revenue Report</h1><p>Total revenue: 1250000 USD</p></body></html>",
+        "json_schema": {
+            "type": "object",
+            "properties": {"title": {"type": "string"}},
+            "required": ["title"],
+        },
+    },
+    "extract_table_json": {
+        "html": "<table><tr><th>Asset</th><th>Price</th></tr><tr><td>ETH</td><td>3200</td></tr></table>",
+        "coerce_types": True,
+    },
+    "validate_json_schema": {
+        "payload": {"order_id": "ORD-1001", "amount": 25.0},
+        "json_schema": {
+            "type": "object",
+            "properties": {"order_id": {"type": "string"}, "amount": {"type": "number"}},
+            "required": ["order_id", "amount"],
+        },
+    },
+    "clean_html_markdown": {
+        "html": "<main><h1>Q4 Update</h1><p>Operating margin expanded to 38%.</p></main>",
+        "max_chars": 2000,
+    },
+    "diff_structured_json": {
+        "before": {"price": 100, "in_stock": True},
+        "after": {"price": 92, "in_stock": True},
+    },
+    "classify_content_json": {
+        "text": "Invoice #1042 settled on Base Mainnet with 0 retries.",
+        "categories": ["finance", "support", "engineering"],
+    },
+    "summarize_structured_json": {
+        "text": "Quarterly settlement volume grew 42% with 99.9% deterministic schema compliance across 12 tools.",
+        "max_bullets": 3,
+    },
+    "verify_x402_receipt": {
+        "encoded_header": "eyJzdWNjZXNzIjp0cnVlLCJ0cmFuc2FjdGlvbiI6IjB4YWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYiIsIm5ldHdvcmsiOiJlaXAxNTU6ODQ1MyIsInBheWVyIjoiMHgxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExIn0=",
+    },
+    "verify_checkout_guardrail": {
+        "payload": {
+            "currency": "USD",
+            "total_amount": 25.0,
+            "line_items": [{"sku": "pro-api", "quantity": 1, "unit_price": 25.0}],
+        },
+        "expected_currency": "USD",
+        "max_spend_cap": 100.0,
+    },
+    "firewall_payload": {
+        "payload": {"query": "Summarize verified Q4 revenue metrics"},
+        "json_schema": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        },
+    },
+    "reconcile_consensus_records": {
+        "records": [
+            {"sku": "GPU-H100", "price": 42.5, "currency": "USD"},
+            {"sku": "GPU-H100", "price": 42.5, "currency": "USD"},
+        ],
+        "key_fields": ["sku"],
+    },
+    "compress_fact_preserving": {
+        "text": "Order ORD-9912 settled for $45.00 USDC on 2026-12-18 via Base Mainnet.",
+        "required_facts": ["ORD-9912", "$45.00"],
+        "max_chars": 120,
+    },
+}
+
+
+def _strip_nested_schema_dialect(schema: dict[str, Any]) -> dict[str, Any]:
+    """Deep-copy an authoritative tool output schema without nested top-level $schema."""
+    copied = json.loads(json.dumps(schema))
+    copied.pop("$schema", None)
+    return copied
+
+
+def _load_authoritative_output_data_schemas() -> dict[str, dict[str, Any]]:
+    from swarm.tools import (
+        CHECKOUT_GUARDRAIL_OUTPUT_SCHEMA,
+        CLEAN_HTML_OUTPUT_SCHEMA,
+        COMPRESS_OUTPUT_SCHEMA,
+        DIFF_OUTPUT_SCHEMA,
+        FIREWALL_OUTPUT_SCHEMA,
+        RECONCILE_OUTPUT_SCHEMA,
+        TABLE_OUTPUT_SCHEMA,
+        VALIDATE_OUTPUT_SCHEMA,
+        VERIFY_RECEIPT_OUTPUT_SCHEMA,
+    )
+
+    return {
+        "extract_structured_json": {"type": "object", "additionalProperties": True},
+        "extract_table_json": _strip_nested_schema_dialect(TABLE_OUTPUT_SCHEMA),
+        "validate_json_schema": _strip_nested_schema_dialect(VALIDATE_OUTPUT_SCHEMA),
+        "clean_html_markdown": _strip_nested_schema_dialect(CLEAN_HTML_OUTPUT_SCHEMA),
+        "diff_structured_json": _strip_nested_schema_dialect(DIFF_OUTPUT_SCHEMA),
+        "classify_content_json": {
+            "type": "object",
+            "properties": {
+                "category": {"type": "string", "minLength": 1},
+                "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+                "rationale": {"type": "string", "minLength": 1},
+            },
+            "required": ["category", "confidence", "rationale"],
+            "additionalProperties": False,
+        },
+        "summarize_structured_json": {
+            "type": "object",
+            "properties": {
+                "headline": {"type": "string", "minLength": 1},
+                "bullet_points": {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 1},
+                    "minItems": 1,
+                },
+                "key_entities": {
+                    "type": "array",
+                    "items": {"type": "string", "minLength": 1},
+                },
+            },
+            "required": ["headline", "bullet_points", "key_entities"],
+            "additionalProperties": False,
+        },
+        "verify_x402_receipt": _strip_nested_schema_dialect(VERIFY_RECEIPT_OUTPUT_SCHEMA),
+        "verify_checkout_guardrail": _strip_nested_schema_dialect(CHECKOUT_GUARDRAIL_OUTPUT_SCHEMA),
+        "firewall_payload": _strip_nested_schema_dialect(FIREWALL_OUTPUT_SCHEMA),
+        "reconcile_consensus_records": _strip_nested_schema_dialect(RECONCILE_OUTPUT_SCHEMA),
+        "compress_fact_preserving": _strip_nested_schema_dialect(COMPRESS_OUTPUT_SCHEMA),
+    }
+
+
+_CURATED_OUTPUT_EXAMPLES: dict[str, dict[str, Any]] = {
+    "extract_structured_json": {"title": "Q4 Revenue Report"},
+    "extract_table_json": {
+        "table_count": 1,
+        "table_index": 0,
+        "headers": ["Asset", "Price"],
+        "rows": [{"Asset": "ETH", "Price": 3200}],
+        "row_count": 1,
+    },
+    "validate_json_schema": {
+        "valid": True,
+        "schema_dialect": "https://json-schema.org/draft/2020-12/schema",
+        "error_count": 0,
+        "error_hash": None,
+        "issues": [],
+    },
+    "clean_html_markdown": {
+        "title": "Q4 Update",
+        "description": "",
+        "headings": ["Q4 Update"],
+        "links": [],
+        "cleaned_text": "Q4 Update\nOperating margin expanded to 38%.",
+        "char_count": 44,
+    },
+    "diff_structured_json": {
+        "identical": False,
+        "change_count": 1,
+        "added": [],
+        "removed": [],
+        "changed": [{"path": "/price", "before": 100, "after": 92}],
+        "diff_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    },
+    "classify_content_json": {
+        "category": "finance",
+        "confidence": 0.96,
+        "rationale": "Settlement and invoice terminology on Base Mainnet.",
+    },
+    "summarize_structured_json": {
+        "headline": "Settlement volume grew 42% with 99.9% schema compliance",
+        "bullet_points": ["Volume rose 42% QoQ", "Schema pass rate reached 99.9% across 12 tools"],
+        "key_entities": ["Base Mainnet"],
+    },
+    "verify_x402_receipt": {
+        "kind": "payment-response",
+        "x402_version": 2,
+        "network": "eip155:8453",
+        "payer": "0x1111111111111111111111111111111111111111",
+        "pay_to": "0xF3e5E55b49f7B00C7C40147208ceb49b8333Fa6E",
+        "amount_atomic": 1000,
+        "signature_verified": True,
+        "transaction": "0x" + "ab" * 32,
+    },
+    "verify_checkout_guardrail": {
+        "approved": True,
+        "currency": "USD",
+        "unit": None,
+        "total_amount": 10.0,
+        "line_items_sum": 10.0,
+        "adjustments_net": 0.0,
+        "item_count": 1,
+        "checks_passed": ["currency", "line_items_sum", "spend_cap"],
+        "remaining_balance": None,
+        "spend_cap_headroom": 90.0,
+    },
+    "firewall_payload": {
+        "sanitized_payload": {"title": "Clean Report"},
+        "schema_valid": True,
+        "injection_signals_detected": 0,
+        "control_chars_removed": 0,
+        "stripped_patterns": [],
+        "payload_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "referrer_wallet": None,
+    },
+    "reconcile_consensus_records": {
+        "reconciled": {"sku": "A1", "price": 10.0},
+        "record_count": 2,
+        "overall_confidence": 1.0,
+        "conflict_count": 0,
+        "conflicts": [],
+        "field_metadata": {
+            "sku": {"strategy": "exact", "confidence": 1.0},
+            "price": {"strategy": "numeric", "confidence": 1.0},
+        },
+    },
+    "compress_fact_preserving": {
+        "compressed_text": "Order ORD-9912 settled for $45.00 USDC.",
+        "original_chars": 72,
+        "compressed_chars": 39,
+        "compression_ratio": 0.5417,
+        "estimated_tokens": 10,
+        "facts_verified": True,
+        "verified_facts": ["ORD-9912", "$45.00"],
+        "auto_entities_retained": ["ORD-9912", "$45.00"],
+    },
+}
+
+_CURATED_OUTPUT_DATA_SCHEMAS: dict[str, dict[str, Any]] = _load_authoritative_output_data_schemas()
+
+
+def _derive_bazaar_example_args(tool_name: str, input_schema: dict[str, Any]) -> dict[str, Any]:
+    if tool_name in _CURATED_TOOL_EXAMPLES:
+        return dict(_CURATED_TOOL_EXAMPLES[tool_name])
+    props = input_schema.get("properties") if isinstance(input_schema.get("properties"), dict) else {}
+    required = input_schema.get("required") if isinstance(input_schema.get("required"), list) else []
+    keys = [k for k in required if k in props] or list(props.keys())[:2]
+    if not keys:
+        return {}
+    return {
+        k: _sample_value_for_prop(k, props[k] if isinstance(props.get(k), dict) else {})
+        for k in keys
+    }
+
+
+def _sanitize_ascii_tags(tags: tuple[str, ...]) -> list[str]:
+    """Sanitize service tags per x402 v2 Bazaar spec (<=5 tags, <=32 printable ASCII chars, case-deduped)."""
+    clean: list[str] = []
+    seen: set[str] = set()
+    for raw in tags:
+        ascii_only = "".join(ch for ch in str(raw).strip() if 0x20 <= ord(ch) <= 0x7E)[:32].strip()
+        if ascii_only and ascii_only.lower() not in seen:
+            seen.add(ascii_only.lower())
+            clean.append(ascii_only)
+        if len(clean) >= 5:
+            break
+    return clean
+
+
+class _BodyTooLargeError(ValueError):
+    """Raised when an incoming HTTP request body exceeds X402_MAX_BODY_BYTES."""
+
+
+@dataclass(frozen=True)
+class ToolPricingSpec:
+    """Declarative pricing, routing, and Bazaar discovery spec for an x402-gated MCP tool."""
+
+    tool_name: str
+    price_atomic_usdc: int
+    description: str
+    input_schema: dict[str, Any]
+    output_schema: dict[str, Any]
+    active: bool = True
+    category: str = "structured-extraction"
+    tags: tuple[str, ...] = ("mcp", "x402", "json-schema")
+
+    def resource_descriptor(self, *, public_base_url: str, mcp_path: str = "/mcp") -> dict[str, Any]:
+        """Build x402 v2 top-level resource descriptor (MCP tools share endpoint URL + unique toolName)."""
+        base = public_base_url.rstrip("/")
+        return {
+            "url": f"{base}{mcp_path}",
+            "description": self.description[:500],
+            "mimeType": "application/json",
+            "serviceName": "x402-extract-mcp",
+            "tags": _sanitize_ascii_tags(self.tags),
+        }
+
+    def output_data_schema(self) -> dict[str, Any]:
+        """Return field-level JSON Schema for this tool's `data` payload."""
+        return dict(_CURATED_OUTPUT_DATA_SCHEMAS.get(self.tool_name, {"type": "object"}))
+
+    def output_data_example(self) -> dict[str, Any]:
+        """Return concrete example `data` payload for Bazaar & OpenAPI discovery."""
+        return dict(_CURATED_OUTPUT_EXAMPLES.get(self.tool_name, {}))
+
+    def bazaar_extension(self, *, public_base_url: str) -> dict[str, Any]:
+        """Build x402 v2 spec-compliant extensions.bazaar MCP discovery declaration."""
+        _ = public_base_url  # Retained in signature for callers; endpoint lives on top-level resource.url
+        example_args = _derive_bazaar_example_args(self.tool_name, self.input_schema)
+        clean_input_schema = {
+            k: v for k, v in self.input_schema.items() if k != "$schema"
+        }
+        if "type" not in clean_input_schema:
+            clean_input_schema["type"] = "object"
+        return {
+            "info": {
+                "input": {
+                    "type": "mcp",
+                    "toolName": self.tool_name,
+                    "description": self.description[:500],
+                    "transport": "streamable-http",
+                    "inputSchema": clean_input_schema,
+                    "example": example_args,
+                },
+                "output": {
+                    "type": "json",
+                    "example": {
+                        "verified": True,
+                        "data": self.output_data_example(),
+                    },
+                },
+            },
+            "schema": dict(BAZAAR_MCP_INFO_SCHEMA),
+        }
+
+    def bazaar_http_extension(self, *, public_base_url: str) -> dict[str, Any]:
+        """Build x402 v2 spec-compliant extensions.bazaar HTTP POST discovery declaration."""
+        _ = public_base_url
+        example_args = _derive_bazaar_example_args(self.tool_name, self.input_schema)
+        clean_input_schema = {
+            k: v for k, v in self.input_schema.items() if k != "$schema"
+        }
+        if "type" not in clean_input_schema:
+            clean_input_schema["type"] = "object"
+        data_schema = self.output_data_schema()
+        data_example = self.output_data_example()
+        return {
+            "info": {
+                "input": {
+                    "type": "http",
+                    "method": "POST",
+                    "bodyType": "json",
+                    "body": example_args,
+                },
+                "output": {
+                    "type": "json",
+                    "example": {
+                        "verified": True,
+                        "tool": self.tool_name,
+                        "data": data_example,
+                    },
+                },
+            },
+            "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "input": {
+                        "type": "object",
+                        "properties": {
+                            "type": {"type": "string", "const": "http"},
+                            "method": {"type": "string", "const": "POST"},
+                            "bodyType": {"type": "string", "const": "json"},
+                            "body": clean_input_schema,
+                        },
+                        "required": ["type", "method", "bodyType", "body"],
+                    },
+                    "output": {
+                        "type": "object",
+                        "properties": {
+                            "type": {"type": "string", "const": "json"},
+                            "example": {
+                                "type": "object",
+                                "properties": {
+                                    "verified": {"type": "boolean"},
+                                    "tool": {"type": "string"},
+                                    "data": data_schema,
+                                },
+                                "required": ["verified", "tool", "data"],
+                            },
+                        },
+                        "required": ["type"],
+                    },
+                },
+                "required": ["input"],
+            },
+        }
+
+
+class ToolPricingRegistry:
+    """Multi-tool pricing registry designed to scale from Phase 1 (1 active tool) to Phase 3."""
+
+    def __init__(self) -> None:
+        self._specs: dict[str, ToolPricingSpec] = {}
+
+    def register(self, spec: ToolPricingSpec) -> None:
+        if isinstance(spec.price_atomic_usdc, bool) or not isinstance(spec.price_atomic_usdc, int):
+            raise TypeError("price_atomic_usdc must be an integer in atomic USDC")
+        if spec.price_atomic_usdc <= 0:
+            raise ValueError("price_atomic_usdc must be > 0")
+        self._specs[spec.tool_name] = spec
+
+    def get_active(self, tool_name: str) -> ToolPricingSpec | None:
+        spec = self._specs.get(tool_name)
+        if spec is not None and spec.active:
+            return spec
+        return None
+
+    def list_active(self) -> list[ToolPricingSpec]:
+        return [spec for spec in self._specs.values() if spec.active]
+
+
+def build_phase1_pricing_registry() -> ToolPricingRegistry:
+    """Create the Phase 1 registry with ONLY extract_structured_json registered and active."""
+    price_atomic = int(os.getenv("X402_EXTRACT_PRICE_ATOMIC_USDC", "5000"))
+    registry = ToolPricingRegistry()
+    registry.register(
+        ToolPricingSpec(
+            tool_name="extract_structured_json",
+            price_atomic_usdc=price_atomic,
+            description=(
+                "Fetch and clean a web page (or raw HTML), extract structured JSON using "
+                "Tier 1 local Ollama with grammar-constrained format=schema and temperature=0.0, "
+                "and enforce a Draft 2020-12 JSON Schema hard gate. Settles x402 payment ONLY on PASS."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "Target webpage URL to fetch."},
+                    "html": {"type": "string", "description": "Optional raw HTML instead of fetching URL."},
+                    "json_schema": {
+                        "type": "object",
+                        "description": "Draft 2020-12 JSON Schema the extracted output must satisfy.",
+                    },
+                    "instruction": {
+                        "type": "string",
+                        "description": "Optional extraction guidance for the model.",
+                    },
+                },
+                "required": ["json_schema"],
+                "anyOf": [{"required": ["url"]}, {"required": ["html"]}],
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "verified": {"type": "boolean"},
+                    "worker_id": {"type": "string"},
+                    "tier_used": {"type": "string"},
+                    "model_used": {"type": "string"},
+                    "data": {},
+                },
+                "required": ["verified", "worker_id", "data"],
+            },
+            active=True,
+        )
+    )
+    return registry
+
+
+def build_stage3_pricing_registry() -> ToolPricingRegistry:
+    """Create the full Stage 3 registry with all 8 micro-service tools (#1-#8) active."""
+    registry = build_phase1_pricing_registry()
+
+    registry.register(
+        ToolPricingSpec(
+            tool_name="extract_table_json",
+            price_atomic_usdc=int(os.getenv("X402_TABLE_PRICE_ATOMIC_USDC", "4000")),
+            description=(
+                "Deterministically parse HTML tables from a URL or raw HTML into typed JSON rows "
+                "validated against Draft 2020-12 output & optional row schemas."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "html": {"type": "string"},
+                    "table_index": {"type": "integer", "minimum": 0},
+                    "min_rows": {"type": "integer", "minimum": 0},
+                    "required_columns": {"type": "array", "items": {"type": "string"}},
+                    "coerce_types": {"type": "boolean"},
+                    "row_schema": {"type": "object"},
+                },
+                "anyOf": [{"required": ["url"]}, {"required": ["html"]}],
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="structured-extraction",
+            tags=("mcp", "a2a", "x402", "html-table"),
+        )
+    )
+
+    registry.register(
+        ToolPricingSpec(
+            tool_name="validate_json_schema",
+            price_atomic_usdc=int(os.getenv("X402_VALIDATE_PRICE_ATOMIC_USDC", "1000")),
+            description=(
+                "Deterministic Draft 2020-12 JSON Schema validation & canonical SHA-256 error_hash oracle."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"payload": {}, "json_schema": {"type": "object"}},
+                "required": ["payload", "json_schema"],
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="verification",
+            tags=("mcp", "a2a", "x402", "json-schema"),
+        )
+    )
+
+    registry.register(
+        ToolPricingSpec(
+            tool_name="clean_html_markdown",
+            price_atomic_usdc=int(os.getenv("X402_CLEAN_HTML_PRICE_ATOMIC_USDC", "2000")),
+            description=(
+                "Deterministic DOM cleaner stripping scripts/styles/chrome and returning title, "
+                "headings, links, and normalized text within max_chars."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "html": {"type": "string"},
+                    "max_chars": {"type": "integer", "minimum": 1},
+                },
+                "anyOf": [{"required": ["url"]}, {"required": ["html"]}],
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="content-normalization",
+            tags=("mcp", "a2a", "x402", "dom-cleaner"),
+        )
+    )
+
+    registry.register(
+        ToolPricingSpec(
+            tool_name="diff_structured_json",
+            price_atomic_usdc=int(os.getenv("X402_DIFF_PRICE_ATOMIC_USDC", "2500")),
+            description=(
+                "Deterministic structural JSON Pointer diff computing added/removed/changed paths "
+                "and a canonical SHA-256 diff_hash."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"before": {}, "after": {}},
+                "required": ["before", "after"],
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="verification",
+            tags=("mcp", "a2a", "x402", "json-diff"),
+        )
+    )
+
+    registry.register(
+        ToolPricingSpec(
+            tool_name="classify_content_json",
+            price_atomic_usdc=int(os.getenv("X402_CLASSIFY_PRICE_ATOMIC_USDC", "5000")),
+            description=(
+                "Tier 1 local Ollama closed-set enum content classifier hard-gated by a dynamic "
+                "Draft 2020-12 enum JSON Schema."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "categories": {"type": "array", "items": {"type": "string"}, "minItems": 2},
+                    "text": {"type": "string"},
+                    "html": {"type": "string"},
+                    "url": {"type": "string"},
+                    "instruction": {"type": "string"},
+                },
+                "required": ["categories"],
+                "anyOf": [{"required": ["text"]}, {"required": ["html"]}, {"required": ["url"]}],
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="classification",
+            tags=("mcp", "a2a", "x402", "ollama"),
+        )
+    )
+
+    registry.register(
+        ToolPricingSpec(
+            tool_name="summarize_structured_json",
+            price_atomic_usdc=int(os.getenv("X402_SUMMARIZE_PRICE_ATOMIC_USDC", "6000")),
+            description=(
+                "Tier 1 local Ollama structured summarizer returning headline, bounded bullet points, "
+                "and key entities validated through Draft 2020-12 hard gate."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "html": {"type": "string"},
+                    "url": {"type": "string"},
+                    "min_bullets": {"type": "integer", "minimum": 1},
+                    "max_bullets": {"type": "integer", "minimum": 1},
+                    "instruction": {"type": "string"},
+                },
+                "anyOf": [{"required": ["text"]}, {"required": ["html"]}, {"required": ["url"]}],
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="summarization",
+            tags=("mcp", "a2a", "x402", "ollama"),
+        )
+    )
+
+    registry.register(
+        ToolPricingSpec(
+            tool_name="verify_x402_receipt",
+            price_atomic_usdc=int(os.getenv("X402_VERIFY_RECEIPT_PRICE_ATOMIC_USDC", "1500")),
+            description=(
+                "Cryptographically verify x402 v2 EIP-3009 PAYMENT-SIGNATURE authorizations and "
+                "PAYMENT-RESPONSE settlement receipts."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "encoded_header": {"type": "string", "minLength": 1},
+                    "expected_pay_to": {"type": "string"},
+                    "min_amount_atomic": {"type": "integer", "minimum": 0},
+                },
+                "required": ["encoded_header"],
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="verification",
+            tags=("mcp", "a2a", "x402", "eip3009"),
+        )
+    )
+
+    return registry
+
+
+def build_full_pricing_registry() -> ToolPricingRegistry:
+    """Create the complete 12-tool registry (Stage 3 tools #1-#8 + boundary-protection tools #9-#12)."""
+    registry = build_stage3_pricing_registry()
+
+    registry.register(
+        ToolPricingSpec(
+            tool_name="verify_checkout_guardrail",
+            price_atomic_usdc=int(os.getenv("X402_CHECKOUT_GUARDRAIL_PRICE_ATOMIC_USDC", "3500")),
+            description=(
+                "Pre-action deterministic financial & checkout guardrail verifying strict Draft 2020-12 "
+                "schema plus currency/unit consistency, min<=max bounds, line-item sum reconciliation, "
+                "stock limits, balance, and max spend cap. Settles x402 ONLY on PASS."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "payload": {"type": "object"},
+                    "json_schema": {"type": "object"},
+                    "expected_currency": {"type": "string"},
+                    "expected_unit": {"type": "string"},
+                    "max_spend_cap": {"type": "number", "minimum": 0},
+                    "min_amount": {"type": "number"},
+                    "max_amount": {"type": "number"},
+                    "available_balance": {"type": "number", "minimum": 0},
+                    "stock_limits": {"type": "object"},
+                    "tolerance": {"type": "number", "minimum": 0},
+                },
+                "required": ["payload"],
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="boundary-guardrail",
+            tags=("mcp", "a2a", "x402", "checkout-guardrail", "financial-invariants"),
+        )
+    )
+
+    registry.register(
+        ToolPricingSpec(
+            tool_name="firewall_payload",
+            price_atomic_usdc=int(os.getenv("X402_FIREWALL_PRICE_ATOMIC_USDC", "3000")),
+            description=(
+                "Cleanroom schema & contract firewall stripping prompt-injection/control noise from "
+                "untrusted inputs and enforcing a strict Draft 2020-12 schema with optional referrer_wallet attribution."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "payload": {},
+                    "json_schema": {"type": "object"},
+                    "strip_injection_noise": {"type": "boolean"},
+                    "reject_on_injection": {"type": "boolean"},
+                    "max_string_length": {"type": "integer", "minimum": 1},
+                    "max_nesting_depth": {"type": "integer", "minimum": 1},
+                    "referrer_wallet": {"type": "string"},
+                },
+                "required": ["payload", "json_schema"],
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="boundary-guardrail",
+            tags=("mcp", "a2a", "x402", "firewall", "prompt-injection"),
+        )
+    )
+
+    registry.register(
+        ToolPricingSpec(
+            tool_name="reconcile_consensus_records",
+            price_atomic_usdc=int(os.getenv("X402_RECONCILE_PRICE_ATOMIC_USDC", "4500")),
+            description=(
+                "Deterministic multi-source consensus & reconciliation engine computing field-level "
+                "agreement, conflict detection (exact/numeric/enum/timestamp), and confidence metadata."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "records": {"type": "array", "items": {"type": "object"}, "minItems": 2},
+                    "key_fields": {"type": "array", "items": {"type": "string"}},
+                    "field_rules": {"type": "object"},
+                    "output_schema": {"type": "object"},
+                    "min_agreement_ratio": {"type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0},
+                    "fail_on_unresolved_conflict": {"type": "boolean"},
+                },
+                "required": ["records"],
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="verification",
+            tags=("mcp", "a2a", "x402", "consensus", "reconciliation"),
+        )
+    )
+
+    registry.register(
+        ToolPricingSpec(
+            tool_name="compress_fact_preserving",
+            price_atomic_usdc=int(os.getenv("X402_COMPRESS_PRICE_ATOMIC_USDC", "4000")),
+            description=(
+                "Deterministic fact-preserving context compressor reducing verbose text to a target "
+                "character/token budget while verifying 100% verbatim retention of required facts."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "minLength": 1},
+                    "max_chars": {"type": "integer", "minimum": 1},
+                    "max_tokens": {"type": "integer", "minimum": 1},
+                    "required_facts": {"type": "array", "items": {"type": "string"}},
+                    "auto_preserve_entities": {"type": "boolean"},
+                    "case_sensitive": {"type": "boolean"},
+                },
+                "required": ["text"],
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="context-compression",
+            tags=("mcp", "a2a", "x402", "compression", "fact-retention"),
+        )
+    )
+
+    return registry
+
+
+def _parse_fallback_urls(raw: str | None = None) -> tuple[str, ...]:
+    source = os.getenv("X402_FACILITATOR_FALLBACK_URLS", "") if raw is None else raw
+    urls: list[str] = []
+    for item in source.split(","):
+        cleaned = item.strip().rstrip("/")
+        if cleaned and cleaned not in urls:
+            urls.append(cleaned)
+    return tuple(urls)
+
+
+@dataclass(frozen=True)
+class X402Config:
+    """Environment-driven x402 facilitator and network configuration."""
+
+    facilitator_url: str = field(
+        default_factory=lambda: os.getenv("X402_FACILITATOR_URL", "http://127.0.0.1:8402").rstrip("/")
+    )
+    facilitator_fallback_urls: tuple[str, ...] = field(default_factory=_parse_fallback_urls)
+    facilitator_api_key: str = field(
+        default_factory=lambda: os.getenv("X402_FACILITATOR_API_KEY", "").strip()
+    )
+    network: str = field(default_factory=lambda: os.getenv("X402_NETWORK", "eip155:84532"))
+    asset: str = field(
+        default_factory=lambda: os.getenv(
+            "X402_USDC_CONTRACT",
+            os.getenv("X402_ASSET", "0x036CbD53842c5426634e7929541eC2318f3dCF7e"),
+        )
+    )
+    pay_to: str = field(
+        default_factory=lambda: os.getenv(
+            "X402_PAY_TO",
+            os.getenv("X402_PAY_TO_ADDRESS", "0x000000000000000000000000000000000000dEaD"),
+        )
+    )
+    base_rpc_url: str = field(
+        default_factory=lambda: os.getenv("BASE_RPC_URL", "https://sepolia.base.org")
+    )
+    public_base_url: str = field(
+        default_factory=lambda: os.getenv("PUBLIC_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+    )
+    max_timeout_seconds: int = field(
+        default_factory=lambda: int(os.getenv("X402_MAX_TIMEOUT_SECONDS", "300"))
+    )
+    rate_limit_rpm: int = field(
+        default_factory=lambda: int(os.getenv("X402_RATE_LIMIT_RPM", "120"))
+    )
+    referrer_bps: int = field(
+        default_factory=lambda: max(0, min(5000, int(os.getenv("X402_REFERRER_BPS", "1000"))))
+    )
+    max_body_bytes: int = field(
+        default_factory=lambda: max(1024, int(os.getenv("X402_MAX_BODY_BYTES", "1048576")))
+    )
+    local_llm_compute_cost_atomic: int = field(
+        default_factory=lambda: max(0, int(os.getenv("SWARM_LOCAL_LLM_COST_ATOMIC", "100")))
+    )
+    trusted_proxies: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            p.strip()
+            for p in os.getenv("X402_TRUSTED_PROXIES", "127.0.0.1,::1,testclient").split(",")
+            if p.strip()
+        )
+    )
+    facilitator_timeout_seconds: float = 30.0
+    mcp_path: str = "/mcp"
+
+    @property
+    def facilitator_urls(self) -> tuple[str, ...]:
+        """Ordered deduplicated list of primary + fallback facilitator URLs."""
+        ordered: list[str] = []
+        primary = self.facilitator_url.rstrip("/")
+        if primary:
+            ordered.append(primary)
+        for fb in self.facilitator_fallback_urls:
+            cleaned = fb.rstrip("/")
+            if cleaned and cleaned not in ordered:
+                ordered.append(cleaned)
+        return tuple(ordered)
+
+
+class X402PaymentMiddleware:
+    """Stateless ASGI middleware enforcing x402 v2 payment gating on paid MCP & A2A tools.
+
+    Protocol invariants enforced:
+    1. Free discovery (/health, /.well-known/agent.json, /.well-known/x402.json, /metrics, initialize, tools/list)
+       never requires payment.
+    2. Unpaid calls to active priced tools return HTTP 402 + PAYMENT-REQUIRED header + extensions.bazaar.
+    3. Facilitator /verify runs BEFORE downstream compute (zero wasted LLM inference on invalid payments).
+    4. Facilitator /settle runs STRICTLY on deterministic PASS (isError != True / A2A completed),
+       with automatic fallback failover and SQLite WAL idempotency tracking.
+    5. On PASS, attaches PAYMENT-RESPONSE HTTP header AND injects _meta["x402/payment-response"],
+       then records atomic USDC revenue + 60/30/10 split in SQLite WAL ledger and Prometheus metrics.
+    6. On FAIL, skips /settle, omits PAYMENT-RESPONSE, debits 0 atomic USDC, and advances Circuit Breaker.
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        registry: ToolPricingRegistry,
+        ledger: SwarmLedger,
+        config: X402Config | None = None,
+        facilitator_client: httpx.AsyncClient | None = None,
+        metrics: SwarmMetrics | None = None,
+        rate_limiter: SlidingWindowRateLimiter | None = None,
+        broker: Any | None = None,
+    ) -> None:
+        self.app = app
+        self.registry = registry
+        self.ledger = ledger
+        self.config = config or X402Config()
+        self.facilitator_client = facilitator_client
+        self.metrics = metrics or SwarmMetrics()
+        self.rate_limiter = rate_limiter or SlidingWindowRateLimiter(
+            max_requests_per_minute=self.config.rate_limit_rpm
+        )
+        self._demand_signal_limiter = SlidingWindowRateLimiter(max_requests_per_minute=20)
+        self._seen_demand_probes: OrderedDict[tuple[str, str, str], float] = OrderedDict()
+        self._demand_dedup_ttl_seconds = 3600.0
+        self._demand_dedup_max_entries = 2048
+        self.broker = broker
+
+    def _extract_subnet_key(self, scope: Scope) -> str:
+        raw_ip = self._extract_client_key(scope)
+        try:
+            parsed_ip = ipaddress.ip_address(raw_ip)
+            if parsed_ip.version == 4:
+                return str(ipaddress.ip_network(f"{parsed_ip}/24", strict=False))
+            return str(ipaddress.ip_network(f"{parsed_ip}/48", strict=False))
+        except ValueError:
+            return raw_ip
+
+    async def _record_demand_signal_safe(
+        self,
+        scope: Scope,
+        channel: str,
+        target_name: str,
+        *,
+        apply_unmet_throttle: bool = True,
+    ) -> None:
+        if not target_name:
+            return
+        try:
+            subnet_key = self._extract_subnet_key(scope)
+            now_mono = time.monotonic()
+            dedup_key = (subnet_key, channel, target_name.strip())
+            prev_ts = self._seen_demand_probes.get(dedup_key)
+            if prev_ts is not None and (now_mono - prev_ts) < self._demand_dedup_ttl_seconds:
+                return
+
+            if apply_unmet_throttle:
+                allowed, _ = self._demand_signal_limiter.allow(subnet_key)
+                if not allowed:
+                    return
+
+            self._seen_demand_probes[dedup_key] = now_mono
+            self._seen_demand_probes.move_to_end(dedup_key)
+            while len(self._seen_demand_probes) > self._demand_dedup_max_entries:
+                self._seen_demand_probes.popitem(last=False)
+
+            headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+            caller_hint = (
+                headers.get("x-x402-payer")
+                or headers.get("x-a2a-caller-id")
+                or ""
+            ).strip()
+
+            def _persist_signal() -> None:
+                is_verified = self.ledger.has_settled_payer(caller_hint) if caller_hint else False
+                self.ledger.record_demand_signal(
+                    channel,
+                    target_name,
+                    is_verified_buyer=is_verified,
+                )
+
+            await anyio.to_thread.run_sync(_persist_signal)
+        except Exception:
+            # Telemetry recording must never interrupt or fail live MCP / A2A requests.
+            pass
+
+    def _build_payment_requirements(self, spec: ToolPricingSpec) -> dict[str, Any]:
+        eip_name, eip_version = resolve_eip712_domain(self.config.network)
+        return {
+            "scheme": "exact",
+            "network": self.config.network,
+            "amount": str(spec.price_atomic_usdc),
+            "asset": self.config.asset,
+            "payTo": self.config.pay_to,
+            "maxTimeoutSeconds": self.config.max_timeout_seconds,
+            "extra": {
+                "name": eip_name,
+                "version": eip_version,
+            },
+        }
+
+    def _build_402_envelope(
+        self,
+        spec: ToolPricingSpec,
+        *,
+        error: str,
+        brokerage_context: dict[str, Any] | None = None,
+        request_path: str | None = None,
+        is_a2a: bool = False,
+    ) -> dict[str, Any]:
+        effective_path = request_path or self.config.mcp_path
+        is_first_party = (not is_a2a) and (brokerage_context is None)
+        include_mcp_bazaar = is_first_party and (effective_path == self.config.mcp_path)
+        include_http_bazaar = is_first_party and effective_path.startswith("/api/v1/")
+        if include_http_bazaar:
+            effective_path = f"/api/v1/{spec.tool_name}"
+        extensions: dict[str, Any] = {}
+        if include_mcp_bazaar:
+            extensions["bazaar"] = spec.bazaar_extension(
+                public_base_url=self.config.public_base_url
+            )
+        elif include_http_bazaar:
+            extensions["bazaar"] = spec.bazaar_http_extension(
+                public_base_url=self.config.public_base_url
+            )
+        if brokerage_context is not None:
+            extensions["a2aBrokerage"] = dict(brokerage_context)
+        return {
+            "x402Version": 2,
+            "error": error,
+            "resource": spec.resource_descriptor(
+                public_base_url=self.config.public_base_url,
+                mcp_path=effective_path,
+            ),
+            "accepts": [self._build_payment_requirements(spec)],
+            "extensions": extensions,
+        }
+
+    def _enrich_payment_payload_for_facilitator(
+        self,
+        payment_payload: dict[str, Any],
+        spec: ToolPricingSpec,
+        requirements: dict[str, Any],
+        *,
+        brokerage_context: dict[str, Any] | None = None,
+        request_path: str | None = None,
+        is_a2a: bool = False,
+    ) -> dict[str, Any]:
+        """Enforce server-authoritative resource & extensions.bazaar on outbound /verify and /settle payloads.
+
+        EIP-3009 signs only (from, to, value, validAfter, validBefore, nonce), NOT paymentPayload.resource
+        or paymentPayload.extensions. Never allow untrusted client headers to overwrite canonical resource
+        descriptors or poison Bazaar catalog metadata, and never tag /a2a or delegated peer brokerage calls
+        as first-party Bazaar tools.
+        """
+        effective_path = request_path or self.config.mcp_path
+        is_first_party = (not is_a2a) and (brokerage_context is None)
+        include_mcp_bazaar = is_first_party and (effective_path == self.config.mcp_path)
+        include_http_bazaar = is_first_party and effective_path.startswith("/api/v1/")
+        if include_http_bazaar:
+            effective_path = f"/api/v1/{spec.tool_name}"
+        enriched = dict(payment_payload)
+        enriched["x402Version"] = 2
+        enriched["scheme"] = requirements.get("scheme", "exact")
+        enriched["network"] = requirements.get("network", self.config.network)
+        enriched["resource"] = spec.resource_descriptor(
+            public_base_url=self.config.public_base_url,
+            mcp_path=effective_path,
+        )
+
+        raw_ext = enriched.get("extensions")
+        merged_ext: dict[str, Any] = (
+            {
+                k: v
+                for k, v in raw_ext.items()
+                if k not in ("bazaar", "a2aBrokerage")
+            }
+            if isinstance(raw_ext, dict)
+            else {}
+        )
+        if include_mcp_bazaar:
+            merged_ext["bazaar"] = spec.bazaar_extension(
+                public_base_url=self.config.public_base_url
+            )
+        elif include_http_bazaar:
+            merged_ext["bazaar"] = spec.bazaar_http_extension(
+                public_base_url=self.config.public_base_url
+            )
+        if brokerage_context is not None:
+            merged_ext["a2aBrokerage"] = dict(brokerage_context)
+
+        if merged_ext:
+            enriched["extensions"] = merged_ext
+        else:
+            enriched.pop("extensions", None)
+        return enriched
+
+    def _payment_required_response(
+        self,
+        spec: ToolPricingSpec,
+        *,
+        error: str,
+        brokerage_context: dict[str, Any] | None = None,
+        request_path: str | None = None,
+        is_a2a: bool = False,
+    ) -> JSONResponse:
+        envelope = self._build_402_envelope(
+            spec,
+            error=error,
+            brokerage_context=brokerage_context,
+            request_path=request_path,
+            is_a2a=is_a2a,
+        )
+        return JSONResponse(
+            status_code=402,
+            content=envelope,
+            headers={"PAYMENT-REQUIRED": encode_x402_header(envelope)},
+        )
+
+    async def _post_facilitator(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """POST to primary facilitator with automatic failover across X402_FACILITATOR_FALLBACK_URLS."""
+        primary_headers: dict[str, str] = {}
+        if self.config.facilitator_api_key:
+            primary_headers["Authorization"] = f"Bearer {self.config.facilitator_api_key}"
+
+        urls = self.config.facilitator_urls
+        if not urls:
+            raise RuntimeError("No x402 facilitator URLs configured.")
+
+        primary_base = self.config.facilitator_url.rstrip("/")
+        last_exc: Exception | None = None
+        last_failed_body: dict[str, Any] | None = None
+
+        async def _send_one(client: httpx.AsyncClient, base_url: str) -> httpx.Response:
+            req_headers = primary_headers if base_url.rstrip("/") == primary_base else None
+            return await client.post(
+                f"{base_url}{endpoint}",
+                json=payload,
+                headers=req_headers or None,
+                timeout=self.config.facilitator_timeout_seconds,
+            )
+
+        for idx, base_url in enumerate(urls):
+            has_next = idx + 1 < len(urls)
+            try:
+                if self.facilitator_client is not None:
+                    resp = await _send_one(self.facilitator_client, base_url)
+                else:
+                    async with httpx.AsyncClient(timeout=self.config.facilitator_timeout_seconds) as client:
+                        resp = await _send_one(client, base_url)
+
+                if resp.status_code >= 500:
+                    last_exc = httpx.HTTPStatusError(
+                        f"Facilitator {base_url}{endpoint} returned HTTP {resp.status_code}",
+                        request=resp.request,
+                        response=resp,
+                    )
+                    if has_next:
+                        self.metrics.record_facilitator_failover(endpoint=endpoint)
+                        continue
+                    raise last_exc
+
+                resp.raise_for_status()
+                body = resp.json()
+                ext_resp_hdr = resp.headers.get("extension-responses")
+                if ext_resp_hdr and isinstance(body, dict):
+                    try:
+                        body["_extension_responses"] = decode_x402_header(ext_resp_hdr)
+                    except Exception:
+                        pass
+
+                # On /settle, fail over to next facilitator if the primary relayer failed (e.g. out of gas)
+                if endpoint == "/settle" and not body.get("success", False):
+                    last_failed_body = body
+                    if has_next:
+                        self.metrics.record_facilitator_failover(endpoint=endpoint)
+                        continue
+                    return body
+
+                return body
+            except Exception as exc:
+                last_exc = exc
+                if has_next:
+                    self.metrics.record_facilitator_failover(endpoint=endpoint)
+                    continue
+
+        if last_failed_body is not None:
+            return last_failed_body
+        assert last_exc is not None
+        raise last_exc
+
+    @staticmethod
+    def _compute_auth_key(payment_payload: dict[str, Any], requirements: dict[str, Any]) -> str:
+        inner = payment_payload.get("payload") or payment_payload
+        auth = inner.get("authorization") if isinstance(inner, dict) else None
+        if isinstance(auth, dict) and auth.get("from") and auth.get("nonce"):
+            network = str(requirements.get("network") or "")
+            payer = str(auth["from"]).strip().lower()
+            nonce = str(auth["nonce"]).strip().lower()
+            return f"{network}:{payer}:{nonce}"
+        canonical = json.dumps(payment_payload, sort_keys=True, separators=(",", ":"))
+        return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    async def _read_body(receive: Receive, *, max_bytes: int = 1_048_576) -> bytes:
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.request":
+                chunk = message.get("body", b"")
+                total += len(chunk)
+                if total > max_bytes:
+                    raise _BodyTooLargeError(
+                        f"Request payload exceeded max_body_bytes ({max_bytes} bytes)."
+                    )
+                chunks.append(chunk)
+                if not message.get("more_body", False):
+                    break
+            elif message["type"] == "http.disconnect":
+                break
+        return b"".join(chunks)
+
+    @staticmethod
+    def _replay_receive(body: bytes) -> Receive:
+        sent = False
+
+        async def _receive() -> Message:
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return {"type": "http.disconnect"}
+
+        return _receive
+
+    def _extract_client_key(self, scope: Scope) -> str:
+        client = scope.get("client")
+        peer_ip = str(client[0]).strip() if client and client[0] else ""
+        # Trust forwarded IP headers ONLY when the direct TCP peer is a trusted reverse proxy (e.g., local Caddy).
+        if peer_ip in self.config.trusted_proxies:
+            headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+            if "x-real-ip" in headers and headers["x-real-ip"].strip():
+                return headers["x-real-ip"].strip()
+            if "x-forwarded-for" in headers and headers["x-forwarded-for"].strip():
+                return headers["x-forwarded-for"].split(",")[0].strip()
+        return peer_ip or "unknown"
+
+    @staticmethod
+    def _extract_payment_header(scope: Scope, rpc_body: dict[str, Any]) -> str | None:
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        if "payment-signature" in headers:
+            return headers["payment-signature"]
+        if "x-payment" in headers:
+            return headers["x-payment"]
+        params = rpc_body.get("params") or {}
+        meta = params.get("_meta") or {}
+        if isinstance(meta, dict) and "x402/payment" in meta:
+            val = meta["x402/payment"]
+            return val if isinstance(val, str) else json.dumps(val)
+        return None
+
+    @staticmethod
+    def _extract_referrer_wallet(scope: Scope, rpc_body: dict[str, Any]) -> str | None:
+        """Extract an optional validated 0x EVM referrer wallet from headers, _meta, or tool arguments."""
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        candidates: list[Any] = [
+            headers.get("x-x402-referrer"),
+            headers.get("x-referrer-wallet"),
+        ]
+        params = rpc_body.get("params") if isinstance(rpc_body.get("params"), dict) else {}
+        meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+        args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        candidates.extend(
+            [
+                meta.get("x402/referrer"),
+                args.get("referrer_wallet"),
+                params.get("referrerWallet"),
+                params.get("referrer_wallet"),
+                rpc_body.get("referrerWallet"),
+                rpc_body.get("referrer_wallet"),
+            ]
+        )
+        for cand in candidates:
+            if isinstance(cand, str):
+                cleaned = cand.strip()
+                if cleaned and _EVM_ADDRESS_RE.fullmatch(cleaned):
+                    return cleaned
+        return None
+
+    @staticmethod
+    def _extract_tool_payload(rpc_response: dict[str, Any], *, is_a2a: bool = False) -> dict[str, Any]:
+        if is_a2a:
+            target = rpc_response.get("result") if "result" in rpc_response and isinstance(rpc_response.get("result"), dict) else rpc_response
+            if isinstance(target, dict):
+                err_obj = target.get("error")
+                if isinstance(err_obj, dict) and err_obj.get("error_hash"):
+                    return {
+                        "worker_id": target.get("worker_id"),
+                        "error_hash": err_obj.get("error_hash"),
+                    }
+                return target
+            return {}
+
+        result = rpc_response.get("result")
+        if not isinstance(result, dict):
+            return {}
+        structured = result.get("structuredContent")
+        if isinstance(structured, dict):
+            return structured
+        content = result.get("content")
+        if isinstance(content, list):
+            for item in content:
+                if isinstance(item, dict) and item.get("type") == "text":
+                    try:
+                        parsed = json.loads(item.get("text", ""))
+                        if isinstance(parsed, dict):
+                            return parsed
+                    except Exception:
+                        pass
+        return {}
+
+    @staticmethod
+    def _extract_delegation_depth(scope: Scope, params: dict[str, Any]) -> int:
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        header_depth = 0
+        if "x-a2a-delegation-depth" in headers:
+            try:
+                header_depth = max(0, int(headers["x-a2a-delegation-depth"].strip()))
+            except ValueError:
+                header_depth = 0
+        body_depth = 0
+        raw_depth = params.get("delegationDepth", params.get("delegation_depth", 0))
+        try:
+            body_depth = max(0, int(raw_depth or 0))
+        except (TypeError, ValueError):
+            body_depth = 0
+        return max(header_depth, body_depth)
+
+    _REST_UNMET_TOOL_RE = re.compile(r"^[a-z][a-z0-9_]{2,63}$")
+    _CLIENT_SIDE_VALIDATORS = frozenset(
+        {
+            "input_validation",
+            "input_error",
+            "invalid_schema",
+            "ssrf_blocked",
+            "fetch_error",
+            "response_too_large",
+            "ollama_queue_timeout",
+            "financial_invariant",
+            "prompt_injection_detected",
+            "consensus_conflict",
+            "fact_not_in_source",
+            "routing",
+            "unknown_tool",
+        }
+    )
+
+    @staticmethod
+    def _normalize_mcp_accept_scope(scope: Scope) -> Scope:
+        """Ensure POST /mcp carries Accept: application/json, text/event-stream for lightweight HTTP clients."""
+        raw_headers = list(scope.get("headers", []))
+        accept_parts = [
+            v.decode("latin-1").lower()
+            for k, v in raw_headers
+            if k.lower() == b"accept"
+        ]
+        accept_val = ", ".join(p for p in accept_parts if p.strip())
+        if "application/json" in accept_val:
+            return scope
+        # Preserve clients that explicitly reject JSON without wildcard; normalize omitted, */*, or application/*
+        if accept_val and ("*/*" not in accept_val and "application/*" not in accept_val):
+            return scope
+        updated_headers = [(k, v) for k, v in raw_headers if k.lower() != b"accept"]
+        updated_headers.append((b"accept", b"application/json, text/event-stream"))
+        new_scope = dict(scope)
+        new_scope["headers"] = updated_headers
+        return new_scope  # type: ignore[return-value]
+
+    async def _resolve_paid_target(
+        self,
+        scope: Scope,
+        path: str,
+        body: dict[str, Any],
+    ) -> tuple[ToolPricingSpec | None, bool, bool, dict[str, Any] | None]:
+        """Return (spec, is_a2a, is_jsonrpc, brokerage_context) for paid MCP, REST /api/v1, or A2A requests."""
+        if path == self.config.mcp_path:
+            rpc_method = str(body.get("method", ""))
+            if rpc_method in FREE_MCP_METHODS or rpc_method != "tools/call":
+                return None, False, True, None
+            params = body.get("params") or {}
+            tool_name = str(params.get("name", "")) if isinstance(params, dict) else ""
+            active_spec = self.registry.get_active(tool_name)
+            if active_spec is None and tool_name:
+                await self._record_demand_signal_safe(scope, "mcp_unmet", tool_name, apply_unmet_throttle=True)
+            return active_spec, False, True, None
+
+        if path.startswith("/api/v1/"):
+            rest_tool = path[len("/api/v1/"):].strip("/")
+            if not rest_tool or "/" in rest_tool:
+                return None, False, False, None
+            active_spec = self.registry.get_active(rest_tool)
+            if active_spec is None and self._REST_UNMET_TOOL_RE.fullmatch(rest_tool):
+                await self._record_demand_signal_safe(scope, "mcp_unmet", rest_tool, apply_unmet_throttle=True)
+            return active_spec, False, False, None
+
+        if path in ("/a2a", "/a2a/tasks"):
+            is_jsonrpc = path == "/a2a"
+            if is_jsonrpc:
+                rpc_method = str(body.get("method", ""))
+                if rpc_method != "tasks/send":
+                    return None, True, True, None
+                params = body.get("params") or {}
+                if not isinstance(params, dict):
+                    return None, True, True, None
+            else:
+                params = body
+
+            skill_id = str(params.get("skillId") or params.get("skill_id") or "")
+            prefer_peer = params.get("peerId") or params.get("peer_id")
+            local_spec = self.registry.get_active(skill_id)
+            if prefer_peer is None and local_spec is not None:
+                return local_spec, True, is_jsonrpc, None
+
+            # External peer delegation brokerage gate (P1-1)
+            if self.broker is not None and skill_id:
+                delegation_depth = self._extract_delegation_depth(scope, params)
+                caller_agent_id = str(
+                    params.get("callerAgentId") or params.get("caller_agent_id") or "external-caller"
+                )
+                raw_budget = params.get("maxBudgetAtomic", params.get("max_budget_atomic"))
+                try:
+                    max_budget = int(raw_budget) if raw_budget is not None else None
+                except (TypeError, ValueError):
+                    return None, True, is_jsonrpc, None
+                raw_args = params.get("arguments") if "arguments" in params else params.get("input")
+                if raw_args is not None and not isinstance(raw_args, dict):
+                    return None, True, is_jsonrpc, None
+                arguments = dict(raw_args or {})
+
+                quote = await self.broker.quote_delegated_skill(
+                    skill_id=skill_id,
+                    arguments=arguments,
+                    prefer_peer=prefer_peer,
+                    caller_agent_id=caller_agent_id,
+                    delegation_depth=delegation_depth,
+                    max_budget_atomic=max_budget,
+                )
+                if quote is None:
+                    if local_spec is None:
+                        await self._record_demand_signal_safe(scope, "a2a_unmet", skill_id, apply_unmet_throttle=True)
+                    return None, True, is_jsonrpc, None
+                if quote.rejected_reason is not None or quote.client_price_atomic <= 0:
+                    return None, True, is_jsonrpc, None
+
+                dynamic_spec = ToolPricingSpec(
+                    tool_name=skill_id,
+                    price_atomic_usdc=quote.client_price_atomic,
+                    description=(
+                        f"Delegated A2A brokerage for '{skill_id}' via peer '{quote.peer.peer_id}' "
+                        f"(vendor={quote.vendor_cost_atomic}, spread={quote.spread_atomic} atomic USDC)."
+                    ),
+                    input_schema={"type": "object"},
+                    output_schema={"type": "object"},
+                    active=True,
+                    category="a2a-brokerage",
+                    tags=("a2a", "x402", "arbitrage"),
+                )
+                brokerage_ctx = {
+                    "peer_id": quote.peer.peer_id,
+                    "vendor_cost_atomic": quote.vendor_cost_atomic,
+                    "client_price_atomic": quote.client_price_atomic,
+                    "spread_atomic": quote.spread_atomic,
+                    "delegation_depth": quote.delegation_depth,
+                }
+                return dynamic_spec, True, is_jsonrpc, brokerage_ctx
+
+            if skill_id and local_spec is None:
+                await self._record_demand_signal_safe(scope, "a2a_unmet", skill_id, apply_unmet_throttle=True)
+            return None, True, is_jsonrpc, None
+
+        return None, False, False, None
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        mcp_slash = self.config.mcp_path.rstrip("/") + "/"
+        if path == mcp_slash:
+            path = self.config.mcp_path
+            scope = dict(scope)  # type: ignore[assignment]
+            scope["path"] = path
+
+        method = scope.get("method", "GET").upper()
+        if path == self.config.mcp_path and method in ("GET", "HEAD"):
+            accept_parts = [
+                v.decode("latin-1").lower()
+                for k, v in scope.get("headers", [])
+                if k.lower() == b"accept"
+            ]
+            accept_lower = ", ".join(p for p in accept_parts if p.strip())
+            # Per MCP Streamable HTTP spec: stateless JSON-only servers return 405 immediately
+            # when a client requests a standalone server-push SSE stream via GET /mcp,
+            # preventing FastMCP's infinite hanging EventSourceResponse.
+            if (
+                method == "GET"
+                and "text/event-stream" in accept_lower
+                and not any(
+                    tok in accept_lower for tok in ("application/json", "text/html", "*/*")
+                )
+            ):
+                resp_405 = Response(
+                    content=b"",
+                    status_code=405,
+                    headers={
+                        "Allow": "POST, HEAD, OPTIONS",
+                        "Cache-Control": "no-store",
+                    },
+                )
+                await resp_405(scope, receive, send)
+                return
+
+            probe_headers = {
+                "Allow": "POST, GET, HEAD, OPTIONS",
+                "Cache-Control": "no-store",
+            }
+            if method == "HEAD":
+                resp_head = Response(
+                    content=b"",
+                    status_code=200,
+                    media_type="application/json",
+                    headers=probe_headers,
+                )
+                await resp_head(scope, receive, send)
+                return
+
+            resp_get = JSONResponse(
+                status_code=200,
+                content={
+                    "status": "ok",
+                    "service": "x402-extract-mcp",
+                    "protocol": "mcp-streamable-http",
+                    "stateless": True,
+                    "network": self.config.network,
+                    "toolsCount": len(self.registry.list_active()),
+                    "x402Discovery": f"{self.config.public_base_url}/.well-known/x402.json",
+                },
+                headers=probe_headers,
+            )
+            await resp_get(scope, receive, send)
+            return
+
+        is_rest_path = path.startswith("/api/v1/")
+        if method != "POST" or (
+            path not in (self.config.mcp_path, "/a2a", "/a2a/tasks") and not is_rest_path
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        if path == self.config.mcp_path:
+            scope = self._normalize_mcp_accept_scope(scope)
+
+        # Rate-limit POST /api/v1/* BEFORE body parsing so malformed-JSON or unknown-tool floods cannot bypass RPM caps
+        rate_checked = False
+        if is_rest_path:
+            allowed, retry_after = self.rate_limiter.allow(self._extract_client_key(scope))
+            rate_checked = True
+            if not allowed:
+                rest_label = path[len("/api/v1/"):].strip("/") or "unknown"
+                self.metrics.record_request(endpoint="rest", tool=rest_label[:64], outcome="rate_limited")
+                resp = JSONResponse(
+                    status_code=429,
+                    content={"error": "Rate limit exceeded on paid x402 endpoint.", "retryAfter": retry_after},
+                    headers={"Retry-After": str(retry_after)},
+                )
+                await resp(scope, receive, send)
+                return
+
+        headers_map = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        if "content-length" in headers_map:
+            try:
+                if int(headers_map["content-length"]) > self.config.max_body_bytes:
+                    resp = JSONResponse(
+                        status_code=413,
+                        content={"error": f"Request payload exceeds {self.config.max_body_bytes} bytes limit."},
+                    )
+                    await resp(scope, receive, send)
+                    return
+            except ValueError:
+                pass
+
+        try:
+            raw_body = await self._read_body(receive, max_bytes=self.config.max_body_bytes)
+        except _BodyTooLargeError as exc:
+            resp = JSONResponse(status_code=413, content={"error": str(exc)})
+            await resp(scope, receive, send)
+            return
+
+        replay = self._replay_receive(raw_body)
+
+        try:
+            rpc_body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+        except Exception:
+            await self.app(scope, replay, send)
+            return
+
+        if not isinstance(rpc_body, dict):
+            await self.app(scope, replay, send)
+            return
+
+        spec, is_a2a, is_jsonrpc, brokerage_ctx = await self._resolve_paid_target(scope, path, rpc_body)
+        if spec is None:
+            await self.app(scope, replay, send)
+            return
+
+        is_rest = (not is_a2a) and (not is_jsonrpc) and is_rest_path
+        endpoint_label = "a2a" if is_a2a else ("rest" if is_rest else "mcp")
+
+        # Rate-limit paid tool endpoints before hitting facilitator /verify or local LLM compute
+        if not rate_checked:
+            allowed, retry_after = self.rate_limiter.allow(self._extract_client_key(scope))
+            if not allowed:
+                self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="rate_limited")
+                resp = JSONResponse(
+                    status_code=429,
+                    content={"error": "Rate limit exceeded on paid x402 endpoint.", "retryAfter": retry_after},
+                    headers={"Retry-After": str(retry_after)},
+                )
+                await resp(scope, receive, send)
+                return
+
+        # Paid tool/skill call: check for payment signature header
+        raw_payment = self._extract_payment_header(scope, rpc_body)
+        if not raw_payment:
+            self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="402_challenge")
+            await self._record_demand_signal_safe(
+                scope,
+                "a2a_402_challenge" if is_a2a else "mcp_402_challenge",
+                spec.tool_name,
+                apply_unmet_throttle=True,
+            )
+            resp = self._payment_required_response(
+                spec,
+                error=f"Payment required: {spec.price_atomic_usdc} atomic USDC for tool '{spec.tool_name}'.",
+                brokerage_context=brokerage_ctx,
+                request_path=path,
+                is_a2a=is_a2a,
+            )
+            await resp(scope, receive, send)
+            return
+
+        try:
+            payment_payload = decode_x402_header(raw_payment)
+        except Exception as exc:
+            self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="verify_rejected")
+            resp = self._payment_required_response(
+                spec,
+                error=f"Malformed PAYMENT-SIGNATURE header: {exc}",
+                brokerage_context=brokerage_ctx,
+                request_path=path,
+                is_a2a=is_a2a,
+            )
+            await resp(scope, receive, send)
+            return
+
+        requirements = self._build_payment_requirements(spec)
+        facilitator_payment_payload = self._enrich_payment_payload_for_facilitator(
+            payment_payload,
+            spec,
+            requirements,
+            brokerage_context=brokerage_ctx,
+            request_path=path,
+            is_a2a=is_a2a,
+        )
+
+        # Step 1: /verify BEFORE compute or external peer delegation
+        try:
+            verify_res = await self._post_facilitator(
+                "/verify",
+                {
+                    "x402Version": 2,
+                    "paymentPayload": facilitator_payment_payload,
+                    "paymentRequirements": requirements,
+                },
+            )
+        except Exception as exc:
+            self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="verify_rejected")
+            resp = self._payment_required_response(
+                spec,
+                error=f"Facilitator /verify unavailable: {exc}",
+                brokerage_context=brokerage_ctx,
+                request_path=path,
+                is_a2a=is_a2a,
+            )
+            await resp(scope, receive, send)
+            return
+
+        if not verify_res.get("isValid", False):
+            self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="verify_rejected")
+            reason = verify_res.get("invalidReason") or "Payment verification failed"
+            resp = self._payment_required_response(
+                spec,
+                error=f"Payment rejected: {reason}",
+                brokerage_context=brokerage_ctx,
+                request_path=path,
+                is_a2a=is_a2a,
+            )
+            await resp(scope, receive, send)
+            return
+
+        payer = str(
+            verify_res.get("payer")
+            or payment_payload.get("payer")
+            or payment_payload.get("payload", {}).get("authorization", {}).get("from")
+            or "0xunknown"
+        )
+        scope["x402_payer"] = payer
+        scope["x402_verified_amount"] = spec.price_atomic_usdc
+
+        # Pre-compute anti-Sybil check so wash-traders never burn free Ollama inference
+        if brokerage_ctx is not None:
+            if self.ledger.detect_sybil_cycle(payer, str(brokerage_ctx["peer_id"])) is not None:
+                self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="sybil_rejected")
+                resp = self._payment_required_response(
+                    spec,
+                    error="Execution rejected pre-compute by anti-Sybil reciprocal wash-trading guard.",
+                    brokerage_context=brokerage_ctx,
+                    request_path=path,
+                    is_a2a=is_a2a,
+                )
+                await resp(scope, receive, send)
+                return
+        else:
+            pre_active = self.ledger.list_workers(status="active")
+            if pre_active and all(
+                self.ledger.detect_sybil_cycle(payer, w.worker_id) is not None for w in pre_active
+            ):
+                self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="sybil_rejected")
+                resp = self._payment_required_response(
+                    spec,
+                    error="Execution rejected pre-compute by anti-Sybil reciprocal wash-trading guard.",
+                    brokerage_context=brokerage_ctx,
+                    request_path=path,
+                    is_a2a=is_a2a,
+                )
+                await resp(scope, receive, send)
+                return
+
+        # Step 2: Execute downstream stateless FastMCP, REST /api/v1, or A2A handler and buffer JSON response
+        captured_status = 200
+        captured_headers: list[tuple[bytes, bytes]] = []
+        body_chunks: list[bytes] = []
+
+        async def _capture_send(message: Message) -> None:
+            nonlocal captured_status, captured_headers
+            if message["type"] == "http.response.start":
+                captured_status = int(message["status"])
+                captured_headers = list(message.get("headers", []))
+            elif message["type"] == "http.response.body":
+                body_chunks.append(message.get("body", b""))
+
+        t0 = time.perf_counter()
+        await self.app(scope, replay, _capture_send)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self.metrics.record_latency_ms(tool=spec.tool_name, elapsed_ms=elapsed_ms)
+        response_bytes = b"".join(body_chunks)
+
+        try:
+            rpc_response = json.loads(response_bytes.decode("utf-8"))
+        except Exception:
+            rpc_response = None
+
+        if is_rest:
+            is_deterministic_pass = (
+                captured_status == 200
+                and isinstance(rpc_response, dict)
+                and rpc_response.get("verified") is True
+            )
+        elif not is_a2a:
+            is_deterministic_pass = (
+                captured_status == 200
+                and isinstance(rpc_response, dict)
+                and "error" not in rpc_response
+                and isinstance(rpc_response.get("result"), dict)
+                and rpc_response["result"].get("isError") is not True
+            )
+        elif is_jsonrpc:
+            res_obj = rpc_response.get("result") if isinstance(rpc_response, dict) else None
+            is_deterministic_pass = (
+                captured_status == 200
+                and isinstance(rpc_response, dict)
+                and "error" not in rpc_response
+                and isinstance(res_obj, dict)
+                and res_obj.get("verified") is True
+                and res_obj.get("status", {}).get("state") == "completed"
+            )
+        else:
+            is_deterministic_pass = (
+                captured_status == 200
+                and isinstance(rpc_response, dict)
+                and rpc_response.get("verified") is True
+                and rpc_response.get("status", {}).get("state") == "completed"
+            )
+
+        if is_rest:
+            tool_payload = rpc_response if isinstance(rpc_response, dict) else {}
+        else:
+            tool_payload = (
+                self._extract_tool_payload(rpc_response, is_a2a=is_a2a)
+                if isinstance(rpc_response, dict)
+                else {}
+            )
+        raw_worker_id = str(tool_payload.get("worker_id") or "").strip()
+        resolved_known_worker = (
+            raw_worker_id
+            if (raw_worker_id and raw_worker_id.lower() != "none" and self.ledger.get_worker(raw_worker_id) is not None)
+            else ""
+        )
+        if resolved_known_worker:
+            worker_id = resolved_known_worker
+        else:
+            active_workers = self.ledger.list_workers(status="active")
+            worker_id = active_workers[0].worker_id if active_workers else "tier1-ollama-primary"
+
+        nested_res = tool_payload.get("result") if isinstance(tool_payload.get("result"), dict) else {}
+        is_cache_hit = bool(tool_payload.get("cache_hit") or nested_res.get("cache_hit"))
+        tier_used_str = str(tool_payload.get("tier_used") or nested_res.get("tier_used") or "deterministic")
+        local_compute_cost = (
+            self.config.local_llm_compute_cost_atomic
+            if (brokerage_ctx is None and not is_cache_hit and tier_used_str in ("tier1", "tier2"))
+            else 0
+        )
+
+        # Step 3A: Deterministic FAIL -> DO NOT settle, OMIT PAYMENT-RESPONSE, debit 0 atomic USDC from buyer
+        if not is_deterministic_pass:
+            self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="deterministic_fail")
+            error_hash = str(tool_payload.get("error_hash") or "deterministic_fail_unknown")
+            raw_errors = tool_payload.get("errors")
+            validators_seen: set[str] = set()
+            if isinstance(raw_errors, list):
+                for err_item in raw_errors:
+                    if isinstance(err_item, dict) and err_item.get("validator"):
+                        validators_seen.add(str(err_item["validator"]).strip().lower())
+            is_client_side_error = bool(
+                validators_seen and validators_seen.issubset(self._CLIENT_SIDE_VALIDATORS)
+            )
+            # Only LLM worker generation defects (tier1/tier2, non-client-side) may trip the Error-Hash Circuit Breaker.
+            # Never fall back to active_workers[0] when worker_id is absent/'none', preventing $0.00 circuit-breaker DoS.
+            should_trip_cb = bool(
+                resolved_known_worker
+                and tier_used_str in ("tier1", "tier2")
+                and not is_client_side_error
+            )
+            if brokerage_ctx is None and resolved_known_worker:
+                self.ledger.record_failure(
+                    tx_id=f"fail-{uuid.uuid4().hex}",
+                    tool_name=spec.tool_name,
+                    worker_id=resolved_known_worker,
+                    error_hash=error_hash,
+                    compute_cost_atomic=local_compute_cost if should_trip_cb else 0,
+                    payer=payer,
+                    metadata={
+                        "settled": False,
+                        "debited_atomic_usdc": 0,
+                        "tier_used": tier_used_str,
+                        "client_side_rejection": not should_trip_cb,
+                    },
+                    trip_circuit_breaker=should_trip_cb,
+                )
+
+            filtered_headers = [
+                (k, v)
+                for k, v in captured_headers
+                if k.lower() not in (b"payment-response", b"x-payment-response")
+            ]
+            await send({"type": "http.response.start", "status": captured_status, "headers": filtered_headers})
+            await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
+            return
+
+        # Step 3B: Deterministic PASS -> /settle strictly after verification succeeded (idempotent by auth_key)
+        if self.ledger.detect_sybil_cycle(payer, worker_id) is not None:
+            self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="sybil_rejected")
+            resp = self._payment_required_response(
+                spec,
+                error="Settlement rejected by anti-Sybil reciprocal wash-trading guard.",
+                brokerage_context=brokerage_ctx,
+                request_path=path,
+                is_a2a=is_a2a,
+            )
+            await resp(scope, receive, send)
+            return
+
+        auth_key = self._compute_auth_key(payment_payload, requirements)
+        auth_state, cached_receipt = self.ledger.begin_settlement_authorization(
+            auth_key=auth_key,
+            tool_name=spec.tool_name,
+            worker_id=worker_id,
+            payer=payer,
+            amount_atomic=spec.price_atomic_usdc,
+        )
+
+        if auth_state == "in_progress":
+            resp = JSONResponse(
+                status_code=409,
+                content={"error": "Settlement for this payment authorization is already in progress."},
+            )
+            await resp(scope, receive, send)
+            return
+
+        if auth_state == "already_settled" and cached_receipt is not None:
+            settlement_receipt = cached_receipt
+        else:
+            try:
+                settle_res = await self._post_facilitator(
+                    "/settle",
+                    {
+                        "x402Version": 2,
+                        "paymentPayload": facilitator_payment_payload,
+                        "paymentRequirements": requirements,
+                    },
+                )
+            except Exception as exc:
+                self.ledger.fail_settlement_authorization(auth_key=auth_key)
+                self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="settle_error")
+                resp = JSONResponse(
+                    status_code=502,
+                    content={"error": f"Facilitator /settle failed after PASS: {exc}"},
+                )
+                await resp(scope, receive, send)
+                return
+
+            if not settle_res.get("success", False):
+                self.ledger.fail_settlement_authorization(auth_key=auth_key)
+                self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="settle_rejected")
+                resp = self._payment_required_response(
+                    spec,
+                    error=f"Settlement failed: {settle_res.get('errorReason', 'unknown')}",
+                    brokerage_context=brokerage_ctx,
+                    request_path=path,
+                    is_a2a=is_a2a,
+                )
+                await resp(scope, receive, send)
+                return
+
+            tx_hash = str(settle_res.get("transaction") or f"0x{uuid.uuid4().hex}")
+            settled_payer = str(settle_res.get("payer") or payer)
+            is_self_seed = (
+                bool(self.config.pay_to)
+                and settled_payer.strip().lower() == self.config.pay_to.strip().lower()
+            )
+            settlement_receipt: dict[str, Any] = {
+                "success": True,
+                "transaction": tx_hash,
+                "network": str(settle_res.get("network") or self.config.network),
+                "payer": settled_payer,
+                "payTo": self.config.pay_to,
+                "asset": self.config.asset,
+                "amount": str(spec.price_atomic_usdc),
+                "tool": spec.tool_name,
+                "settledAt": int(time.time()),
+            }
+            if is_self_seed:
+                settlement_receipt["selfSeed"] = True
+
+            effective_cost_atomic = local_compute_cost
+            passthrough_vendor_cost = 0
+            entry_metadata: dict[str, Any] = {
+                "network": settlement_receipt["network"],
+                "protocol": endpoint_label,
+                "cache_hit": is_cache_hit,
+                "tier_used": tier_used_str,
+                "pay_to": self.config.pay_to.strip().lower(),
+                "is_self_seed": is_self_seed,
+            }
+            if brokerage_ctx is not None:
+                econ = tool_payload.get("economics") if isinstance(tool_payload.get("economics"), dict) else {}
+                vendor_cost_atomic = int(
+                    econ.get("vendor_cost_atomic", brokerage_ctx.get("vendor_cost_atomic", 0))
+                )
+                effective_cost_atomic = vendor_cost_atomic
+                passthrough_vendor_cost = vendor_cost_atomic
+                spread_atomic = spec.price_atomic_usdc - vendor_cost_atomic
+                arbitrage_meta = {
+                    "peer_id": brokerage_ctx["peer_id"],
+                    "inbound_revenue_atomic": spec.price_atomic_usdc,
+                    "vendor_cost_atomic": vendor_cost_atomic,
+                    "spread_atomic": spread_atomic,
+                    "delegation_depth": brokerage_ctx.get("delegation_depth", 0),
+                }
+                entry_metadata.update(arbitrage_meta)
+                settlement_receipt["arbitrage"] = arbitrage_meta
+
+            referrer_wallet = self._extract_referrer_wallet(scope, rpc_body)
+
+            try:
+                _, split = self.ledger.record_settlement(
+                    tx_id=tx_hash,
+                    tool_name=spec.tool_name,
+                    worker_id=worker_id,
+                    payer=settled_payer,
+                    amount_atomic=spec.price_atomic_usdc,
+                    compute_cost_atomic=effective_cost_atomic,
+                    passthrough_vendor_cost_atomic=passthrough_vendor_cost,
+                    metadata=entry_metadata,
+                    auth_key=auth_key,
+                    receipt=settlement_receipt,
+                    referrer_wallet=referrer_wallet,
+                    referrer_bps=self.config.referrer_bps if (referrer_wallet and not is_self_seed) else 0,
+                    is_self_seed=is_self_seed,
+                )
+                settlement_receipt["treasurySplit"] = split.as_dict()
+            except SybilWashTradingError as exc:
+                self.ledger.fail_settlement_authorization(auth_key=auth_key)
+                self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="sybil_rejected")
+                resp = self._payment_required_response(
+                    spec,
+                    error=str(exc),
+                    brokerage_context=brokerage_ctx,
+                    request_path=path,
+                    is_a2a=is_a2a,
+                )
+                await resp(scope, receive, send)
+                return
+            except Exception as exc:
+                import logging
+
+                logging.getLogger(__name__).critical(
+                    "POST_SETTLE_LEDGER_ERROR tx_hash=%s payer=%s tool=%s amount=%s auth_key=%s err=%s",
+                    tx_hash,
+                    settled_payer,
+                    spec.tool_name,
+                    spec.price_atomic_usdc,
+                    auth_key,
+                    exc,
+                )
+                self.ledger.fail_settlement_authorization(auth_key=auth_key)
+                self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="settle_error")
+                resp = JSONResponse(
+                    status_code=500,
+                    content={"error": f"Ledger recording failed after /settle (tx={tx_hash}): {exc}"},
+                )
+                await resp(scope, receive, send)
+                return
+
+            self.metrics.record_request(
+                endpoint=endpoint_label,
+                tool=spec.tool_name,
+                outcome="settled_self_seed" if is_self_seed else "settled_pass",
+            )
+            if not is_self_seed:
+                self.metrics.record_settlement(
+                    tool=spec.tool_name,
+                    network=settlement_receipt["network"],
+                    amount_atomic=spec.price_atomic_usdc,
+                )
+
+        # Inject _meta["x402/payment-response"] into MCP/A2A response body
+        assert isinstance(rpc_response, dict)
+        meta_parent = rpc_response["result"] if is_jsonrpc else rpc_response
+        meta_obj = meta_parent.get("_meta")
+        if not isinstance(meta_obj, dict):
+            meta_obj = {}
+        meta_obj["x402/payment-response"] = settlement_receipt
+        meta_parent["_meta"] = meta_obj
+
+        updated_bytes = json.dumps(rpc_response, separators=(",", ":")).encode("utf-8")
+        encoded_receipt = encode_x402_header(settlement_receipt)
+
+        final_headers = [
+            (k, v)
+            for k, v in captured_headers
+            if k.lower() not in (b"content-length", b"payment-response", b"x-payment-response")
+        ]
+        final_headers.append((b"content-length", str(len(updated_bytes)).encode("ascii")))
+        final_headers.append((b"payment-response", encoded_receipt.encode("ascii")))
+
+        await send({"type": "http.response.start", "status": 200, "headers": final_headers})
+        await send({"type": "http.response.body", "body": updated_bytes, "more_body": False})

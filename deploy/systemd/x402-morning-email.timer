@@ -1,0 +1,11 @@
+[Unit]
+Description=Run x402-extract-mcp Morning Briefing Emailer Daily at 8:00 AM CST
+
+[Timer]
+OnCalendar=*-*-* 08:00:00 America/Chicago
+Persistent=true
+RandomizedDelaySec=10
+Unit=x402-morning-email.service
+
+[Install]
+WantedBy=timers.target

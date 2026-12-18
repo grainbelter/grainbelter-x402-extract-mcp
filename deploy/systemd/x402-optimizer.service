@@ -1,0 +1,20 @@
+[Unit]
+Description=x402-extract-mcp Stage 2 Evolutionary Prompt Optimizer
+After=network-online.target ollama.service x402-extract-mcp.service
+Wants=ollama.service
+
+[Service]
+Type=oneshot
+User=x402swarm
+Group=x402swarm
+WorkingDirectory=/opt/x402-extract-mcp
+EnvironmentFile=/opt/x402-extract-mcp/.env
+ExecStart=/opt/x402-extract-mcp/.venv/bin/python -m swarm.optimizer --once --shadow-outer-loop
+TimeoutStartSec=300
+
+# Security Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/x402-extract-mcp/finance

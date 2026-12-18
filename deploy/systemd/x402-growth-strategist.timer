@@ -1,0 +1,11 @@
+[Unit]
+Description=Run x402-extract-mcp Daily Symbiotic Growth & Stakeholder Reward Strategist daily
+
+[Timer]
+OnCalendar=*-*-* 07:40:00 America/Chicago
+RandomizedDelaySec=120
+Persistent=true
+Unit=x402-growth-strategist.service
+
+[Install]
+WantedBy=timers.target

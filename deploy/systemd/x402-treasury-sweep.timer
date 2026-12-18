@@ -1,0 +1,11 @@
+[Unit]
+Description=Run x402-extract-mcp 60/30/10 Treasury Sweep daily
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=300
+Persistent=true
+Unit=x402-treasury-sweep.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,572 @@
+[
+  {
+    "id": "ecom_01_usb_hub",
+    "domain": "ecommerce",
+    "instruction": "Extract product name, price_usd, currency, and in_stock boolean.",
+    "html": "<html><body><article><h1>HyperDock 8-in-1 USB-C Hub</h1><p class='price'>$54.99 USD</p><span class='status'>In Stock</span></article></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["name", "price_usd", "currency", "in_stock"],
+      "properties": {
+        "name": {"type": "string"},
+        "price_usd": {"type": "number"},
+        "currency": {"type": "string"},
+        "in_stock": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"name": "HyperDock", "price_usd": 54.99, "currency": "USD", "in_stock": true}
+  },
+  {
+    "id": "ecom_02_mech_keyboard",
+    "domain": "ecommerce",
+    "instruction": "Extract sku, price_usd, rating, and in_stock boolean.",
+    "html": "<html><body><div class='sku'>SKU: KB-75-PRO</div><p>Price: $129.00</p><p>Rating: 4.8 / 5</p><p>Availability: Out of Stock</p></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["sku", "price_usd", "rating", "in_stock"],
+      "properties": {
+        "sku": {"type": "string"},
+        "price_usd": {"type": "number"},
+        "rating": {"type": "number"},
+        "in_stock": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"sku": "KB-75-PRO", "price_usd": 129.0, "rating": 4.8, "in_stock": false}
+  },
+  {
+    "id": "ecom_03_ssd_drive",
+    "domain": "ecommerce",
+    "instruction": "Extract model, capacity_tb, price_usd, and warranty_years.",
+    "html": "<html><body><section><h2>NovaNVMe 990</h2><ul><li>Capacity: 2 TB</li><li>Price: $164.50</li><li>Warranty: 5 years</li></ul></section></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["model", "capacity_tb", "price_usd", "warranty_years"],
+      "properties": {
+        "model": {"type": "string"},
+        "capacity_tb": {"type": "integer"},
+        "price_usd": {"type": "number"},
+        "warranty_years": {"type": "integer"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"model": "NovaNVMe 990", "capacity_tb": 2, "price_usd": 164.5, "warranty_years": 5}
+  },
+  {
+    "id": "ecom_04_monitor",
+    "domain": "ecommerce",
+    "instruction": "Extract brand, size_inches, refresh_hz, and price_usd.",
+    "html": "<html><body><div><h1>ApexView 27-inch OLED Monitor</h1><p>Refresh Rate: 240 Hz</p><p>Sale Price: $699.95</p></div></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["brand", "size_inches", "refresh_hz", "price_usd"],
+      "properties": {
+        "brand": {"type": "string"},
+        "size_inches": {"type": "integer"},
+        "refresh_hz": {"type": "integer"},
+        "price_usd": {"type": "number"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"brand": "ApexView", "size_inches": 27, "refresh_hz": 240, "price_usd": 699.95}
+  },
+  {
+    "id": "ecom_05_headphones",
+    "domain": "ecommerce",
+    "instruction": "Extract product, battery_hours, noise_cancelling, and price_usd.",
+    "html": "<html><body><main><h1>QuietWave Studio</h1><p>Active Noise Cancelling: Yes</p><p>Battery Life: 38 hours</p><p>$249.00</p></main></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["product", "battery_hours", "noise_cancelling", "price_usd"],
+      "properties": {
+        "product": {"type": "string"},
+        "battery_hours": {"type": "integer"},
+        "noise_cancelling": {"type": "boolean"},
+        "price_usd": {"type": "number"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"product": "QuietWave", "battery_hours": 38, "noise_cancelling": true, "price_usd": 249.0}
+  },
+  {
+    "id": "ecom_06_webcam",
+    "domain": "ecommerce",
+    "instruction": "Extract name, resolution, fps, and price_usd.",
+    "html": "<html><body><div><h2>ClearLens 4K Pro</h2><p>Resolution: 4K at 60 fps</p><p>Price: $139.99</p></div></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["name", "resolution", "fps", "price_usd"],
+      "properties": {
+        "name": {"type": "string"},
+        "resolution": {"type": "string"},
+        "fps": {"type": "integer"},
+        "price_usd": {"type": "number"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"name": "ClearLens", "resolution": "4K", "fps": 60, "price_usd": 139.99}
+  },
+  {
+    "id": "fin_01_q3_earnings",
+    "domain": "financial",
+    "instruction": "Extract ticker, quarter, revenue_million_usd, and eps_usd.",
+    "html": "<html><body><article><h1>ACME Corp (NASDAQ: ACME) Q3 2026 Results</h1><p>Quarterly Revenue: $412.5 million</p><p>Diluted EPS: $1.42</p></article></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["ticker", "quarter", "revenue_million_usd", "eps_usd"],
+      "properties": {
+        "ticker": {"type": "string"},
+        "quarter": {"type": "string"},
+        "revenue_million_usd": {"type": "number"},
+        "eps_usd": {"type": "number"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"ticker": "ACME", "quarter": "Q3 2026", "revenue_million_usd": 412.5, "eps_usd": 1.42}
+  },
+  {
+    "id": "fin_02_dividend_notice",
+    "domain": "financial",
+    "instruction": "Extract company, dividend_per_share, currency, and record_date.",
+    "html": "<html><body><p>Helios Energy declared a quarterly cash dividend of $0.65 USD per share for shareholders of record on 2026-09-15.</p></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["company", "dividend_per_share", "currency", "record_date"],
+      "properties": {
+        "company": {"type": "string"},
+        "dividend_per_share": {"type": "number"},
+        "currency": {"type": "string"},
+        "record_date": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"company": "Helios Energy", "dividend_per_share": 0.65, "currency": "USD", "record_date": "2026-09-15"}
+  },
+  {
+    "id": "fin_03_bond_issuance",
+    "domain": "financial",
+    "instruction": "Extract issuer, coupon_percent, maturity_year, and principal_million_usd.",
+    "html": "<html><body><div><h2>Meridian Rail Bond Offering</h2><p>Principal: $750 million</p><p>Coupon: 5.25%</p><p>Maturity: 2034</p></div></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["issuer", "coupon_percent", "maturity_year", "principal_million_usd"],
+      "properties": {
+        "issuer": {"type": "string"},
+        "coupon_percent": {"type": "number"},
+        "maturity_year": {"type": "integer"},
+        "principal_million_usd": {"type": "number"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"issuer": "Meridian Rail", "coupon_percent": 5.25, "maturity_year": 2034, "principal_million_usd": 750.0}
+  },
+  {
+    "id": "fin_04_balance_sheet",
+    "domain": "financial",
+    "instruction": "Extract entity, cash_million_usd, debt_million_usd, and profitable boolean.",
+    "html": "<html><body><table><tr><th>Entity</th><th>Cash</th><th>Debt</th><th>Net Income</th></tr><tr><td>Stratos Cloud</td><td>$88.4M</td><td>$12.0M</td><td>+$19.2M (Profitable)</td></tr></table></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["entity", "cash_million_usd", "debt_million_usd", "profitable"],
+      "properties": {
+        "entity": {"type": "string"},
+        "cash_million_usd": {"type": "number"},
+        "debt_million_usd": {"type": "number"},
+        "profitable": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"entity": "Stratos Cloud", "cash_million_usd": 88.4, "debt_million_usd": 12.0, "profitable": true}
+  },
+  {
+    "id": "fin_05_treasury_yield",
+    "domain": "financial",
+    "instruction": "Extract instrument, yield_percent, bps_change, and date.",
+    "html": "<html><body><p>As of 2026-10-01, the US 10-Year Treasury Note closed at a yield of 4.18% (+6 bps).</p></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["instrument", "yield_percent", "bps_change", "date"],
+      "properties": {
+        "instrument": {"type": "string"},
+        "yield_percent": {"type": "number"},
+        "bps_change": {"type": "integer"},
+        "date": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"instrument": "10-Year", "yield_percent": 4.18, "bps_change": 6, "date": "2026-10-01"}
+  },
+  {
+    "id": "fin_06_invoice_summary",
+    "domain": "financial",
+    "instruction": "Extract invoice_id, subtotal_usd, tax_usd, and total_usd.",
+    "html": "<html><body><div><h3>Invoice INV-2026-884</h3><p>Subtotal: $1200.00</p><p>Tax: $96.00</p><p>Total Due: $1296.00</p></div></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["invoice_id", "subtotal_usd", "tax_usd", "total_usd"],
+      "properties": {
+        "invoice_id": {"type": "string"},
+        "subtotal_usd": {"type": "number"},
+        "tax_usd": {"type": "number"},
+        "total_usd": {"type": "number"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"invoice_id": "INV-2026-884", "subtotal_usd": 1200.0, "tax_usd": 96.0, "total_usd": 1296.0}
+  },
+  {
+    "id": "saas_01_pricing_pro",
+    "domain": "saas_release",
+    "instruction": "Extract plan_name, monthly_price_usd, seats_included, and sso_included.",
+    "html": "<html><body><section><h2>Growth Plan</h2><p>$79 / month</p><p>Includes 10 seats</p><p>SAML SSO: Enabled</p></section></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["plan_name", "monthly_price_usd", "seats_included", "sso_included"],
+      "properties": {
+        "plan_name": {"type": "string"},
+        "monthly_price_usd": {"type": "number"},
+        "seats_included": {"type": "integer"},
+        "sso_included": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"plan_name": "Growth", "monthly_price_usd": 79.0, "seats_included": 10, "sso_included": true}
+  },
+  {
+    "id": "saas_02_release_note",
+    "domain": "saas_release",
+    "instruction": "Extract package, version, release_date, and breaking_changes boolean.",
+    "html": "<html><body><article><h1>fast-router v4.3.0</h1><p>Released: 2026-11-02</p><p>Breaking changes: None</p></article></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["package", "version", "release_date", "breaking_changes"],
+      "properties": {
+        "package": {"type": "string"},
+        "version": {"type": "string"},
+        "release_date": {"type": "string"},
+        "breaking_changes": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"package": "fast-router", "version": "4.3.0", "release_date": "2026-11-02", "breaking_changes": false}
+  },
+  {
+    "id": "saas_03_api_quota",
+    "domain": "saas_release",
+    "instruction": "Extract service, requests_per_minute, burst_limit, and sla_percent.",
+    "html": "<html><body><div><h2>VectorDB API Tier B</h2><ul><li>Rate limit: 600 requests/min</li><li>Burst limit: 1200</li><li>Uptime SLA: 99.95%</li></ul></div></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["service", "requests_per_minute", "burst_limit", "sla_percent"],
+      "properties": {
+        "service": {"type": "string"},
+        "requests_per_minute": {"type": "integer"},
+        "burst_limit": {"type": "integer"},
+        "sla_percent": {"type": "number"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"service": "VectorDB", "requests_per_minute": 600, "burst_limit": 1200, "sla_percent": 99.95}
+  },
+  {
+    "id": "saas_04_status_incident",
+    "domain": "saas_release",
+    "instruction": "Extract incident_id, severity, resolved boolean, and duration_minutes.",
+    "html": "<html><body><div><h2>Incident INC-902</h2><p>Severity: minor</p><p>Status: Resolved after 24 minutes</p></div></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["incident_id", "severity", "resolved", "duration_minutes"],
+      "properties": {
+        "incident_id": {"type": "string"},
+        "severity": {"type": "string"},
+        "resolved": {"type": "boolean"},
+        "duration_minutes": {"type": "integer"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"incident_id": "INC-902", "severity": "minor", "resolved": true, "duration_minutes": 24}
+  },
+  {
+    "id": "saas_05_webhook_spec",
+    "domain": "saas_release",
+    "instruction": "Extract event_name, retry_attempts, timeout_seconds, and signed boolean.",
+    "html": "<html><body><p>Webhook event <code>payment.settled</code> retries up to 5 times with a 10 second timeout and HMAC-SHA256 signing enabled.</p></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["event_name", "retry_attempts", "timeout_seconds", "signed"],
+      "properties": {
+        "event_name": {"type": "string"},
+        "retry_attempts": {"type": "integer"},
+        "timeout_seconds": {"type": "integer"},
+        "signed": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"event_name": "payment.settled", "retry_attempts": 5, "timeout_seconds": 10, "signed": true}
+  },
+  {
+    "id": "saas_06_deprecation_notice",
+    "domain": "saas_release",
+    "instruction": "Extract api_version, sunset_date, replacement_version, and action_required.",
+    "html": "<html><body><p>REST API v1 will reach sunset on 2027-03-31. Migrate to v2 immediately; customer action is required.</p></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["api_version", "sunset_date", "replacement_version", "action_required"],
+      "properties": {
+        "api_version": {"type": "string"},
+        "sunset_date": {"type": "string"},
+        "replacement_version": {"type": "string"},
+        "action_required": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"api_version": "v1", "sunset_date": "2027-03-31", "replacement_version": "v2", "action_required": true}
+  },
+  {
+    "id": "news_01_conference",
+    "domain": "news_events",
+    "instruction": "Extract event_name, city, start_date, and attendees_expected.",
+    "html": "<html><body><article><h1>Agentic Systems Summit</h1><p>Location: Austin, TX</p><p>Starts: 2026-10-14</p><p>Expected Attendance: 2500</p></article></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["event_name", "city", "start_date", "attendees_expected"],
+      "properties": {
+        "event_name": {"type": "string"},
+        "city": {"type": "string"},
+        "start_date": {"type": "string"},
+        "attendees_expected": {"type": "integer"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"event_name": "Agentic Systems Summit", "city": "Austin", "start_date": "2026-10-14", "attendees_expected": 2500}
+  },
+  {
+    "id": "news_02_funding_round",
+    "domain": "news_events",
+    "instruction": "Extract startup, round_type, amount_million_usd, and lead_investor.",
+    "html": "<html><body><p>Kestrel Robotics raised a $45 million Series B led by Sequoia Capital.</p></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["startup", "round_type", "amount_million_usd", "lead_investor"],
+      "properties": {
+        "startup": {"type": "string"},
+        "round_type": {"type": "string"},
+        "amount_million_usd": {"type": "number"},
+        "lead_investor": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"startup": "Kestrel Robotics", "round_type": "Series B", "amount_million_usd": 45.0, "lead_investor": "Sequoia"}
+  },
+  {
+    "id": "news_03_acquisition",
+    "domain": "news_events",
+    "instruction": "Extract acquirer, target, deal_value_million_usd, and all_cash.",
+    "html": "<html><body><p>Orbit Labs agreed to acquire MeshPay for $180 million in an all-cash transaction.</p></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["acquirer", "target", "deal_value_million_usd", "all_cash"],
+      "properties": {
+        "acquirer": {"type": "string"},
+        "target": {"type": "string"},
+        "deal_value_million_usd": {"type": "number"},
+        "all_cash": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"acquirer": "Orbit Labs", "target": "MeshPay", "deal_value_million_usd": 180.0, "all_cash": true}
+  },
+  {
+    "id": "news_04_policy_effective",
+    "domain": "news_events",
+    "instruction": "Extract jurisdiction, rule_name, effective_date, and penalty_max_usd.",
+    "html": "<html><body><p>The California Data Transparency Act takes effect on 2027-01-01 with a maximum fine of $50000 per violation.</p></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["jurisdiction", "rule_name", "effective_date", "penalty_max_usd"],
+      "properties": {
+        "jurisdiction": {"type": "string"},
+        "rule_name": {"type": "string"},
+        "effective_date": {"type": "string"},
+        "penalty_max_usd": {"type": "integer"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"jurisdiction": "California", "rule_name": "Data Transparency", "effective_date": "2027-01-01", "penalty_max_usd": 50000}
+  },
+  {
+    "id": "news_05_grant_award",
+    "domain": "news_events",
+    "instruction": "Extract recipient, grant_usd, duration_months, and open_source.",
+    "html": "<html><body><p>OpenGrid Foundation awarded $250000 over 18 months to SolarMesh for an open-source grid protocol.</p></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["recipient", "grant_usd", "duration_months", "open_source"],
+      "properties": {
+        "recipient": {"type": "string"},
+        "grant_usd": {"type": "integer"},
+        "duration_months": {"type": "integer"},
+        "open_source": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"recipient": "SolarMesh", "grant_usd": 250000, "duration_months": 18, "open_source": true}
+  },
+  {
+    "id": "news_06_weather_alert",
+    "domain": "news_events",
+    "instruction": "Extract region, alert_type, wind_mph, and active boolean.",
+    "html": "<html><body><div><h2>Active Advisory</h2><p>Region: Puget Sound</p><p>Alert: Gale Warning</p><p>Peak gusts: 48 mph</p></div></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["region", "alert_type", "wind_mph", "active"],
+      "properties": {
+        "region": {"type": "string"},
+        "alert_type": {"type": "string"},
+        "wind_mph": {"type": "integer"},
+        "active": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"region": "Puget Sound", "alert_type": "Gale Warning", "wind_mph": 48, "active": true}
+  },
+  {
+    "id": "tech_01_gpu_spec",
+    "domain": "technical_specs",
+    "instruction": "Extract chip, vram_gb, tdp_watts, and fp8_supported.",
+    "html": "<html><body><table><tr><th>Chip</th><th>VRAM</th><th>TDP</th><th>FP8</th></tr><tr><td>RTX-5090</td><td>32 GB</td><td>450 W</td><td>Yes</td></tr></table></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["chip", "vram_gb", "tdp_watts", "fp8_supported"],
+      "properties": {
+        "chip": {"type": "string"},
+        "vram_gb": {"type": "integer"},
+        "tdp_watts": {"type": "integer"},
+        "fp8_supported": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"chip": "RTX-5090", "vram_gb": 32, "tdp_watts": 450, "fp8_supported": true}
+  },
+  {
+    "id": "tech_02_base_network",
+    "domain": "technical_specs",
+    "instruction": "Extract network, chain_id, block_time_seconds, and eip1559_enabled.",
+    "html": "<html><body><ul><li>Network: Base Mainnet</li><li>Chain ID: 8453</li><li>Block Time: 2 seconds</li><li>EIP-1559: Enabled</li></ul></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["network", "chain_id", "block_time_seconds", "eip1559_enabled"],
+      "properties": {
+        "network": {"type": "string"},
+        "chain_id": {"type": "integer"},
+        "block_time_seconds": {"type": "integer"},
+        "eip1559_enabled": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"network": "Base Mainnet", "chain_id": 8453, "block_time_seconds": 2, "eip1559_enabled": true}
+  },
+  {
+    "id": "tech_03_db_config",
+    "domain": "technical_specs",
+    "instruction": "Extract engine, journal_mode, busy_timeout_ms, and foreign_keys.",
+    "html": "<html><body><p>Database: SQLite 3.45 | journal_mode=WAL | busy_timeout=30000 ms | foreign_keys=ON</p></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["engine", "journal_mode", "busy_timeout_ms", "foreign_keys"],
+      "properties": {
+        "engine": {"type": "string"},
+        "journal_mode": {"type": "string"},
+        "busy_timeout_ms": {"type": "integer"},
+        "foreign_keys": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"engine": "SQLite", "journal_mode": "WAL", "busy_timeout_ms": 30000, "foreign_keys": true}
+  },
+  {
+    "id": "tech_04_model_card",
+    "domain": "technical_specs",
+    "instruction": "Extract model, params_billion, context_tokens, and open_weights.",
+    "html": "<html><body><div><h2>Qwen2.5-7B-Instruct</h2><p>Parameters: 7.6B</p><p>Context Length: 32768 tokens</p><p>Weights: Open Apache 2.0</p></div></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["model", "params_billion", "context_tokens", "open_weights"],
+      "properties": {
+        "model": {"type": "string"},
+        "params_billion": {"type": "number"},
+        "context_tokens": {"type": "integer"},
+        "open_weights": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"model": "Qwen2.5-7B", "params_billion": 7.6, "context_tokens": 32768, "open_weights": true}
+  },
+  {
+    "id": "tech_05_http_limit",
+    "domain": "technical_specs",
+    "instruction": "Extract max_body_mb, max_redirects, timeout_seconds, and block_private_ips.",
+    "html": "<html><body><p>HTTP Fetcher Policy: max body 2 MB, max 5 redirects, 20 second timeout, private IPs blocked (true).</p></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["max_body_mb", "max_redirects", "timeout_seconds", "block_private_ips"],
+      "properties": {
+        "max_body_mb": {"type": "integer"},
+        "max_redirects": {"type": "integer"},
+        "timeout_seconds": {"type": "integer"},
+        "block_private_ips": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"max_body_mb": 2, "max_redirects": 5, "timeout_seconds": 20, "block_private_ips": true}
+  },
+  {
+    "id": "tech_06_tls_profile",
+    "domain": "technical_specs",
+    "instruction": "Extract min_tls_version, jws_alg, curve, and hsts_enabled.",
+    "html": "<html><body><p>Security Profile: TLS 1.3 minimum, JWS algorithm ES256 on curve P-256, HSTS enabled.</p></body></html>",
+    "json_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "required": ["min_tls_version", "jws_alg", "curve", "hsts_enabled"],
+      "properties": {
+        "min_tls_version": {"type": "string"},
+        "jws_alg": {"type": "string"},
+        "curve": {"type": "string"},
+        "hsts_enabled": {"type": "boolean"}
+      },
+      "additionalProperties": false
+    },
+    "expected_fields": {"min_tls_version": "1.3", "jws_alg": "ES256", "curve": "P-256", "hsts_enabled": true}
+  }
+]
