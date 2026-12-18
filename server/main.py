@@ -2056,7 +2056,23 @@ class _LazyASGIApp:
 app: Any = _LazyASGIApp()
 
 
+def run_stdio_server() -> None:
+    """Run the MCP server over stdin/stdout for local stdio clients and Glama mcp-proxy."""
+    if not os.getenv("LEDGER_DB_PATH"):
+        import tempfile
+
+        os.environ["LEDGER_DB_PATH"] = os.path.join(tempfile.gettempdir(), "x402_ledger.db")
+    wrapped = create_app()
+    inner = getattr(wrapped, "app", wrapped)
+    inner.state.mcp.run(transport="stdio")
+
+
 if __name__ == "__main__":
-    host = os.getenv("HOST", "127.0.0.1")
-    port = int(os.getenv("PORT", "8000"))
-    uvicorn.run("server.main:app", host=host, port=port, reload=False)
+    transport = os.getenv("MCP_TRANSPORT", "").strip().lower()
+    if "--stdio" in sys.argv[1:] or transport == "stdio":
+        run_stdio_server()
+    else:
+        host = os.getenv("HOST", "127.0.0.1")
+        port = int(os.getenv("PORT", "8000"))
+        uvicorn.run("server.main:app", host=host, port=port, reload=False)
+
