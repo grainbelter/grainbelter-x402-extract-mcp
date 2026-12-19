@@ -17,8 +17,10 @@ from typing import Any
 
 from fastmcp import FastMCP
 
-DEFAULT_MODEL = "ollama/huihui_ai/qwen3-abliterated:30b"
-FALLBACK_MODEL = "ollama/huihui_ai/qwen3.5-abliterated:9b"
+DEFAULT_MODEL = "colab-ollama/qwen3-coder:30b"
+FALLBACK_MODEL = "colab-ollama/devstral:24b"
+LOCAL_CPU_MODEL = "ollama-fast/qwen3.5:4b"
+LOCAL_CPU_FALLBACK = "ollama/huihui_ai/qwen3.5-abliterated:9b"
 COLAB_DEFAULT_MODEL = "colab-ollama/qwen3-coder:30b"
 COLAB_FALLBACK_MODEL = "colab-ollama/devstral:24b"
 COLAB_PROVIDER_PREFIX = "colab-ollama/"
@@ -732,9 +734,8 @@ def delegate_to_opencode(
     effective_model = model
     fallback_model = FALLBACK_MODEL
     colab_setup: dict[str, Any] | None = None
+    routing_note: str | None = None
     if gpu:
-        # If caller left the local default model unchanged while asking for a Colab GPU,
-        # use the dedicated Colab coding model (qwen3-coder:30b) automatically.
         effective_model = (
             COLAB_DEFAULT_MODEL
             if model == DEFAULT_MODEL
@@ -759,6 +760,17 @@ def delegate_to_opencode(
                 },
                 indent=2,
             )
+    elif model == DEFAULT_MODEL:
+        colab_up, _, _ = _query_colab_ollama_tags(timeout=1.5)
+        if not colab_up:
+            effective_model = LOCAL_CPU_MODEL
+            fallback_model = LOCAL_CPU_FALLBACK
+            routing_note = (
+                f"Colab GPU tunnel (:{COLAB_TUNNEL_PORT}) is offline; routed to CPU-friendly "
+                f"{LOCAL_CPU_MODEL}. Pass gpu='L4' or run 'colab-gpu l4' for 30B GPU speed."
+            )
+    elif not model.startswith(COLAB_PROVIDER_PREFIX):
+        fallback_model = LOCAL_CPU_FALLBACK
 
     try:
         opencode_bin = _resolve_opencode_binary()
@@ -795,6 +807,7 @@ def delegate_to_opencode(
                 "model_succeeded": effective_model,
                 "attempted_models": attempted_models,
                 "fallback_used": False,
+                "routing_note": routing_note,
                 "colab_setup": colab_setup,
                 "stdout": stdout,
                 "stderr": stderr,
@@ -823,6 +836,7 @@ def delegate_to_opencode(
                 "model_succeeded": fallback_model if fb_code == 0 else None,
                 "attempted_models": attempted_models,
                 "fallback_used": True,
+                "routing_note": routing_note,
                 "primary_failure": primary_failure,
                 "colab_setup": colab_setup,
                 "timed_out": fb_timed_out,
@@ -838,6 +852,7 @@ def delegate_to_opencode(
             "model_succeeded": None,
             "attempted_models": attempted_models,
             "fallback_used": False,
+            "routing_note": routing_note,
             "colab_setup": colab_setup,
             "timed_out": timed_out,
             "stdout": stdout,

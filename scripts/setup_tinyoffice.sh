@@ -139,39 +139,39 @@ if path.is_file():
         cfg = {}
 
 cfg["$schema"] = "https://opencode.ai/config.json"
-# Default directly to your already-installed local Qwen 30B model on :11434 (0 CU, 0 Antigravity quota)
-cfg["model"] = "ollama/huihui_ai/qwen3-abliterated:30b"
+# Default to Colab GPU qwen3-coder:30b (:11436); use ollama-fast/qwen3.5:4b (:11435) on CPU when Colab is off
+cfg["model"] = "colab-ollama/qwen3-coder:30b"
 providers = cfg.setdefault("provider", {})
 providers["ollama"] = {
     "npm": "@ai-sdk/openai-compatible",
-    "name": "Ollama (Local :11434)",
-    "options": {"baseURL": "http://127.0.0.1:11434/v1"},
+    "name": "Ollama (Local CPU :11434)",
+    "options": {"baseURL": "http://127.0.0.1:11434/v1", "timeout": 300000},
     "models": {
         "huihui_ai/qwen3-abliterated:30b": {
-            "name": "Qwen3 30B (Local :11434 64K)",
+            "name": "Qwen3 30B (Local :11434)",
             "limit": {"context": 64000, "output": 16384},
         },
         "huihui_ai/qwen3.5-abliterated:9b": {
-            "name": "Qwen3.5 9B (Local :11434 64K)",
+            "name": "Qwen3.5 9B (Local :11434)",
             "limit": {"context": 64000, "output": 16384},
         },
         "qwen3-coder:30b": {
-            "name": "Qwen3 Coder 30B (Local :11434 64K)",
+            "name": "Qwen3 Coder 30B (Local :11434)",
             "limit": {"context": 64000, "output": 16384},
         },
         "devstral:24b": {
-            "name": "Devstral 24B (Local :11434 64K)",
+            "name": "Devstral 24B (Local :11434)",
             "limit": {"context": 64000, "output": 16384},
         },
     },
 }
 providers["ollama-fast"] = {
     "npm": "@ai-sdk/openai-compatible",
-    "name": "Ollama Fast (Local :11435)",
-    "options": {"baseURL": "http://127.0.0.1:11435/v1"},
+    "name": "Ollama Fast (Local CPU :11435)",
+    "options": {"baseURL": "http://127.0.0.1:11435/v1", "timeout": 300000},
     "models": {
         "qwen3.5:4b": {
-            "name": "Qwen3.5 4B (Local :11435 Fast)",
+            "name": "Qwen3.5 4B (Local CPU Fast :11435)",
             "limit": {"context": 64000, "output": 8192},
         },
     },
@@ -179,7 +179,7 @@ providers["ollama-fast"] = {
 providers["colab-ollama"] = {
     "npm": "@ai-sdk/openai-compatible",
     "name": "Ollama (Colab GPU :11436)",
-    "options": {"baseURL": "http://127.0.0.1:11436/v1"},
+    "options": {"baseURL": "http://127.0.0.1:11436/v1", "timeout": 300000},
     "models": {
         "qwen3-coder:30b": {
             "name": "Qwen3 Coder 30B (Colab GPU 64K)",
