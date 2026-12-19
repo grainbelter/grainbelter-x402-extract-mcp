@@ -7,8 +7,10 @@ This repository uses a tandem workflow pairing **Google Antigravity** (Primary A
 - **Primary Architect — Google Antigravity (Ultra 5x):**
   - Owns system architecture, cross-file debugging, technical specifications, high-stakes edits, and final code review.
   - Delegates routine implementation work to OpenCode to conserve Antigravity quota.
-- **Local Builder — OpenCode (`ollama/qwen3-coder:30b` primary, `ollama/devstral:24b` fallback):**
-  - Owns boilerplate generation, unit tests, log parsing, scoped refactors, documentation updates, and quota-wall takeover when Antigravity quota runs out.
+- **Local Builder — OpenCode (Zero Antigravity Quota, Zero Colab CU):**
+  - **Tier 1 (Default — Local `TinyOffice` `:11434`):** `ollama/huihui_ai/qwen3-abliterated:30b` primary, `ollama/huihui_ai/qwen3.5-abliterated:9b` fallback — already installed locally for boilerplate, unit tests, log parsing, scoped refactors, docs, and quota-wall takeover.
+  - **Tier 2 (Fast Local `:11435`):** `ollama-fast/qwen3.5:4b` for quick scripts and log parsing.
+  - **Tier 3 (On-Demand Colab Cloud GPU `:11436`):** `colab-ollama/qwen3-coder:30b` / `colab-ollama/devstral:24b` via `gpu="L4"` or `gpu="A100"` when heavier coding quality or 40 GB VRAM is needed.
 
 ## Delegation Rules
 

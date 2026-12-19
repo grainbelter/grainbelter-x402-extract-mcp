@@ -17,8 +17,10 @@ from typing import Any
 
 from fastmcp import FastMCP
 
-DEFAULT_MODEL = "ollama/qwen3-coder:30b"
-FALLBACK_MODEL = "ollama/devstral:24b"
+DEFAULT_MODEL = "ollama/huihui_ai/qwen3-abliterated:30b"
+FALLBACK_MODEL = "ollama/huihui_ai/qwen3.5-abliterated:9b"
+COLAB_DEFAULT_MODEL = "colab-ollama/qwen3-coder:30b"
+COLAB_FALLBACK_MODEL = "colab-ollama/devstral:24b"
 COLAB_PROVIDER_PREFIX = "colab-ollama/"
 LOCAL_PROVIDER_PREFIX = "ollama/"
 RUN_TIMEOUT_SECONDS = 600
@@ -29,11 +31,11 @@ VALID_AUTH_MODES = ("oauth2", "adc")
 DEFAULT_COLAB_SESSION = "ollama-coder"
 
 # Dedicated local port for the Colab SSH tunnel so it never collides with
-# a local Ollama daemon already listening on 127.0.0.1:11434.
+# TinyOffice's local Ollama instances on 127.0.0.1:11434 and 127.0.0.1:11435.
 OLLAMA_HOST = "127.0.0.1"
 LOCAL_OLLAMA_PORT = 11434
 COLAB_REMOTE_OLLAMA_PORT = 11434
-COLAB_TUNNEL_PORT = int(os.environ.get("COLAB_OLLAMA_PORT", "11435"))
+COLAB_TUNNEL_PORT = int(os.environ.get("COLAB_OLLAMA_PORT", "11436"))
 OLLAMA_CONTEXT_LENGTH = "64000"
 
 STATE_FILE = Path.home() / ".gemini" / "colab_ollama_state.json"
@@ -731,8 +733,14 @@ def delegate_to_opencode(
     fallback_model = FALLBACK_MODEL
     colab_setup: dict[str, Any] | None = None
     if gpu:
-        effective_model = _route_model_for_colab(model)
-        fallback_model = _route_model_for_colab(FALLBACK_MODEL)
+        # If caller left the local default model unchanged while asking for a Colab GPU,
+        # use the dedicated Colab coding model (qwen3-coder:30b) automatically.
+        effective_model = (
+            COLAB_DEFAULT_MODEL
+            if model == DEFAULT_MODEL
+            else _route_model_for_colab(model)
+        )
+        fallback_model = COLAB_FALLBACK_MODEL
         pull_target = effective_model.removeprefix(COLAB_PROVIDER_PREFIX)
         colab_setup = _ensure_colab_ollama_impl(
             gpu=gpu,
