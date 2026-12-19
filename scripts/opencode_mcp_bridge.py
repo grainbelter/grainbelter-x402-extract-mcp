@@ -245,10 +245,27 @@ models_dir = drive_models if os.path.isdir("/content/drive/MyDrive") else "/cont
 os.makedirs(models_dir, exist_ok=True)
 
 if not shutil.which("ollama"):
-    subprocess.run(
+    if not shutil.which("zstd"):
+        subprocess.run(
+            ["bash", "-lc", "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq zstd pciutils"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    install_res = subprocess.run(
         ["bash", "-lc", "curl -fsSL https://ollama.com/install.sh | sh"],
-        check=True,
+        capture_output=True,
+        text=True,
+        check=False,
     )
+    if install_res.returncode != 0:
+        print(
+            f"ERROR: ollama install failed (exit {install_res.returncode})\\n"
+            f"STDOUT:\\n{install_res.stdout[-2000:]}\\n"
+            f"STDERR:\\n{install_res.stderr[-2000:]}",
+            file=sys.stderr,
+        )
+        sys.exit(install_res.returncode)
 
 def api_tags():
     with urllib.request.urlopen("http://127.0.0.1:{COLAB_REMOTE_OLLAMA_PORT}/api/tags", timeout=2) as r:
