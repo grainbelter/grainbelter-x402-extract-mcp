@@ -10,7 +10,6 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
 
 BRIDGE_CANDIDATES = [
     Path.home() / ".gemini" / "opencode_mcp_bridge.py",
@@ -34,17 +33,19 @@ def _load_bridge():
     sys.exit(1)
 
 
-def _print_json(data: Any) -> None:
-    print(json.dumps(data, indent=2))
-
-
-def _print_banner() -> None:
+def _print_banner(session: str = "ollama-coder") -> None:
     mod = _load_bridge()
-    state = mod._load_state()
+    state = mod._load_state(session)
     colab_up, colab_models, _ = mod._query_colab_ollama_tags(timeout=1.5)
     local_up, local_models, _ = mod._query_local_ollama_tags(timeout=1.0)
-    gpu = state.get("gpu", "None (Idle)")
-    tunnel = "UP" if mod._is_pid_alive(state.get("tunnel_pid")) else "DOWN"
+    tunnel_ok = mod._is_bridge_tunnel_pid(state.get("tunnel_pid"))
+    if state.get("stop_error"):
+        gpu = f"{state.get('gpu', 'UNKNOWN')} (STOP FAILED — MAY STILL BE BILLING!)"
+    elif state.get("gpu") and not tunnel_ok:
+        gpu = f"{state.get('gpu')} (tunnel down — check `colab-gpu status`)"
+    else:
+        gpu = state.get("gpu", "None (Idle)")
+    tunnel = "UP" if tunnel_ok else "DOWN"
     colab_state = (
         f"ONLINE ({', '.join(colab_models) if colab_models else 'ready, no models pulled'})"
         if colab_up
@@ -79,8 +80,17 @@ def _print_banner() -> None:
     )
 
 
-def _run_interactive_colab(args: list[str], auth_mode: str) -> int:
-    mod = _load_bridge()
+def _require_tty(command_name: str) -> None:
+    if not sys.stdin.isatty():
+        print(
+            f"ERROR: 'colab-gpu {command_name}' requires an interactive terminal (TTY). "
+            "Do not invoke interactive auth/ssh/drivemount commands from automated agents.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+
+def _run_interactive_colab(mod, args: list[str], auth_mode: str) -> int:
     colab_bin = mod._resolve_colab_binary()
     env = mod._base_env([str(Path(colab_bin).parent)])
     cmd = [colab_bin, f"--auth={auth_mode}", *args]
@@ -117,11 +127,12 @@ def main(argv: list[str] | None = None) -> int:
 
     for tier in ("l4", "a100", "t4"):
         p = sub.add_parser(tier, help=f"Ensure or switch Colab Ollama backend to {tier.upper()} GPU.")
-        p.add_argument(
-            "--high-mem",
-            action="store_true",
-            help="Request high-RAM shape (applies to T4/A100 only).",
-        )
+        if tier in ("a100", "t4"):
+            p.add_argument(
+                "--high-mem",
+                action="store_true",
+                help="Request high-RAM shape (+19%% CU burn; only use when memory strictly requires it).",
+            )
         p.add_argument(
             "--models",
             nargs="*",
@@ -130,47 +141,60 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     args = parser.parse_args(argv)
+    mod = _load_bridge()
+
+    try:
+        safe_session = mod._validate_session_name(args.session)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
     if not args.command or args.command == "banner":
-        _print_banner()
+        _print_banner(session=safe_session)
         return 0
 
     if args.command == "auth":
-        return _run_interactive_colab(["whoami"], auth_mode=args.auth)
+        _require_tty("auth")
+        return _run_interactive_colab(mod, ["whoami"], auth_mode=args.auth)
 
     if args.command == "ssh":
-        return _run_interactive_colab(["ssh", "-s", args.session], auth_mode=args.auth)
+        _require_tty("ssh")
+        return _run_interactive_colab(mod, ["ssh", "-s", safe_session], auth_mode=args.auth)
 
     if args.command == "drive":
-        rc = _run_interactive_colab(["drivemount", "-s", args.session], auth_mode=args.auth)
+        _require_tty("drive")
+        rc = _run_interactive_colab(mod, ["drivemount", "-s", safe_session], auth_mode=args.auth)
         if rc == 0:
             print(
-                "\nGoogle Drive mounted! Future `colab-gpu l4` / `colab-gpu a100` runs will\n"
-                "automatically cache Ollama weights in /content/drive/MyDrive/ollama_models."
+                "\nGoogle Drive mounted for this Colab VM session!\n"
+                "Re-run `colab-gpu l4` (or `a100`) on this same VM to automatically restart Ollama\n"
+                "using /content/drive/MyDrive/ollama_models. Note: Drive mounts are per-VM and must\n"
+                "be re-mounted after creating a brand-new session."
             )
         return rc
 
-    mod = _load_bridge()
     if args.command == "status":
-        print(mod.colab_ollama_status(session=args.session, auth_mode=args.auth))
+        print(mod.colab_ollama_status(session=safe_session, auth_mode=args.auth))
         return 0
 
     if args.command == "budget":
-        print(mod.get_usage_and_budget(session=args.session, auth_mode=args.auth))
+        print(mod.get_usage_and_budget(session=safe_session, auth_mode=args.auth))
         return 0
 
     if args.command == "stop":
-        out = mod.stop_colab_ollama(session=args.session, auth_mode=args.auth)
+        out = mod.stop_colab_ollama(session=safe_session, auth_mode=args.auth)
         print(out)
         return 0 if json.loads(out).get("ok") else 1
 
     if args.command in ("l4", "a100", "t4"):
         gpu = args.command.upper()
-        print(f"[colab-gpu] Ensuring Colab {gpu} Ollama 64K session '{args.session}' (stopping mismatched GPU if any)...")
+        high_mem = bool(getattr(args, "high_mem", False))
+        print(f"[colab-gpu] Ensuring Colab {gpu} Ollama 64K session '{safe_session}' (stopping mismatched GPU if any)...")
         out = mod.ensure_colab_ollama(
             gpu=gpu,
-            session=args.session,
+            session=safe_session,
             pull_models=args.models,
-            high_mem=args.high_mem,
+            high_mem=high_mem,
             auth_mode=args.auth,
         )
         print(out)
