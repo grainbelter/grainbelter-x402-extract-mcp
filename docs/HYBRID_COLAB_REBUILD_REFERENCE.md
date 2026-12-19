@@ -1,8 +1,8 @@
 # Hybrid Antigravity + OpenCode + Colab GPU (`L4` ↔ `A100`) — Complete Rebuild, Architecture & Troubleshooting Reference
 
-- **Generated:** `2026-12-19 19:58:55Z`
+- **Generated:** `2026-12-19 20:25:16Z`
 - **Source Repository:** `grainbelter/grainbelter-x402-extract-mcp`
-- **Git Branch / Base Commit:** `feat/hybrid-antigravity-colab-workflow` (`1be8fa7`)
+- **Git Branch / Base Commit:** `feat/hybrid-antigravity-colab-workflow` (`f8835d9`)
 - **Quality Gate:** Triad Start Collaboration Round 2 — **88/100 GO** (`27/27` pytest tests passing, live stdio MCP JSON-RPC verified `6/6` tools on `opencode-local-coder` + `ColabMCP 2.14.5`)
 - **Primary Workstation Target:** `tim@TinyOffice` (Ubuntu / Zorin OS desktop, CPU-only host, Google AI Ultra plan with Colab Compute Units)
 - **Canonical Cloud Mirrors:**
@@ -322,14 +322,14 @@ colab-gpu l4 --models && colab-gpu status && colab-gpu stop
 
 ## 6. Complete Verbatim Source Code & Configuration Templates
 
-Every file below is embedded **100% verbatim** from commit `1be8fa7` on branch `feat/hybrid-antigravity-colab-workflow` (zero lines omitted). HTML markers (`<!-- BEGIN FILE: ... -->` / `<!-- END FILE: ... -->`) wrap the 7 repository files so they can also be extracted programmatically using the script in Section 3.
+Every file below is embedded **100% verbatim** from commit `f8835d9` on branch `feat/hybrid-antigravity-colab-workflow` (zero lines omitted). HTML markers (`<!-- BEGIN FILE: ... -->` / `<!-- END FILE: ... -->`) wrap the 7 repository files so they can also be extracted programmatically using the script in Section 3.
 
 
 ### 6.1 Installer Script (`scripts/setup_tinyoffice.sh`)
 
 - **Repository Path:** `scripts/setup_tinyoffice.sh`
 - **Installed / Runtime Location:** Run directly from repo/tarball (`bash scripts/setup_tinyoffice.sh`)
-- **Size:** `527` lines (`19,972` bytes)
+- **Size:** `527` lines (`20,004` bytes)
 
 <!-- BEGIN FILE: scripts/setup_tinyoffice.sh -->
 ```bash
@@ -354,7 +354,6 @@ OPENCODE_CFG="$HOME_DIR/.config/opencode/opencode.json"
 ANTIGRAVITY_MCP_CFG="$HOME_DIR/.gemini/config/mcp_config.json"
 LEGACY_MCP_CFG="$HOME_DIR/.gemini/antigravity/mcp_config.json"
 ROUTER_RULE_DST="$HOME_DIR/.gemini/config/rules/auto-model-router.md"
-PANEL_HTML_DST="$HOME_DIR/.gemini/router_monitor_panel.html"
 HOOK_SCRIPT_DST="$HOME_DIR/.gemini/router_telemetry_hook.py"
 ANTIGRAVITY_HOOKS_CFG="$HOME_DIR/.gemini/config/hooks.json"
 HUD_SCRIPT_DST="$HOME_DIR/.gemini/router_hud_overlay.py"
@@ -578,11 +577,7 @@ chmod +x "$BRIDGE_DST"
 "$MCP_PYTHON" -m py_compile "$BRIDGE_DST"
 ok "Installed & verified $BRIDGE_DST"
 
-if [[ -f "$SCRIPT_DIR/router_monitor_panel.html" ]]; then
-  cp "$SCRIPT_DIR/router_monitor_panel.html" "$PANEL_HTML_DST"
-  chmod 644 "$PANEL_HTML_DST"
-  ok "Installed Model Router side panel UI -> $PANEL_HTML_DST"
-fi
+rm -f "$HOME_DIR/.gemini/router_monitor_panel.html"
 
 if [[ -f "$SCRIPT_DIR/router_telemetry_hook.py" ]]; then
   cp "$SCRIPT_DIR/router_telemetry_hook.py" "$HOOK_SCRIPT_DST"
@@ -607,12 +602,17 @@ if [[ -f "$SCRIPT_DIR/router_hud_overlay.py" ]]; then
 [Desktop Entry]
 Type=Application
 Name=Model Router HUD
-Comment=Tiny lower-right pill showing Antigravity / Colab / Local model routing
+Comment=Always-on lower-right widget (above date/time) showing Antigravity / Colab / Local model routing
 Exec=$HUD_BIN
 Terminal=false
 X-GNOME-Autostart-enabled=true
 EOF
-  ok "Installed lower-right HUD pill -> $HUD_BIN (+ autostart $HUD_AUTOSTART)"
+  ok "Installed always-on lower-right widget -> $HUD_BIN (+ autostart $HUD_AUTOSTART)"
+  if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
+    nohup "$HUD_BIN" >/dev/null 2>&1 </dev/null &
+    disown || true
+    ok "Started always-on Model Router widget in lower-right corner (above date/time)"
+  fi
 fi
 
 # Copy colab_gpu_cli.py beside bridge so /tmp clones can be deleted safely,
@@ -867,7 +867,7 @@ EOF
 
 - **Repository Path:** `scripts/opencode_mcp_bridge.py`
 - **Installed / Runtime Location:** `~/.gemini/opencode_mcp_bridge.py` (registered as `opencode-local-coder` in `~/.gemini/config/mcp_config.json`)
-- **Size:** `2207` lines (`78,490` bytes)
+- **Size:** `2053` lines (`72,888` bytes)
 
 <!-- BEGIN FILE: scripts/opencode_mcp_bridge.py -->
 ```python
@@ -943,12 +943,6 @@ STATE_FILE = Path.home() / ".gemini" / "colab_ollama_state.json"
 TUNNEL_LOG_FILE = Path.home() / ".gemini" / "colab_ollama_tunnel.log"
 ROUTER_EVENTS_FILE = Path.home() / ".gemini" / "router_events.jsonl"
 MAX_ROUTER_EVENTS = 300
-ROUTER_PANEL_URI = "ui://opencode-local-coder/router-monitor.html"
-ROUTER_PANEL_MIME = "text/html;profile=mcp-app"
-ROUTER_PANEL_HTML_CANDIDATES = (
-    Path.home() / ".gemini" / "router_monitor_panel.html",
-    Path(__file__).resolve().parent / "router_monitor_panel.html",
-)
 
 _SESSION_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
@@ -1912,7 +1906,7 @@ def colab_ollama_status(
     )
 
 
-@mcp.tool(meta={"ui": {"visibility": ["model", "app"]}})
+@mcp.tool()
 def stop_colab_ollama(
     session: str = DEFAULT_COLAB_SESSION,
     auth_mode: str = "oauth2",
@@ -2763,96 +2757,7 @@ def _read_router_event_list() -> list[dict[str, Any]]:
     return events
 
 
-def _build_router_panel_snapshot(
-    limit: int = 50,
-    target_filter: str = "all",
-    session: str = DEFAULT_COLAB_SESSION,
-) -> dict[str, Any]:
-    """Assemble a fast (<50ms) structured snapshot for the Antigravity Model Router side panel."""
-    safe_limit = max(1, min(int(limit or 50), MAX_ROUTER_EVENTS))
-    norm_filter = (target_filter or "all").strip().lower()
-    if norm_filter not in ("all", "antigravity", "colab", "local"):
-        norm_filter = "all"
-
-    all_events = _read_router_event_list()
-    # Counts exclude lifecycle 'stopped' markers so ratios reflect actual model requests.
-    counts = {"antigravity": 0, "colab": 0, "local": 0, "total": 0}
-    last_posture: str | None = None
-    last_cu: float | None = None
-    for ev in all_events:
-        if ev.get("posture"):
-            last_posture = str(ev["posture"])
-        if isinstance(ev.get("cu_balance"), (int, float)):
-            last_cu = float(ev["cu_balance"])
-        if ev.get("status") == "stopped":
-            continue
-        tgt = str(ev.get("target") or "")
-        if tgt in ("antigravity", "colab", "local"):
-            counts[tgt] += 1
-            counts["total"] += 1
-
-    offloaded = counts["colab"] + counts["local"]
-    offload_pct = round((offloaded / counts["total"]) * 100, 1) if counts["total"] > 0 else 0.0
-
-    filtered = [
-        ev for ev in all_events if norm_filter == "all" or ev.get("target") == norm_filter
-    ]
-    recent = list(reversed(filtered[-safe_limit:]))
-    active = next((ev for ev in reversed(all_events) if ev.get("status") != "stopped"), None)
-
-    state = _load_state(session)
-    tunnel_alive = _is_bridge_tunnel_pid(state.get("tunnel_pid"))
-    fast_up, fast_models, _ = _query_local_fast_ollama_tags(timeout=0.4)
-    local_up, local_models, _ = _query_local_ollama_tags(timeout=0.4)
-    colab_up, colab_models, _ = _query_colab_ollama_tags(timeout=0.4)
-
-    return {
-        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "target_filter": norm_filter,
-        "active": active,
-        "counts": counts,
-        "offload_pct": offload_pct,
-        "posture": last_posture or "NORMAL",
-        "cu_balance": last_cu,
-        "backends": {
-            "colab": {
-                "session": session,
-                "gpu": state.get("gpu"),
-                "port": COLAB_TUNNEL_PORT,
-                "tunnel_alive": tunnel_alive,
-                "reachable": colab_up,
-                "models": colab_models,
-                "stop_error": state.get("stop_error"),
-            },
-            "local_fast": {
-                "port": LOCAL_FAST_OLLAMA_PORT,
-                "reachable": fast_up,
-                "models": fast_models,
-            },
-            "local_cpu": {
-                "port": LOCAL_OLLAMA_PORT,
-                "reachable": local_up,
-                "models": local_models,
-            },
-        },
-        "events": recent,
-    }
-
-
-def _load_router_panel_html() -> str:
-    for candidate in ROUTER_PANEL_HTML_CANDIDATES:
-        if candidate.is_file():
-            return candidate.read_text(encoding="utf-8")
-    return (
-        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-        "<title>Model Router</title></head><body style='font-family:system-ui;padding:16px'>"
-        "<h3>Model Router Panel Missing</h3>"
-        "<p>Install router_monitor_panel.html via <code>bash scripts/setup_tinyoffice.sh</code>.</p>"
-        "</body></html>"
-    )
-
-
-@mcp.tool(meta={"ui": {"visibility": ["model", "app"]}})
+@mcp.tool()
 def get_usage_and_budget(
     session: str = DEFAULT_COLAB_SESSION,
     auth_mode: str = "oauth2",
@@ -3014,65 +2919,6 @@ def smart_route_and_execute(
             "summary": summary,
         },
         indent=2,
-    )
-
-
-@mcp.resource(ROUTER_PANEL_URI, mime_type=ROUTER_PANEL_MIME)
-def router_monitor_panel_resource() -> str:
-    """Self-contained HTML5 MCP App UI for the Antigravity Model Router side panel."""
-    return _load_router_panel_html()
-
-
-@mcp.tool(
-    title="Model Router",
-    meta={
-        "ui": {
-            "resourceUri": ROUTER_PANEL_URI,
-            "visibility": ["model", "app"],
-        },
-        "com.google.antigravity/ui": {
-            "entrypoints": [
-                {"type": "aux_pane", "title": "Model Router"},
-                {"type": "global", "title": "Model Router"},
-            ]
-        },
-    },
-)
-def open_router_monitor(
-    limit: int = 50,
-    target_filter: str = "all",
-    session: str = DEFAULT_COLAB_SESSION,
-) -> dict[str, Any]:
-    """Open the live Model Router side panel showing Antigravity, Colab GPU, and Local Ollama request routing."""
-    try:
-        safe_session = _validate_session_name(session)
-    except ValueError:
-        safe_session = DEFAULT_COLAB_SESSION
-    return _build_router_panel_snapshot(
-        limit=limit,
-        target_filter=target_filter,
-        session=safe_session,
-    )
-
-
-@mcp.tool(meta={"ui": {"visibility": ["model", "app"]}})
-def get_router_events(
-    limit: int = 50,
-    target_filter: str = "all",
-    clear: bool = False,
-    session: str = DEFAULT_COLAB_SESSION,
-) -> dict[str, Any]:
-    """Fetch (or clear) live Model Router telemetry events and backend status for the side panel UI."""
-    try:
-        safe_session = _validate_session_name(session)
-    except ValueError:
-        safe_session = DEFAULT_COLAB_SESSION
-    if clear:
-        _clear_router_events()
-    return _build_router_panel_snapshot(
-        limit=limit,
-        target_filter=target_filter,
-        session=safe_session,
     )
 
 
@@ -3304,7 +3150,7 @@ if __name__ == "__main__":
 
 - **Repository Path:** `scripts/auto-model-router.md`
 - **Installed / Runtime Location:** `~/.gemini/config/rules/auto-model-router.md`
-- **Size:** `30` lines (`4,076` bytes)
+- **Size:** `30` lines (`3,994` bytes)
 
 <!-- BEGIN FILE: scripts/auto-model-router.md -->
 ```markdown
@@ -3315,7 +3161,7 @@ description: "Autonomously monitor Antigravity/Colab usage and route each task t
 
 # Autonomous Usage-Aware Model Routing Rule
 
-You are paired with the `opencode-local-coder` MCP server (`get_usage_and_budget`, `smart_route_and_execute`, `delegate_to_opencode`, `ensure_colab_ollama`, `colab_ollama_status`, `stop_colab_ollama`, `open_router_monitor`, `get_router_events`), which monitors Antigravity quota (when `agy` CLI is installed), Google Colab Compute Units, and local Ollama models, and renders the live **Model Router** side panel (`aux_pane` / `+` menu). The user does **not** want to manually choose models — **make routing decisions autonomously** and state your choice in one brief line. If the user asks to see where requests are being routed, call `open_router_monitor()`.
+You are paired with the `opencode-local-coder` MCP server (`get_usage_and_budget`, `smart_route_and_execute`, `delegate_to_opencode`, `ensure_colab_ollama`, `colab_ollama_status`, `stop_colab_ollama`), which monitors Antigravity quota (when `agy` CLI is installed), Google Colab Compute Units, and local Ollama models, and logs every route to `~/.gemini/router_events.jsonl` for the always-on lower-right desktop widget (`model-router-hud`). The user does **not** want to manually choose models — **make routing decisions autonomously** and state your choice in one brief line.
 
 ## Autonomous Workflow
 
@@ -3445,7 +3291,7 @@ _No tasks currently pending._ To queue a new task for OpenCode, add `### Task #N
 
 - **Repository Path:** `tests/test_hybrid_colab_workflow.py`
 - **Installed / Runtime Location:** Repository test suite (`pytest -v tests/test_hybrid_colab_workflow.py` — 31 tests)
-- **Size:** `801` lines (`34,309` bytes)
+- **Size:** `736` lines (`31,211` bytes)
 
 <!-- BEGIN FILE: tests/test_hybrid_colab_workflow.py -->
 ```python
@@ -3470,7 +3316,7 @@ CLI_PATH = REPO_ROOT / "scripts" / "colab_gpu_cli.py"
 SETUP_SH_PATH = REPO_ROOT / "scripts" / "setup_tinyoffice.sh"
 ROUTER_RULE_PATH = REPO_ROOT / "scripts" / "auto-model-router.md"
 HOOK_PATH = REPO_ROOT / "scripts" / "router_telemetry_hook.py"
-PANEL_HTML_PATH = REPO_ROOT / "scripts" / "router_monitor_panel.html"
+HUD_PATH = REPO_ROOT / "scripts" / "router_hud_overlay.py"
 
 
 def _install_fastmcp_stub_if_missing() -> None:
@@ -4019,47 +3865,24 @@ def test_live_stdio_mcp_jsonrpc_handshake() -> None:
         )
         proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
         proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n")
-        proc.stdin.write(
-            json.dumps({
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "resources/read",
-                "params": {"uri": "ui://opencode-local-coder/router-monitor.html"},
-            }) + "\n"
-        )
         proc.stdin.flush()
 
-        tools_by_name = {}
-        panel_resource = None
-        while not (tools_by_name and panel_resource):
+        tools = []
+        while True:
             line = proc.stdout.readline()
-            assert line, "MCP server closed stdout before responses arrived"
+            assert line, "MCP server closed stdout before tools/list response"
             msg = json.loads(line)
             if msg.get("id") == 2:
-                tools_by_name = {t["name"]: t for t in msg["result"]["tools"]}
-            elif msg.get("id") == 3:
-                panel_resource = msg["result"]["contents"][0]
-
-        assert set(tools_by_name.keys()) == {
+                tools = [t["name"] for t in msg["result"]["tools"]]
+                break
+        assert set(tools) == {
             "ensure_colab_ollama",
             "colab_ollama_status",
             "stop_colab_ollama",
             "delegate_to_opencode",
             "get_usage_and_budget",
             "smart_route_and_execute",
-            "open_router_monitor",
-            "get_router_events",
         }
-        panel_tool = tools_by_name["open_router_monitor"]
-        meta = panel_tool.get("_meta") or {}
-        assert meta["ui"]["resourceUri"] == "ui://opencode-local-coder/router-monitor.html"
-        entrypoints = meta["com.google.antigravity/ui"]["entrypoints"]
-        assert {"type": "aux_pane", "title": "Model Router"} in entrypoints
-        assert {"type": "global", "title": "Model Router"} in entrypoints
-        assert panel_tool["inputSchema"].get("required", []) == []
-
-        assert panel_resource["mimeType"] == "text/html;profile=mcp-app"
-        assert "ui/initialize" in panel_resource["text"]
     finally:
         proc.terminate()
         try:
@@ -4069,7 +3892,7 @@ def test_live_stdio_mcp_jsonrpc_handshake() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 8. Model Router Side Panel & Antigravity Telemetry Hook
+# 8. Always-On Lower-Right Corner Widget & Antigravity Telemetry Hook
 # ---------------------------------------------------------------------------
 
 
@@ -4132,44 +3955,6 @@ def test_router_telemetry_hook_dedup_switch_and_redaction(tmp_path: Path) -> Non
     assert res.stdout.strip() == "{}"
 
 
-def test_router_panel_snapshot_filtering_and_clear(bridge) -> None:
-    bridge._append_router_event(
-        target="antigravity", subtarget="orchestrator", model="Gemini 4 Neon",
-        status="ok", task_preview="Plan system", posture="NORMAL", cu_balance=1500.0,
-    )
-    bridge._append_router_event(
-        target="colab", subtarget="colab_l4", model="colab-ollama/qwen3-coder:30b",
-        gpu="L4", port=11436, status="ok", task_preview="Build tests", posture="NORMAL", cu_balance=1500.0,
-    )
-    bridge._append_router_event(
-        target="local", subtarget="local_fast", model="ollama-fast/qwen3.5:4b",
-        port=11435, status="ok", task_preview="Format JSON", posture="NORMAL",
-    )
-    bridge._append_router_event(
-        target="colab", subtarget="colab_l4", model="Colab L4 VM stopped",
-        gpu="L4", port=11436, status="stopped", task_preview="Stop Colab",
-    )
-
-    with (
-        mock.patch.object(bridge, "_query_local_fast_ollama_tags", return_value=(True, ["qwen3.5:4b"], None)),
-        mock.patch.object(bridge, "_query_local_ollama_tags", return_value=(True, ["llama3:latest"], None)),
-        mock.patch.object(bridge, "_query_colab_ollama_tags", return_value=(False, [], "offline")),
-    ):
-        snap = bridge.open_router_monitor()
-        assert snap["counts"] == {"antigravity": 1, "colab": 1, "local": 1, "total": 3}
-        assert snap["offload_pct"] == 66.7
-        assert snap["cu_balance"] == 1500.0
-        # Active skips lifecycle 'stopped' markers
-        assert snap["active"]["target"] == "local"
-
-        only_colab = bridge.get_router_events(target_filter="colab")
-        assert all(ev["target"] == "colab" for ev in only_colab["events"])
-
-        cleared = bridge.get_router_events(clear=True)
-        assert cleared["counts"]["total"] == 0
-        assert cleared["events"] == []
-
-
 def test_smart_route_logs_single_event_no_duplicate(bridge, tmp_path: Path) -> None:
     budget = {
         "posture": "NORMAL",
@@ -4206,22 +3991,8 @@ def test_smart_route_logs_single_event_no_duplicate(bridge, tmp_path: Path) -> N
     assert events[0]["status"] == "ok"
 
 
-def test_router_panel_html_csp_and_protocol_hygiene() -> None:
-    html = PANEL_HTML_PATH.read_text(encoding="utf-8")
-    assert "<!DOCTYPE html>" in html
-    assert "ui/initialize" in html
-    assert "ui/notifications/initialized" in html
-    assert "tools/call" in html
-    assert "get_router_events" in html
-    # Zero external CDN links & zero innerHTML XSS sinks
-    assert "https://" not in html
-    assert "http://" not in html
-    assert "innerHTML" not in html
-
-
 def test_router_hud_overlay_read_latest_route_and_cli_once(tmp_path: Path) -> None:
-    hud_path = REPO_ROOT / "scripts" / "router_hud_overlay.py"
-    spec = importlib.util.spec_from_file_location("router_hud_overlay_test", str(hud_path))
+    spec = importlib.util.spec_from_file_location("router_hud_overlay_test", str(HUD_PATH))
     assert spec and spec.loader
     hud = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(hud)
@@ -4242,11 +4013,21 @@ def test_router_hud_overlay_read_latest_route_and_cli_once(tmp_path: Path) -> No
     )
     info = hud.read_latest_route(ev_file, st_file)
     assert info["target"] == "colab"
-    assert info["where"] == "COLAB L4"
+    assert info["where"] == "L4"
     assert info["text"] == "colab-ollama qwen3-coder:30b"
 
+    # Local fast formats with port
+    ev_file.write_text(
+        json.dumps({"target": "local", "port": 11435, "model": "ollama-fast/qwen3.5:4b", "status": "ok"}) + "\n",
+        encoding="utf-8",
+    )
+    local_info = hud.read_latest_route(ev_file, st_file)
+    assert local_info["target"] == "local"
+    assert local_info["where"] == ":11435"
+    assert local_info["text"] == "ollama-fast qwen3.5:4b"
+
     # CLI --once exits cleanly with JSON output
-    res = subprocess.run([sys.executable, str(hud_path), "--once"], capture_output=True, text=True, check=False)
+    res = subprocess.run([sys.executable, str(HUD_PATH), "--once"], capture_output=True, text=True, check=False)
     assert res.returncode == 0
     parsed = json.loads(res.stdout)
     assert "where" in parsed and "text" in parsed
@@ -4464,400 +4245,24 @@ if __name__ == "__main__":
 ```
 <!-- END FILE: scripts/router_telemetry_hook.py -->
 
-### 6.9 Native Antigravity MCP App Corner Pill UI (`scripts/router_monitor_panel.html`)
-
-- **Repository Path:** `scripts/router_monitor_panel.html`
-- **Installed / Runtime Location:** `~/.gemini/router_monitor_panel.html` (served as `ui://opencode-local-coder/router-monitor.html` with `aux_pane` + `global` entrypoints)
-- **Size:** `365` lines (`10,253` bytes)
-
-<!-- BEGIN FILE: scripts/router_monitor_panel.html -->
-```html
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Model Router</title>
-<style>
-  :root {
-    --bg: transparent;
-    --pill-bg: rgba(20, 24, 34, 0.92);
-    --border: #2c3345;
-    --text: #eef2fa;
-    --muted: #8a94aa;
-    --agy: #6c8cff;
-    --colab: #f5a524;
-    --local: #22c58b;
-    --danger: #f05a67;
-    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-    --font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
-  }
-
-  html[data-theme="light"] {
-    --pill-bg: rgba(255, 255, 255, 0.94);
-    --border: #d5dce9;
-    --text: #161b26;
-    --muted: #5c677d;
-    --agy: #3b5bdb;
-    --colab: #b76e00;
-    --local: #0f8a5f;
-    --danger: #c92a38;
-  }
-
-  * { box-sizing: border-box; }
-  html, body {
-    margin: 0;
-    padding: 0;
-    height: 100%;
-    background: var(--bg);
-    color: var(--text);
-    font-family: var(--font-sans);
-    font-size: 11px;
-    line-height: 1.25;
-    overflow: hidden;
-  }
-
-  /* Resident in lower-right corner, half-size compact pill */
-  .dock {
-    position: fixed;
-    right: 8px;
-    bottom: 8px;
-    z-index: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    gap: 4px;
-    max-width: calc(100vw - 16px);
-  }
-
-  .pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 9px;
-    border-radius: 999px;
-    background: var(--pill-bg);
-    border: 1px solid var(--border);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
-    cursor: pointer;
-    user-select: none;
-    max-width: 100%;
-  }
-
-  .dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--agy);
-    flex-shrink: 0;
-  }
-  .dot.colab { background: var(--colab); }
-  .dot.local { background: var(--local); }
-  .dot.antigravity { background: var(--agy); }
-
-  .model {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    font-weight: 700;
-    color: var(--text);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 210px;
-  }
-
-  .where {
-    font-size: 9.5px;
-    font-weight: 800;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--agy);
-    flex-shrink: 0;
-  }
-  .where.colab { color: var(--colab); }
-  .where.local { color: var(--local); }
-  .where.antigravity { color: var(--agy); }
-
-  .history {
-    display: none;
-    flex-direction: column;
-    gap: 2px;
-    padding: 5px 7px;
-    border-radius: 8px;
-    background: var(--pill-bg);
-    border: 1px solid var(--border);
-    max-width: 260px;
-  }
-  .history.open { display: flex; }
-
-  .h-row {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    font-family: var(--font-mono);
-    font-size: 10px;
-    color: var(--muted);
-    white-space: nowrap;
-  }
-  .h-model {
-    color: var(--text);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 175px;
-  }
-  .h-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 6px;
-    padding-top: 3px;
-    border-top: 1px solid var(--border);
-    margin-top: 2px;
-  }
-  button {
-    font-family: inherit;
-    font-size: 9.5px;
-    font-weight: 600;
-    color: var(--muted);
-    background: transparent;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    padding: 1px 5px;
-    cursor: pointer;
-  }
-  button.stop { color: var(--danger); border-color: var(--danger); }
-</style>
-</head>
-<body>
-<div class="dock">
-  <div id="historyBox" class="history" aria-live="polite"></div>
-  <div id="pill" class="pill" title="Click to toggle last 4 routes">
-    <span id="dot" class="dot antigravity"></span>
-    <span id="model" class="model">waiting…</span>
-    <span id="where" class="where antigravity">IDLE</span>
-  </div>
-</div>
-
-<script>
-(() => {
-  "use strict";
-
-  const state = {
-    hostReady: false,
-    inFlight: false,
-    open: false,
-    nextId: 1,
-    pending: new Map(),
-    lastSnap: null,
-  };
-
-  const els = {
-    pill: document.getElementById("pill"),
-    dot: document.getElementById("dot"),
-    model: document.getElementById("model"),
-    where: document.getElementById("where"),
-    historyBox: document.getElementById("historyBox"),
-  };
-
-  function applyHostContext(ctx) {
-    if (!ctx || typeof ctx !== "object") return;
-    if (ctx.theme === "light" || ctx.theme === "dark") {
-      document.documentElement.setAttribute("data-theme", ctx.theme);
-    }
-  }
-  if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
-    document.documentElement.setAttribute("data-theme", "light");
-  }
-
-  function postMsg(msg) {
-    if (window.parent && window.parent !== window) {
-      window.parent.postMessage(msg, "*");
-    }
-  }
-
-  function rpcRequest(method, params) {
-    return new Promise((resolve, reject) => {
-      const id = state.nextId++;
-      const timer = setTimeout(() => {
-        if (state.pending.has(id)) {
-          state.pending.delete(id);
-          reject(new Error("RPC timeout"));
-        }
-      }, 15000);
-      state.pending.set(id, { resolve, reject, timer });
-      postMsg({ jsonrpc: "2.0", id, method, params: params || {} });
-    });
-  }
-
-  function rpcNotify(method, params) {
-    postMsg({ jsonrpc: "2.0", method, params: params || {} });
-  }
-
-  function extractSnapshot(res) {
-    if (!res || typeof res !== "object") return null;
-    if (res.structuredContent && typeof res.structuredContent === "object") return res.structuredContent;
-    if (Array.isArray(res.content)) {
-      for (const p of res.content) {
-        if (p && p.type === "text" && typeof p.text === "string") {
-          try {
-            const parsed = JSON.parse(p.text);
-            if (parsed && typeof parsed === "object") return parsed;
-          } catch (_) {}
-        }
-      }
-    }
-    return null;
-  }
-
-  window.addEventListener("message", (event) => {
-    const msg = event.data;
-    if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
-    if (Object.prototype.hasOwnProperty.call(msg, "id") && state.pending.has(msg.id)) {
-      const entry = state.pending.get(msg.id);
-      state.pending.delete(msg.id);
-      clearTimeout(entry.timer);
-      if (msg.error) entry.reject(new Error(msg.error.message || "RPC error"));
-      else entry.resolve(msg.result);
-      return;
-    }
-    if (msg.method === "ui/notifications/host-context-changed") {
-      applyHostContext(msg.params);
-    } else if (msg.method === "ui/notifications/tool-result") {
-      const snap = extractSnapshot(msg.params);
-      if (snap) render(snap);
-    } else if (msg.method === "ui/resource-teardown" && Object.prototype.hasOwnProperty.call(msg, "id")) {
-      postMsg({ jsonrpc: "2.0", id: msg.id, result: {} });
-    }
-  });
-
-  function whereText(ev) {
-    if (!ev) return "IDLE";
-    if (ev.target === "colab") return ev.gpu ? String(ev.gpu).toUpperCase() : "COLAB";
-    if (ev.target === "local") return ev.port ? ":" + ev.port : "LOCAL";
-    return "AGY";
-  }
-
-  function modelText(ev) {
-    if (!ev) return "waiting…";
-    return String(ev.model || "unknown").replace("/", " ");
-  }
-
-  function render(snap) {
-    if (!snap) return;
-    state.lastSnap = snap;
-    const active = snap.active;
-    const tgt = (active && active.target) || "antigravity";
-    els.dot.className = "dot " + tgt;
-    els.model.textContent = modelText(active);
-    els.where.className = "where " + tgt;
-    els.where.textContent = whereText(active);
-
-    while (els.historyBox.firstChild) els.historyBox.removeChild(els.historyBox.firstChild);
-    const events = Array.isArray(snap.events) ? snap.events.slice(0, 4) : [];
-    for (const ev of events) {
-      const row = document.createElement("div");
-      row.className = "h-row";
-      const d = document.createElement("span");
-      d.className = "dot " + (ev.target || "antigravity");
-      const m = document.createElement("span");
-      m.className = "h-model";
-      m.textContent = modelText(ev);
-      const w = document.createElement("span");
-      w.className = "where " + (ev.target || "antigravity");
-      w.textContent = whereText(ev);
-      row.append(d, m, w);
-      els.historyBox.appendChild(row);
-    }
-
-    const actions = document.createElement("div");
-    actions.className = "h-actions";
-    const cb = (snap.backends && snap.backends.colab) || {};
-    if (cb.gpu) {
-      const btnStop = document.createElement("button");
-      btnStop.className = "stop";
-      btnStop.textContent = "Stop Colab";
-      btnStop.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        if (!state.hostReady) return;
-        await rpcRequest("tools/call", { name: "stop_colab_ollama", arguments: {} });
-        await refresh(false);
-      });
-      actions.appendChild(btnStop);
-    }
-    const btnClear = document.createElement("button");
-    btnClear.textContent = "Clear";
-    btnClear.addEventListener("click", (e) => {
-      e.stopPropagation();
-      refresh(true);
-    });
-    actions.appendChild(btnClear);
-    els.historyBox.appendChild(actions);
-  }
-
-  async function refresh(clear) {
-    if (!state.hostReady || state.inFlight) return;
-    state.inFlight = true;
-    try {
-      const res = await rpcRequest("tools/call", {
-        name: "get_router_events",
-        arguments: { limit: 10, target_filter: "all", clear: Boolean(clear) },
-      });
-      const snap = extractSnapshot(res);
-      if (snap) render(snap);
-    } catch (_) {
-    } finally {
-      state.inFlight = false;
-    }
-  }
-
-  els.pill.addEventListener("click", () => {
-    state.open = !state.open;
-    els.historyBox.classList.toggle("open", state.open);
-  });
-
-  async function boot() {
-    try {
-      const initRes = await rpcRequest("ui/initialize", {
-        appInfo: { name: "antigravity-model-router", version: "1.2.0" },
-        appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
-        protocolVersion: "2026-01-26",
-      });
-      state.hostReady = true;
-      if (initRes && initRes.hostContext) applyHostContext(initRes.hostContext);
-      rpcNotify("ui/notifications/initialized", {});
-      await refresh(false);
-    } catch (_) {}
-  }
-
-  setInterval(() => {
-    if (state.hostReady && !document.hidden) refresh(false);
-  }, 2500);
-
-  boot();
-})();
-</script>
-</body>
-</html>
-```
-<!-- END FILE: scripts/router_monitor_panel.html -->
-
-### 6.10 Floating Lower-Right Desktop HUD Pill (`scripts/router_hud_overlay.py`)
+### 6.9 Always-On Lower-Right Desktop Widget (`scripts/router_hud_overlay.py`)
 
 - **Repository Path:** `scripts/router_hud_overlay.py`
 - **Installed / Runtime Location:** `~/.gemini/router_hud_overlay.py` (`~/.local/bin/model-router-hud` + `~/.config/autostart/model-router-hud.desktop`)
-- **Size:** `375` lines (`12,665` bytes)
+- **Size:** `391` lines (`13,389` bytes)
 
 <!-- BEGIN FILE: scripts/router_hud_overlay.py -->
 ```python
 #!/usr/bin/env python3
-"""Ultra-compact lower-right floating HUD pill for Model Router telemetry.
+"""Always-on lower-right corner widget (just above taskbar date/time) for Model Router.
 
-Displays only where the latest request was routed and which model is running
-(e.g., `colab-ollama qwen3-coder:30b`, `ollama-fast qwen3.5:4b`, `Gemini 4 Neon`).
+Displays only where the latest request was routed and which model is active
+(e.g. `colab-ollama qwen3-coder:30b`, `ollama-fast qwen3.5:4b`, `Gemini 4 Neon`).
 
-Designed for Ubuntu / Zorin OS (GTK3 native, zero focus-steal, taskbar-hidden)
-with automatic Tkinter fallback. Polls ~/.gemini/router_events.jsonl by mtime
-so idle CPU usage is ~0%. System notifications render above it, and clicking or
-right-clicking lets you temporarily tuck it away if an app popup sits underneath.
+Designed for Ubuntu / Zorin OS (native GTK3, borderless, zero focus-steal,
+taskbar-hidden, SIGHUP-safe) with automatic Tkinter fallback. System notification
+popups display cleanly over top of it. Polls ~/.gemini/router_events.jsonl by
+mtime (~0% idle CPU, 0 LLM tokens).
 """
 
 from __future__ import annotations
@@ -4888,7 +4293,7 @@ def read_latest_route(
     events_file: Path = EVENTS_FILE,
     state_file: Path = STATE_FILE,
 ) -> dict[str, Any]:
-    """Return a minimal dict describing the latest active route for the HUD pill."""
+    """Return a minimal dict describing the latest active route for the corner widget."""
     latest: dict[str, Any] | None = None
     if events_file.is_file():
         try:
@@ -4935,10 +4340,10 @@ def read_latest_route(
     model = str(latest.get("model") or "unknown").strip().replace("/", " ")
     if target == "colab":
         gpu = latest.get("gpu") or colab_gpu
-        where = f"COLAB {str(gpu).upper()}" if gpu else "COLAB"
+        where = f"L4" if str(gpu).upper() == "L4" else (str(gpu).upper() if gpu else "COLAB")
     elif target == "local":
         port = latest.get("port")
-        where = f"LOCAL :{port}" if port else "LOCAL"
+        where = f":{port}" if port else "LOCAL"
     else:
         where = "AGY"
 
@@ -4957,7 +4362,8 @@ def _stop_existing() -> bool:
         return False
     try:
         pid = int(PID_FILE.read_text(encoding="utf-8").strip())
-        os.kill(pid, signal.SIGTERM)
+        if pid != os.getpid():
+            os.kill(pid, signal.SIGTERM)
         PID_FILE.unlink(missing_ok=True)
         return True
     except Exception:
@@ -4979,22 +4385,22 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
 
     css = b"""
     window {
-      background-color: rgba(18, 21, 30, 0.90);
+      background-color: rgba(18, 21, 30, 0.88);
       border-radius: 999px;
-      border: 1px solid rgba(130, 145, 175, 0.35);
+      border: 1px solid rgba(130, 145, 175, 0.34);
     }
     .hud-box {
-      padding: 4px 10px;
+      padding: 3px 8px;
     }
     .hud-model {
       color: #edf1fa;
       font-family: monospace;
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 700;
     }
     .hud-where {
       font-family: sans-serif;
-      font-size: 9.5px;
+      font-size: 9px;
       font-weight: 800;
       letter-spacing: 0.4px;
     }
@@ -5013,6 +4419,8 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
     win.set_skip_pager_hint(True)
     win.set_accept_focus(False)
     win.set_focus_on_map(False)
+    # UTILITY window stays above normal app windows while allowing GNOME Shell
+    # notification popups to render cleanly over top of it.
     win.set_type_hint(Gdk.WindowTypeHint.UTILITY)
     win.set_keep_above(keep_above)
     win.stick()
@@ -5024,13 +4432,13 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
         win.set_app_paintable(True)
 
     ebox = Gtk.EventBox()
-    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
     box.get_style_context().add_class("hud-box")
 
     dot_lbl = Gtk.Label()
     model_lbl = Gtk.Label(label="waiting…")
     model_lbl.get_style_context().add_class("hud-model")
-    model_lbl.set_max_width_chars(32)
+    model_lbl.set_max_width_chars(30)
     model_lbl.set_ellipsize(3)  # PANGO_ELLIPSIZE_END
 
     where_lbl = Gtk.Label(label="IDLE")
@@ -5042,13 +4450,15 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
     ebox.add(box)
     win.add(ebox)
 
-    state_ctx = {"mtime": -1, "above": keep_above, "pinned": True}
+    state_ctx: dict[str, Any] = {"sig": None, "above": keep_above, "pinned": True}
 
-    def position_corner() -> None:
+    def position_above_clock() -> None:
         if not state_ctx["pinned"]:
             return
         display = Gdk.Display.get_default()
         mon = display.get_primary_monitor() or display.get_monitor(0)
+        # get_workarea() automatically excludes the bottom taskbar/date-time bar,
+        # so margin_y=6 places the pill right above the lower-right date/time clock.
         geo = mon.get_workarea() if mon else Gdk.Rectangle()
         w, h = win.get_size()
         x = max(geo.x, geo.x + geo.width - w - margin_x)
@@ -5062,20 +4472,20 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
             sig = (mt, st_mt)
         except OSError:
             sig = (0, 0)
-        if not force and sig == state_ctx["mtime"]:
+        if not force and sig == state_ctx["sig"]:
             return True
-        state_ctx["mtime"] = sig
+        state_ctx["sig"] = sig
         info = read_latest_route()
         color = info["color"]
         dot_lbl.set_markup(f'<span foreground="{color}">●</span>')
         model_lbl.set_text(info["text"])
         where_lbl.set_markup(f'<span foreground="{color}">{GLib.markup_escape_text(info["where"])}</span>')
-        GLib.idle_add(position_corner)
+        GLib.idle_add(position_above_clock)
         return True
 
     def on_enter(_w, _e):
-        # Gently dim on hover so any popup or UI control behind it stays readable
-        win.set_opacity(0.35)
+        # Fade gently on hover so any in-app popup behind it stays readable
+        win.set_opacity(0.30)
         return False
 
     def on_leave(_w, _e):
@@ -5084,28 +4494,27 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
 
     def on_click(_w, event):
         if event.button == 1:
-            # Left-click lets user drag the pill if needed
             state_ctx["pinned"] = False
             win.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
             return True
         if event.button == 3:
             menu = Gtk.Menu()
 
-            mi_hide = Gtk.MenuItem(label="Hide for 15s (let popups pass)")
+            mi_hide = Gtk.MenuItem(label="Hide for 15s")
             def _hide_temp(_m):
                 win.hide()
-                GLib.timeout_add_seconds(15, lambda: (win.show_all(), position_corner(), False)[2])
+                GLib.timeout_add_seconds(15, lambda: (win.show_all(), position_above_clock(), False)[2])
             mi_hide.connect("activate", _hide_temp)
             menu.append(mi_hide)
 
-            mi_snap = Gtk.MenuItem(label="Snap to Lower-Right Corner")
+            mi_snap = Gtk.MenuItem(label="Snap Above Date/Time")
             def _snap(_m):
                 state_ctx["pinned"] = True
-                position_corner()
+                position_above_clock()
             mi_snap.connect("activate", _snap)
             menu.append(mi_snap)
 
-            mi_top = Gtk.CheckMenuItem(label="Float Above Windows")
+            mi_top = Gtk.CheckMenuItem(label="Always On Top")
             mi_top.set_active(state_ctx["above"])
             def _toggle_top(item):
                 state_ctx["above"] = item.get_active()
@@ -5117,12 +4526,16 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
                 mi_stop = Gtk.MenuItem(label="Stop Colab VM")
                 mi_stop.connect(
                     "activate",
-                    lambda _m: subprocess.Popen([str(COLAB_GPU_BIN), "stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+                    lambda _m: subprocess.Popen(
+                        [str(COLAB_GPU_BIN), "stop"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    ),
                 )
                 menu.append(mi_stop)
 
             menu.append(Gtk.SeparatorMenuItem())
-            mi_quit = Gtk.MenuItem(label="Quit Model Router HUD")
+            mi_quit = Gtk.MenuItem(label="Quit Widget")
             mi_quit.connect("activate", lambda _m: Gtk.main_quit())
             menu.append(mi_quit)
 
@@ -5140,6 +4553,7 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
     ebox.connect("leave-notify-event", on_leave)
     ebox.connect("button-press-event", on_click)
     win.connect("destroy", Gtk.main_quit)
+    screen.connect("size-changed", lambda *_a: GLib.idle_add(position_above_clock))
 
     _write_pid()
     win.show_all()
@@ -5160,15 +4574,18 @@ def _run_tk(margin_x: int, margin_y: int, keep_above: bool) -> int:
     root.attributes("-topmost", keep_above)
     root.configure(bg="#12151e")
 
-    frame = tk.Frame(root, bg="#12151e", highlightbackground="#394156", highlightthickness=1, padx=8, pady=3)
+    frame = tk.Frame(root, bg="#12151e", highlightbackground="#394156", highlightthickness=1, padx=7, pady=2)
     frame.pack()
 
-    dot = tk.Label(frame, text="●", bg="#12151e", fg="#6c768c", font=("Sans", 10, "bold"))
-    dot.pack(side="left", padx=(0, 5))
-    model_lbl = tk.Label(frame, text="waiting…", bg="#12151e", fg="#edf1fa", font=("Monospace", 9, "bold"))
+    dot = tk.Label(frame, text="●", bg="#12151e", fg="#6c768c", font=("Sans", 9, "bold"))
+    dot.pack(side="left", padx=(0, 4))
+    model_lbl = tk.Label(frame, text="waiting…", bg="#12151e", fg="#edf1fa", font=("Monospace", 8, "bold"))
     model_lbl.pack(side="left")
     where_lbl = tk.Label(frame, text="IDLE", bg="#12151e", fg="#6c768c", font=("Sans", 8, "bold"))
-    where_lbl.pack(side="left", padx=(6, 0))
+    where_lbl.pack(side="left", padx=(5, 0))
+
+    # Reserve ~48px for bottom taskbar/date-time when Tk lacks workarea query
+    tk_bottom_offset = margin_y + 48
 
     def place():
         root.update_idletasks()
@@ -5176,12 +4593,12 @@ def _run_tk(margin_x: int, margin_y: int, keep_above: bool) -> int:
         h = root.winfo_reqheight()
         sw = root.winfo_screenwidth()
         sh = root.winfo_screenheight()
-        root.geometry(f"+{max(0, sw - w - margin_x)}+{max(0, sh - h - margin_y)}")
+        root.geometry(f"+{max(0, sw - w - margin_x)}+{max(0, sh - h - tk_bottom_offset)}")
 
     def poll():
         info = read_latest_route()
         dot.configure(fg=info["color"])
-        model_lbl.configure(text=info["text"][:34])
+        model_lbl.configure(text=info["text"][:30])
         where_lbl.configure(text=info["where"], fg=info["color"])
         place()
         root.after(1000, poll)
@@ -5197,11 +4614,11 @@ def _run_tk(margin_x: int, margin_y: int, keep_above: bool) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Tiny lower-right Model Router HUD pill.")
+    parser = argparse.ArgumentParser(description="Always-on lower-right Model Router widget (above date/time).")
     parser.add_argument("--once", action="store_true", help="Print latest route JSON and exit.")
-    parser.add_argument("--stop", action="store_true", help="Stop any running HUD pill and exit.")
-    parser.add_argument("--margin-x", type=int, default=14, help="Pixels from right edge (default: 14).")
-    parser.add_argument("--margin-y", type=int, default=14, help="Pixels above taskbar/bottom edge (default: 14).")
+    parser.add_argument("--stop", action="store_true", help="Stop any running widget and exit.")
+    parser.add_argument("--margin-x", type=int, default=8, help="Pixels from right edge (default: 8).")
+    parser.add_argument("--margin-y", type=int, default=6, help="Pixels above taskbar/date-time (default: 6).")
     parser.add_argument("--no-above", action="store_true", help="Do not float above normal windows.")
     args = parser.parse_args(argv)
 
@@ -5210,8 +4627,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.stop:
         stopped = _stop_existing()
-        print("Stopped Model Router HUD." if stopped else "Model Router HUD was not running.")
+        print("Stopped Model Router widget." if stopped else "Model Router widget was not running.")
         return 0
+
+    # Survive terminal exit when launched in background
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
 
     _stop_existing()
     keep_above = not args.no_above
@@ -5226,7 +4647,7 @@ if __name__ == "__main__":
 ```
 <!-- END FILE: scripts/router_hud_overlay.py -->
 
-### 6.11 Generated Configuration Templates & Custom Skill
+### 6.10 Generated Configuration Templates & Custom Skill
 
 > Replace `<USER>` with your Linux username (e.g., `tim` on `TinyOffice`). `scripts/setup_tinyoffice.sh` generates and merges all of these automatically with `0600` permissions on JSON configs and `.bak.orig` backups.
 

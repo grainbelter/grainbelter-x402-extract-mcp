@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Ultra-compact lower-right floating HUD pill for Model Router telemetry.
+"""Always-on lower-right corner widget (just above taskbar date/time) for Model Router.
 
-Displays only where the latest request was routed and which model is running
-(e.g., `colab-ollama qwen3-coder:30b`, `ollama-fast qwen3.5:4b`, `Gemini 4 Neon`).
+Displays only where the latest request was routed and which model is active
+(e.g. `colab-ollama qwen3-coder:30b`, `ollama-fast qwen3.5:4b`, `Gemini 4 Neon`).
 
-Designed for Ubuntu / Zorin OS (GTK3 native, zero focus-steal, taskbar-hidden)
-with automatic Tkinter fallback. Polls ~/.gemini/router_events.jsonl by mtime
-so idle CPU usage is ~0%. System notifications render above it, and clicking or
-right-clicking lets you temporarily tuck it away if an app popup sits underneath.
+Designed for Ubuntu / Zorin OS (native GTK3, borderless, zero focus-steal,
+taskbar-hidden, SIGHUP-safe) with automatic Tkinter fallback. System notification
+popups display cleanly over top of it. Polls ~/.gemini/router_events.jsonl by
+mtime (~0% idle CPU, 0 LLM tokens).
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ def read_latest_route(
     events_file: Path = EVENTS_FILE,
     state_file: Path = STATE_FILE,
 ) -> dict[str, Any]:
-    """Return a minimal dict describing the latest active route for the HUD pill."""
+    """Return a minimal dict describing the latest active route for the corner widget."""
     latest: dict[str, Any] | None = None
     if events_file.is_file():
         try:
@@ -85,10 +85,10 @@ def read_latest_route(
     model = str(latest.get("model") or "unknown").strip().replace("/", " ")
     if target == "colab":
         gpu = latest.get("gpu") or colab_gpu
-        where = f"COLAB {str(gpu).upper()}" if gpu else "COLAB"
+        where = f"L4" if str(gpu).upper() == "L4" else (str(gpu).upper() if gpu else "COLAB")
     elif target == "local":
         port = latest.get("port")
-        where = f"LOCAL :{port}" if port else "LOCAL"
+        where = f":{port}" if port else "LOCAL"
     else:
         where = "AGY"
 
@@ -107,7 +107,8 @@ def _stop_existing() -> bool:
         return False
     try:
         pid = int(PID_FILE.read_text(encoding="utf-8").strip())
-        os.kill(pid, signal.SIGTERM)
+        if pid != os.getpid():
+            os.kill(pid, signal.SIGTERM)
         PID_FILE.unlink(missing_ok=True)
         return True
     except Exception:
@@ -129,22 +130,22 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
 
     css = b"""
     window {
-      background-color: rgba(18, 21, 30, 0.90);
+      background-color: rgba(18, 21, 30, 0.88);
       border-radius: 999px;
-      border: 1px solid rgba(130, 145, 175, 0.35);
+      border: 1px solid rgba(130, 145, 175, 0.34);
     }
     .hud-box {
-      padding: 4px 10px;
+      padding: 3px 8px;
     }
     .hud-model {
       color: #edf1fa;
       font-family: monospace;
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 700;
     }
     .hud-where {
       font-family: sans-serif;
-      font-size: 9.5px;
+      font-size: 9px;
       font-weight: 800;
       letter-spacing: 0.4px;
     }
@@ -163,6 +164,8 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
     win.set_skip_pager_hint(True)
     win.set_accept_focus(False)
     win.set_focus_on_map(False)
+    # UTILITY window stays above normal app windows while allowing GNOME Shell
+    # notification popups to render cleanly over top of it.
     win.set_type_hint(Gdk.WindowTypeHint.UTILITY)
     win.set_keep_above(keep_above)
     win.stick()
@@ -174,13 +177,13 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
         win.set_app_paintable(True)
 
     ebox = Gtk.EventBox()
-    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
     box.get_style_context().add_class("hud-box")
 
     dot_lbl = Gtk.Label()
     model_lbl = Gtk.Label(label="waiting…")
     model_lbl.get_style_context().add_class("hud-model")
-    model_lbl.set_max_width_chars(32)
+    model_lbl.set_max_width_chars(30)
     model_lbl.set_ellipsize(3)  # PANGO_ELLIPSIZE_END
 
     where_lbl = Gtk.Label(label="IDLE")
@@ -192,13 +195,15 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
     ebox.add(box)
     win.add(ebox)
 
-    state_ctx = {"mtime": -1, "above": keep_above, "pinned": True}
+    state_ctx: dict[str, Any] = {"sig": None, "above": keep_above, "pinned": True}
 
-    def position_corner() -> None:
+    def position_above_clock() -> None:
         if not state_ctx["pinned"]:
             return
         display = Gdk.Display.get_default()
         mon = display.get_primary_monitor() or display.get_monitor(0)
+        # get_workarea() automatically excludes the bottom taskbar/date-time bar,
+        # so margin_y=6 places the pill right above the lower-right date/time clock.
         geo = mon.get_workarea() if mon else Gdk.Rectangle()
         w, h = win.get_size()
         x = max(geo.x, geo.x + geo.width - w - margin_x)
@@ -212,20 +217,20 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
             sig = (mt, st_mt)
         except OSError:
             sig = (0, 0)
-        if not force and sig == state_ctx["mtime"]:
+        if not force and sig == state_ctx["sig"]:
             return True
-        state_ctx["mtime"] = sig
+        state_ctx["sig"] = sig
         info = read_latest_route()
         color = info["color"]
         dot_lbl.set_markup(f'<span foreground="{color}">●</span>')
         model_lbl.set_text(info["text"])
         where_lbl.set_markup(f'<span foreground="{color}">{GLib.markup_escape_text(info["where"])}</span>')
-        GLib.idle_add(position_corner)
+        GLib.idle_add(position_above_clock)
         return True
 
     def on_enter(_w, _e):
-        # Gently dim on hover so any popup or UI control behind it stays readable
-        win.set_opacity(0.35)
+        # Fade gently on hover so any in-app popup behind it stays readable
+        win.set_opacity(0.30)
         return False
 
     def on_leave(_w, _e):
@@ -234,28 +239,27 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
 
     def on_click(_w, event):
         if event.button == 1:
-            # Left-click lets user drag the pill if needed
             state_ctx["pinned"] = False
             win.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
             return True
         if event.button == 3:
             menu = Gtk.Menu()
 
-            mi_hide = Gtk.MenuItem(label="Hide for 15s (let popups pass)")
+            mi_hide = Gtk.MenuItem(label="Hide for 15s")
             def _hide_temp(_m):
                 win.hide()
-                GLib.timeout_add_seconds(15, lambda: (win.show_all(), position_corner(), False)[2])
+                GLib.timeout_add_seconds(15, lambda: (win.show_all(), position_above_clock(), False)[2])
             mi_hide.connect("activate", _hide_temp)
             menu.append(mi_hide)
 
-            mi_snap = Gtk.MenuItem(label="Snap to Lower-Right Corner")
+            mi_snap = Gtk.MenuItem(label="Snap Above Date/Time")
             def _snap(_m):
                 state_ctx["pinned"] = True
-                position_corner()
+                position_above_clock()
             mi_snap.connect("activate", _snap)
             menu.append(mi_snap)
 
-            mi_top = Gtk.CheckMenuItem(label="Float Above Windows")
+            mi_top = Gtk.CheckMenuItem(label="Always On Top")
             mi_top.set_active(state_ctx["above"])
             def _toggle_top(item):
                 state_ctx["above"] = item.get_active()
@@ -267,12 +271,16 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
                 mi_stop = Gtk.MenuItem(label="Stop Colab VM")
                 mi_stop.connect(
                     "activate",
-                    lambda _m: subprocess.Popen([str(COLAB_GPU_BIN), "stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+                    lambda _m: subprocess.Popen(
+                        [str(COLAB_GPU_BIN), "stop"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    ),
                 )
                 menu.append(mi_stop)
 
             menu.append(Gtk.SeparatorMenuItem())
-            mi_quit = Gtk.MenuItem(label="Quit Model Router HUD")
+            mi_quit = Gtk.MenuItem(label="Quit Widget")
             mi_quit.connect("activate", lambda _m: Gtk.main_quit())
             menu.append(mi_quit)
 
@@ -290,6 +298,7 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
     ebox.connect("leave-notify-event", on_leave)
     ebox.connect("button-press-event", on_click)
     win.connect("destroy", Gtk.main_quit)
+    screen.connect("size-changed", lambda *_a: GLib.idle_add(position_above_clock))
 
     _write_pid()
     win.show_all()
@@ -310,15 +319,18 @@ def _run_tk(margin_x: int, margin_y: int, keep_above: bool) -> int:
     root.attributes("-topmost", keep_above)
     root.configure(bg="#12151e")
 
-    frame = tk.Frame(root, bg="#12151e", highlightbackground="#394156", highlightthickness=1, padx=8, pady=3)
+    frame = tk.Frame(root, bg="#12151e", highlightbackground="#394156", highlightthickness=1, padx=7, pady=2)
     frame.pack()
 
-    dot = tk.Label(frame, text="●", bg="#12151e", fg="#6c768c", font=("Sans", 10, "bold"))
-    dot.pack(side="left", padx=(0, 5))
-    model_lbl = tk.Label(frame, text="waiting…", bg="#12151e", fg="#edf1fa", font=("Monospace", 9, "bold"))
+    dot = tk.Label(frame, text="●", bg="#12151e", fg="#6c768c", font=("Sans", 9, "bold"))
+    dot.pack(side="left", padx=(0, 4))
+    model_lbl = tk.Label(frame, text="waiting…", bg="#12151e", fg="#edf1fa", font=("Monospace", 8, "bold"))
     model_lbl.pack(side="left")
     where_lbl = tk.Label(frame, text="IDLE", bg="#12151e", fg="#6c768c", font=("Sans", 8, "bold"))
-    where_lbl.pack(side="left", padx=(6, 0))
+    where_lbl.pack(side="left", padx=(5, 0))
+
+    # Reserve ~48px for bottom taskbar/date-time when Tk lacks workarea query
+    tk_bottom_offset = margin_y + 48
 
     def place():
         root.update_idletasks()
@@ -326,12 +338,12 @@ def _run_tk(margin_x: int, margin_y: int, keep_above: bool) -> int:
         h = root.winfo_reqheight()
         sw = root.winfo_screenwidth()
         sh = root.winfo_screenheight()
-        root.geometry(f"+{max(0, sw - w - margin_x)}+{max(0, sh - h - margin_y)}")
+        root.geometry(f"+{max(0, sw - w - margin_x)}+{max(0, sh - h - tk_bottom_offset)}")
 
     def poll():
         info = read_latest_route()
         dot.configure(fg=info["color"])
-        model_lbl.configure(text=info["text"][:34])
+        model_lbl.configure(text=info["text"][:30])
         where_lbl.configure(text=info["where"], fg=info["color"])
         place()
         root.after(1000, poll)
@@ -347,11 +359,11 @@ def _run_tk(margin_x: int, margin_y: int, keep_above: bool) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Tiny lower-right Model Router HUD pill.")
+    parser = argparse.ArgumentParser(description="Always-on lower-right Model Router widget (above date/time).")
     parser.add_argument("--once", action="store_true", help="Print latest route JSON and exit.")
-    parser.add_argument("--stop", action="store_true", help="Stop any running HUD pill and exit.")
-    parser.add_argument("--margin-x", type=int, default=14, help="Pixels from right edge (default: 14).")
-    parser.add_argument("--margin-y", type=int, default=14, help="Pixels above taskbar/bottom edge (default: 14).")
+    parser.add_argument("--stop", action="store_true", help="Stop any running widget and exit.")
+    parser.add_argument("--margin-x", type=int, default=8, help="Pixels from right edge (default: 8).")
+    parser.add_argument("--margin-y", type=int, default=6, help="Pixels above taskbar/date-time (default: 6).")
     parser.add_argument("--no-above", action="store_true", help="Do not float above normal windows.")
     args = parser.parse_args(argv)
 
@@ -360,8 +372,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.stop:
         stopped = _stop_existing()
-        print("Stopped Model Router HUD." if stopped else "Model Router HUD was not running.")
+        print("Stopped Model Router widget." if stopped else "Model Router widget was not running.")
         return 0
+
+    # Survive terminal exit when launched in background
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
 
     _stop_existing()
     keep_above = not args.no_above

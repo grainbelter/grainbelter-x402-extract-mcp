@@ -70,12 +70,6 @@ STATE_FILE = Path.home() / ".gemini" / "colab_ollama_state.json"
 TUNNEL_LOG_FILE = Path.home() / ".gemini" / "colab_ollama_tunnel.log"
 ROUTER_EVENTS_FILE = Path.home() / ".gemini" / "router_events.jsonl"
 MAX_ROUTER_EVENTS = 300
-ROUTER_PANEL_URI = "ui://opencode-local-coder/router-monitor.html"
-ROUTER_PANEL_MIME = "text/html;profile=mcp-app"
-ROUTER_PANEL_HTML_CANDIDATES = (
-    Path.home() / ".gemini" / "router_monitor_panel.html",
-    Path(__file__).resolve().parent / "router_monitor_panel.html",
-)
 
 _SESSION_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
@@ -1039,7 +1033,7 @@ def colab_ollama_status(
     )
 
 
-@mcp.tool(meta={"ui": {"visibility": ["model", "app"]}})
+@mcp.tool()
 def stop_colab_ollama(
     session: str = DEFAULT_COLAB_SESSION,
     auth_mode: str = "oauth2",
@@ -1890,96 +1884,7 @@ def _read_router_event_list() -> list[dict[str, Any]]:
     return events
 
 
-def _build_router_panel_snapshot(
-    limit: int = 50,
-    target_filter: str = "all",
-    session: str = DEFAULT_COLAB_SESSION,
-) -> dict[str, Any]:
-    """Assemble a fast (<50ms) structured snapshot for the Antigravity Model Router side panel."""
-    safe_limit = max(1, min(int(limit or 50), MAX_ROUTER_EVENTS))
-    norm_filter = (target_filter or "all").strip().lower()
-    if norm_filter not in ("all", "antigravity", "colab", "local"):
-        norm_filter = "all"
-
-    all_events = _read_router_event_list()
-    # Counts exclude lifecycle 'stopped' markers so ratios reflect actual model requests.
-    counts = {"antigravity": 0, "colab": 0, "local": 0, "total": 0}
-    last_posture: str | None = None
-    last_cu: float | None = None
-    for ev in all_events:
-        if ev.get("posture"):
-            last_posture = str(ev["posture"])
-        if isinstance(ev.get("cu_balance"), (int, float)):
-            last_cu = float(ev["cu_balance"])
-        if ev.get("status") == "stopped":
-            continue
-        tgt = str(ev.get("target") or "")
-        if tgt in ("antigravity", "colab", "local"):
-            counts[tgt] += 1
-            counts["total"] += 1
-
-    offloaded = counts["colab"] + counts["local"]
-    offload_pct = round((offloaded / counts["total"]) * 100, 1) if counts["total"] > 0 else 0.0
-
-    filtered = [
-        ev for ev in all_events if norm_filter == "all" or ev.get("target") == norm_filter
-    ]
-    recent = list(reversed(filtered[-safe_limit:]))
-    active = next((ev for ev in reversed(all_events) if ev.get("status") != "stopped"), None)
-
-    state = _load_state(session)
-    tunnel_alive = _is_bridge_tunnel_pid(state.get("tunnel_pid"))
-    fast_up, fast_models, _ = _query_local_fast_ollama_tags(timeout=0.4)
-    local_up, local_models, _ = _query_local_ollama_tags(timeout=0.4)
-    colab_up, colab_models, _ = _query_colab_ollama_tags(timeout=0.4)
-
-    return {
-        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "target_filter": norm_filter,
-        "active": active,
-        "counts": counts,
-        "offload_pct": offload_pct,
-        "posture": last_posture or "NORMAL",
-        "cu_balance": last_cu,
-        "backends": {
-            "colab": {
-                "session": session,
-                "gpu": state.get("gpu"),
-                "port": COLAB_TUNNEL_PORT,
-                "tunnel_alive": tunnel_alive,
-                "reachable": colab_up,
-                "models": colab_models,
-                "stop_error": state.get("stop_error"),
-            },
-            "local_fast": {
-                "port": LOCAL_FAST_OLLAMA_PORT,
-                "reachable": fast_up,
-                "models": fast_models,
-            },
-            "local_cpu": {
-                "port": LOCAL_OLLAMA_PORT,
-                "reachable": local_up,
-                "models": local_models,
-            },
-        },
-        "events": recent,
-    }
-
-
-def _load_router_panel_html() -> str:
-    for candidate in ROUTER_PANEL_HTML_CANDIDATES:
-        if candidate.is_file():
-            return candidate.read_text(encoding="utf-8")
-    return (
-        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-        "<title>Model Router</title></head><body style='font-family:system-ui;padding:16px'>"
-        "<h3>Model Router Panel Missing</h3>"
-        "<p>Install router_monitor_panel.html via <code>bash scripts/setup_tinyoffice.sh</code>.</p>"
-        "</body></html>"
-    )
-
-
-@mcp.tool(meta={"ui": {"visibility": ["model", "app"]}})
+@mcp.tool()
 def get_usage_and_budget(
     session: str = DEFAULT_COLAB_SESSION,
     auth_mode: str = "oauth2",
@@ -2141,65 +2046,6 @@ def smart_route_and_execute(
             "summary": summary,
         },
         indent=2,
-    )
-
-
-@mcp.resource(ROUTER_PANEL_URI, mime_type=ROUTER_PANEL_MIME)
-def router_monitor_panel_resource() -> str:
-    """Self-contained HTML5 MCP App UI for the Antigravity Model Router side panel."""
-    return _load_router_panel_html()
-
-
-@mcp.tool(
-    title="Model Router",
-    meta={
-        "ui": {
-            "resourceUri": ROUTER_PANEL_URI,
-            "visibility": ["model", "app"],
-        },
-        "com.google.antigravity/ui": {
-            "entrypoints": [
-                {"type": "aux_pane", "title": "Model Router"},
-                {"type": "global", "title": "Model Router"},
-            ]
-        },
-    },
-)
-def open_router_monitor(
-    limit: int = 50,
-    target_filter: str = "all",
-    session: str = DEFAULT_COLAB_SESSION,
-) -> dict[str, Any]:
-    """Open the live Model Router side panel showing Antigravity, Colab GPU, and Local Ollama request routing."""
-    try:
-        safe_session = _validate_session_name(session)
-    except ValueError:
-        safe_session = DEFAULT_COLAB_SESSION
-    return _build_router_panel_snapshot(
-        limit=limit,
-        target_filter=target_filter,
-        session=safe_session,
-    )
-
-
-@mcp.tool(meta={"ui": {"visibility": ["model", "app"]}})
-def get_router_events(
-    limit: int = 50,
-    target_filter: str = "all",
-    clear: bool = False,
-    session: str = DEFAULT_COLAB_SESSION,
-) -> dict[str, Any]:
-    """Fetch (or clear) live Model Router telemetry events and backend status for the side panel UI."""
-    try:
-        safe_session = _validate_session_name(session)
-    except ValueError:
-        safe_session = DEFAULT_COLAB_SESSION
-    if clear:
-        _clear_router_events()
-    return _build_router_panel_snapshot(
-        limit=limit,
-        target_filter=target_filter,
-        session=safe_session,
     )
 
 

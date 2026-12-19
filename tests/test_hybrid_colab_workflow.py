@@ -19,7 +19,7 @@ CLI_PATH = REPO_ROOT / "scripts" / "colab_gpu_cli.py"
 SETUP_SH_PATH = REPO_ROOT / "scripts" / "setup_tinyoffice.sh"
 ROUTER_RULE_PATH = REPO_ROOT / "scripts" / "auto-model-router.md"
 HOOK_PATH = REPO_ROOT / "scripts" / "router_telemetry_hook.py"
-PANEL_HTML_PATH = REPO_ROOT / "scripts" / "router_monitor_panel.html"
+HUD_PATH = REPO_ROOT / "scripts" / "router_hud_overlay.py"
 
 
 def _install_fastmcp_stub_if_missing() -> None:
@@ -568,47 +568,24 @@ def test_live_stdio_mcp_jsonrpc_handshake() -> None:
         )
         proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
         proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n")
-        proc.stdin.write(
-            json.dumps({
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "resources/read",
-                "params": {"uri": "ui://opencode-local-coder/router-monitor.html"},
-            }) + "\n"
-        )
         proc.stdin.flush()
 
-        tools_by_name = {}
-        panel_resource = None
-        while not (tools_by_name and panel_resource):
+        tools = []
+        while True:
             line = proc.stdout.readline()
-            assert line, "MCP server closed stdout before responses arrived"
+            assert line, "MCP server closed stdout before tools/list response"
             msg = json.loads(line)
             if msg.get("id") == 2:
-                tools_by_name = {t["name"]: t for t in msg["result"]["tools"]}
-            elif msg.get("id") == 3:
-                panel_resource = msg["result"]["contents"][0]
-
-        assert set(tools_by_name.keys()) == {
+                tools = [t["name"] for t in msg["result"]["tools"]]
+                break
+        assert set(tools) == {
             "ensure_colab_ollama",
             "colab_ollama_status",
             "stop_colab_ollama",
             "delegate_to_opencode",
             "get_usage_and_budget",
             "smart_route_and_execute",
-            "open_router_monitor",
-            "get_router_events",
         }
-        panel_tool = tools_by_name["open_router_monitor"]
-        meta = panel_tool.get("_meta") or {}
-        assert meta["ui"]["resourceUri"] == "ui://opencode-local-coder/router-monitor.html"
-        entrypoints = meta["com.google.antigravity/ui"]["entrypoints"]
-        assert {"type": "aux_pane", "title": "Model Router"} in entrypoints
-        assert {"type": "global", "title": "Model Router"} in entrypoints
-        assert panel_tool["inputSchema"].get("required", []) == []
-
-        assert panel_resource["mimeType"] == "text/html;profile=mcp-app"
-        assert "ui/initialize" in panel_resource["text"]
     finally:
         proc.terminate()
         try:
@@ -618,7 +595,7 @@ def test_live_stdio_mcp_jsonrpc_handshake() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 8. Model Router Side Panel & Antigravity Telemetry Hook
+# 8. Always-On Lower-Right Corner Widget & Antigravity Telemetry Hook
 # ---------------------------------------------------------------------------
 
 
@@ -681,44 +658,6 @@ def test_router_telemetry_hook_dedup_switch_and_redaction(tmp_path: Path) -> Non
     assert res.stdout.strip() == "{}"
 
 
-def test_router_panel_snapshot_filtering_and_clear(bridge) -> None:
-    bridge._append_router_event(
-        target="antigravity", subtarget="orchestrator", model="Gemini 4 Neon",
-        status="ok", task_preview="Plan system", posture="NORMAL", cu_balance=1500.0,
-    )
-    bridge._append_router_event(
-        target="colab", subtarget="colab_l4", model="colab-ollama/qwen3-coder:30b",
-        gpu="L4", port=11436, status="ok", task_preview="Build tests", posture="NORMAL", cu_balance=1500.0,
-    )
-    bridge._append_router_event(
-        target="local", subtarget="local_fast", model="ollama-fast/qwen3.5:4b",
-        port=11435, status="ok", task_preview="Format JSON", posture="NORMAL",
-    )
-    bridge._append_router_event(
-        target="colab", subtarget="colab_l4", model="Colab L4 VM stopped",
-        gpu="L4", port=11436, status="stopped", task_preview="Stop Colab",
-    )
-
-    with (
-        mock.patch.object(bridge, "_query_local_fast_ollama_tags", return_value=(True, ["qwen3.5:4b"], None)),
-        mock.patch.object(bridge, "_query_local_ollama_tags", return_value=(True, ["llama3:latest"], None)),
-        mock.patch.object(bridge, "_query_colab_ollama_tags", return_value=(False, [], "offline")),
-    ):
-        snap = bridge.open_router_monitor()
-        assert snap["counts"] == {"antigravity": 1, "colab": 1, "local": 1, "total": 3}
-        assert snap["offload_pct"] == 66.7
-        assert snap["cu_balance"] == 1500.0
-        # Active skips lifecycle 'stopped' markers
-        assert snap["active"]["target"] == "local"
-
-        only_colab = bridge.get_router_events(target_filter="colab")
-        assert all(ev["target"] == "colab" for ev in only_colab["events"])
-
-        cleared = bridge.get_router_events(clear=True)
-        assert cleared["counts"]["total"] == 0
-        assert cleared["events"] == []
-
-
 def test_smart_route_logs_single_event_no_duplicate(bridge, tmp_path: Path) -> None:
     budget = {
         "posture": "NORMAL",
@@ -755,22 +694,8 @@ def test_smart_route_logs_single_event_no_duplicate(bridge, tmp_path: Path) -> N
     assert events[0]["status"] == "ok"
 
 
-def test_router_panel_html_csp_and_protocol_hygiene() -> None:
-    html = PANEL_HTML_PATH.read_text(encoding="utf-8")
-    assert "<!DOCTYPE html>" in html
-    assert "ui/initialize" in html
-    assert "ui/notifications/initialized" in html
-    assert "tools/call" in html
-    assert "get_router_events" in html
-    # Zero external CDN links & zero innerHTML XSS sinks
-    assert "https://" not in html
-    assert "http://" not in html
-    assert "innerHTML" not in html
-
-
 def test_router_hud_overlay_read_latest_route_and_cli_once(tmp_path: Path) -> None:
-    hud_path = REPO_ROOT / "scripts" / "router_hud_overlay.py"
-    spec = importlib.util.spec_from_file_location("router_hud_overlay_test", str(hud_path))
+    spec = importlib.util.spec_from_file_location("router_hud_overlay_test", str(HUD_PATH))
     assert spec and spec.loader
     hud = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(hud)
@@ -791,11 +716,21 @@ def test_router_hud_overlay_read_latest_route_and_cli_once(tmp_path: Path) -> No
     )
     info = hud.read_latest_route(ev_file, st_file)
     assert info["target"] == "colab"
-    assert info["where"] == "COLAB L4"
+    assert info["where"] == "L4"
     assert info["text"] == "colab-ollama qwen3-coder:30b"
 
+    # Local fast formats with port
+    ev_file.write_text(
+        json.dumps({"target": "local", "port": 11435, "model": "ollama-fast/qwen3.5:4b", "status": "ok"}) + "\n",
+        encoding="utf-8",
+    )
+    local_info = hud.read_latest_route(ev_file, st_file)
+    assert local_info["target"] == "local"
+    assert local_info["where"] == ":11435"
+    assert local_info["text"] == "ollama-fast qwen3.5:4b"
+
     # CLI --once exits cleanly with JSON output
-    res = subprocess.run([sys.executable, str(hud_path), "--once"], capture_output=True, text=True, check=False)
+    res = subprocess.run([sys.executable, str(HUD_PATH), "--once"], capture_output=True, text=True, check=False)
     assert res.returncode == 0
     parsed = json.loads(res.stdout)
     assert "where" in parsed and "text" in parsed

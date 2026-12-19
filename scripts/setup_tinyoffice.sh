@@ -19,7 +19,6 @@ OPENCODE_CFG="$HOME_DIR/.config/opencode/opencode.json"
 ANTIGRAVITY_MCP_CFG="$HOME_DIR/.gemini/config/mcp_config.json"
 LEGACY_MCP_CFG="$HOME_DIR/.gemini/antigravity/mcp_config.json"
 ROUTER_RULE_DST="$HOME_DIR/.gemini/config/rules/auto-model-router.md"
-PANEL_HTML_DST="$HOME_DIR/.gemini/router_monitor_panel.html"
 HOOK_SCRIPT_DST="$HOME_DIR/.gemini/router_telemetry_hook.py"
 ANTIGRAVITY_HOOKS_CFG="$HOME_DIR/.gemini/config/hooks.json"
 HUD_SCRIPT_DST="$HOME_DIR/.gemini/router_hud_overlay.py"
@@ -243,11 +242,7 @@ chmod +x "$BRIDGE_DST"
 "$MCP_PYTHON" -m py_compile "$BRIDGE_DST"
 ok "Installed & verified $BRIDGE_DST"
 
-if [[ -f "$SCRIPT_DIR/router_monitor_panel.html" ]]; then
-  cp "$SCRIPT_DIR/router_monitor_panel.html" "$PANEL_HTML_DST"
-  chmod 644 "$PANEL_HTML_DST"
-  ok "Installed Model Router side panel UI -> $PANEL_HTML_DST"
-fi
+rm -f "$HOME_DIR/.gemini/router_monitor_panel.html"
 
 if [[ -f "$SCRIPT_DIR/router_telemetry_hook.py" ]]; then
   cp "$SCRIPT_DIR/router_telemetry_hook.py" "$HOOK_SCRIPT_DST"
@@ -272,12 +267,17 @@ if [[ -f "$SCRIPT_DIR/router_hud_overlay.py" ]]; then
 [Desktop Entry]
 Type=Application
 Name=Model Router HUD
-Comment=Tiny lower-right pill showing Antigravity / Colab / Local model routing
+Comment=Always-on lower-right widget (above date/time) showing Antigravity / Colab / Local model routing
 Exec=$HUD_BIN
 Terminal=false
 X-GNOME-Autostart-enabled=true
 EOF
-  ok "Installed lower-right HUD pill -> $HUD_BIN (+ autostart $HUD_AUTOSTART)"
+  ok "Installed always-on lower-right widget -> $HUD_BIN (+ autostart $HUD_AUTOSTART)"
+  if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
+    nohup "$HUD_BIN" >/dev/null 2>&1 </dev/null &
+    disown || true
+    ok "Started always-on Model Router widget in lower-right corner (above date/time)"
+  fi
 fi
 
 # Copy colab_gpu_cli.py beside bridge so /tmp clones can be deleted safely,
