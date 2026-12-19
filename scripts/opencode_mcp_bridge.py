@@ -36,6 +36,7 @@ DEFAULT_COLAB_SESSION = "ollama-coder"
 # TinyOffice's local Ollama instances on 127.0.0.1:11434 and 127.0.0.1:11435.
 OLLAMA_HOST = "127.0.0.1"
 LOCAL_OLLAMA_PORT = 11434
+LOCAL_FAST_OLLAMA_PORT = 11435
 COLAB_REMOTE_OLLAMA_PORT = 11434
 COLAB_TUNNEL_PORT = int(os.environ.get("COLAB_OLLAMA_PORT", "11436"))
 OLLAMA_CONTEXT_LENGTH = "64000"
@@ -857,6 +858,378 @@ def delegate_to_opencode(
             "timed_out": timed_out,
             "stdout": stdout,
             "stderr": stderr,
+        },
+        indent=2,
+    )
+
+
+def _query_local_fast_ollama_tags(timeout: float = 1.5) -> tuple[bool, list[str], str | None]:
+    return _query_ollama_tags(LOCAL_FAST_OLLAMA_PORT, timeout=timeout)
+
+
+def _extract_min_percentage(data: Any) -> float | None:
+    """Recursively extract the lowest remaining-quota percentage from agy usage JSON/text."""
+    found: list[float] = []
+
+    def _walk(obj: Any, parent_key: str = "") -> None:
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                lk = k.lower()
+                if isinstance(v, (int, float)) and any(
+                    tok in lk for tok in ("remain", "percent", "pct", "available", "quota")
+                ):
+                    val = float(v)
+                    if 0.0 <= val <= 1.0 and "pct" not in lk and "percent" not in lk:
+                        val *= 100.0
+                    if 0.0 <= val <= 100.0:
+                        found.append(val)
+                else:
+                    _walk(v, lk)
+        elif isinstance(obj, list):
+            for item in obj:
+                _walk(item, parent_key)
+        elif isinstance(obj, str):
+            for m in re.finditer(r"(\d+(?:\.\d+)?)\s*%", obj):
+                val = float(m.group(1))
+                if 0.0 <= val <= 100.0:
+                    found.append(val)
+
+    _walk(data)
+    return min(found) if found else None
+
+
+def _query_agy_usage(timeout: int = 15) -> dict[str, Any]:
+    """Query Antigravity CLI quota via `agy usage --json` if available on PATH."""
+    try:
+        agy_bin = _resolve_binary(
+            "agy",
+            [
+                Path.home() / ".local" / "bin" / "agy",
+                Path("/usr/local/bin/agy"),
+            ],
+        )
+    except FileNotFoundError:
+        return {
+            "available": False,
+            "min_remaining_pct": None,
+            "note": "Antigravity CLI ('agy') not found on PATH; install agy CLI for live quota polling.",
+        }
+
+    try:
+        proc = subprocess.run(
+            [agy_bin, "usage", "--json"],
+            stdin=subprocess.DEVNULL,
+            env=_base_env([str(Path(agy_bin).parent)]),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {"available": True, "min_remaining_pct": None, "error": "agy usage timed out"}
+
+    raw_out = (proc.stdout or proc.stderr or "").strip()
+    parsed: Any = raw_out
+    if proc.stdout:
+        try:
+            parsed = json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            parsed = raw_out
+
+    return {
+        "available": True,
+        "exit_code": proc.returncode,
+        "min_remaining_pct": _extract_min_percentage(parsed),
+        "raw": parsed if isinstance(parsed, (dict, list)) else raw_out[-1500:],
+    }
+
+
+def _parse_colab_cu_balance(usage_text: str) -> float | None:
+    match = re.search(r"Current balance:\s*([0-9]+(?:\.[0-9]+)?)\s*compute units", usage_text, re.I)
+    return float(match.group(1)) if match else None
+
+
+def _collect_usage_and_budget(
+    session: str = DEFAULT_COLAB_SESSION,
+    auth_mode: str = "oauth2",
+) -> dict[str, Any]:
+    """Aggregate live Antigravity quota, Colab Compute Units, active GPU, and local Ollama health."""
+    state = _load_state()
+    agy_info = _query_agy_usage()
+    colab_up, colab_models, _ = _query_colab_ollama_tags(timeout=1.5)
+    local_fast_up, local_fast_models, _ = _query_local_fast_ollama_tags(timeout=1.5)
+    local_cpu_up, local_cpu_models, _ = _query_local_ollama_tags(timeout=1.5)
+
+    live_gpu: str | None = None
+    cu_balance: float | None = None
+    colab_usage_raw = ""
+    colab_available = False
+    try:
+        colab_bin = _resolve_colab_binary()
+        colab_available = True
+        rc_s, out_s, err_s = _run_colab(colab_bin, ["status", "-s", session], auth_mode=auth_mode, timeout=15)
+        if rc_s == 0:
+            live_gpu = _parse_hardware_from_status(f"{out_s}\n{err_s}")
+        rc_u, out_u, err_u = _run_colab(colab_bin, ["usage"], auth_mode=auth_mode, timeout=15)
+        colab_usage_raw = (out_u or err_u).strip()
+        if rc_u == 0:
+            cu_balance = _parse_colab_cu_balance(colab_usage_raw)
+    except FileNotFoundError:
+        colab_usage_raw = "colab CLI not installed"
+
+    min_pct = agy_info.get("min_remaining_pct")
+    if min_pct is not None and min_pct < 15.0:
+        posture = "OFFLOAD_ONLY"
+    elif min_pct is not None and min_pct < 40.0:
+        posture = "CONSERVE"
+    else:
+        posture = "NORMAL"
+
+    return {
+        "posture": posture,
+        "antigravity": agy_info,
+        "colab": {
+            "cli_available": colab_available,
+            "cu_balance": cu_balance,
+            "cu_low": (cu_balance is not None and cu_balance < 100.0),
+            "live_gpu": live_gpu,
+            "tunnel_alive": _is_pid_alive(state.get("tunnel_pid")),
+            "colab_ollama_port": COLAB_TUNNEL_PORT,
+            "colab_ollama_reachable": colab_up,
+            "colab_ollama_models": colab_models,
+            "usage_summary": colab_usage_raw,
+        },
+        "local_fast": {
+            "port": LOCAL_FAST_OLLAMA_PORT,
+            "reachable": local_fast_up,
+            "models": local_fast_models,
+        },
+        "local_cpu": {
+            "port": LOCAL_OLLAMA_PORT,
+            "reachable": local_cpu_up,
+            "models": local_cpu_models,
+        },
+    }
+
+
+def _classify_task_and_choose_route(
+    task: str,
+    budget: dict[str, Any],
+    complexity: str = "auto",
+) -> dict[str, Any]:
+    """Deterministically choose the best execution tier based on task complexity and live budget."""
+    text = task.lower()
+    posture = budget.get("posture", "NORMAL")
+    colab = budget.get("colab", {})
+    local_fast = budget.get("local_fast", {})
+    cu_balance = colab.get("cu_balance")
+    cu_ok = cu_balance is None or cu_balance >= 50.0
+    a100_cu_ok = cu_balance is None or cu_balance >= 100.0
+
+    # Determine complexity tier
+    comp = complexity.strip().lower()
+    if comp not in ("auto", "light", "medium", "heavy", "architect"):
+        comp = "auto"
+
+    if comp == "auto":
+        architect_signals = (
+            "architect", "system design", "security audit", "vulnerability",
+            "race condition", "deadlock", "root cause", "production incident",
+            "migration plan", "design spec", "threat model", "cross-service",
+        )
+        heavy_signals = (
+            "64k", "entire codebase", "whole repo", "all files", "fine-tune",
+            "train model", "benchmark", "large refactor", "multi-module",
+            "rewrite", "pytorch", "transformers", "cuda", "full audit",
+        )
+        light_signals = (
+            "docstring", "comment", "format", "lint", "typo", "rename",
+            "parse log", "log pars", "small script", "one-liner", "readme",
+            "markdown", "summarize", "json", "csv", "quick fix", "boilerplate",
+            "helper function", "single test",
+        )
+        if any(k in text for k in architect_signals):
+            comp = "architect"
+        elif len(task) > 2500 or any(k in text for k in heavy_signals):
+            comp = "heavy"
+        elif len(task) < 450 and any(k in text for k in light_signals):
+            comp = "light"
+        else:
+            comp = "medium"
+
+    # Route decision based on complexity + live usage posture
+    if comp == "architect":
+        if posture != "OFFLOAD_ONLY":
+            return {
+                "action": "handle_in_antigravity",
+                "tier": "antigravity",
+                "complexity": comp,
+                "model": "antigravity-orchestrator",
+                "gpu": None,
+                "reason": f"High-stakes architectural/debugging task and Antigravity posture is {posture}.",
+            }
+        # Quota critically low (<15%) -> offload to strongest Colab GPU
+        gpu = "A100" if a100_cu_ok else "L4"
+        return {
+            "action": "delegate",
+            "tier": f"colab_{gpu.lower()}",
+            "complexity": comp,
+            "model": COLAB_DEFAULT_MODEL,
+            "gpu": gpu,
+            "reason": f"Antigravity quota is critically low ({posture}); offloading complex task to Colab {gpu}.",
+        }
+
+    if comp == "light":
+        if local_fast.get("reachable"):
+            return {
+                "action": "delegate",
+                "tier": "local_fast",
+                "complexity": comp,
+                "model": LOCAL_CPU_MODEL,
+                "gpu": None,
+                "reason": "Lightweight task routed to local TinyOffice qwen3.5:4b ($0 Antigravity quota, 0 Colab CU).",
+            }
+        if colab.get("colab_ollama_reachable"):
+            return {
+                "action": "delegate",
+                "tier": "colab_active",
+                "complexity": comp,
+                "model": COLAB_DEFAULT_MODEL,
+                "gpu": None,
+                "reason": "Reusing already-running Colab GPU session for lightweight task.",
+            }
+
+    if comp == "heavy":
+        if colab.get("cli_available") and a100_cu_ok:
+            return {
+                "action": "delegate",
+                "tier": "colab_a100",
+                "complexity": comp,
+                "model": COLAB_DEFAULT_MODEL,
+                "gpu": "A100",
+                "reason": "Heavy/64K task routed to Colab A100 (40 GB VRAM, stops L4 first if active).",
+            }
+        if colab.get("cli_available") and cu_ok:
+            return {
+                "action": "delegate",
+                "tier": "colab_l4",
+                "complexity": comp,
+                "model": COLAB_DEFAULT_MODEL,
+                "gpu": "L4",
+                "reason": "Heavy task routed to Colab L4 (conserving remaining Colab CU balance).",
+            }
+
+    # Default medium coding task: reuse active Colab, else start L4 if CU available, else local fast
+    if colab.get("colab_ollama_reachable"):
+        active_gpu = colab.get("live_gpu") or "L4"
+        return {
+            "action": "delegate",
+            "tier": f"colab_{active_gpu.lower()}",
+            "complexity": comp,
+            "model": COLAB_DEFAULT_MODEL,
+            "gpu": None,
+            "reason": f"Reusing active Colab {active_gpu} session on :{COLAB_TUNNEL_PORT} ($0 Antigravity quota).",
+        }
+    if colab.get("cli_available") and cu_ok:
+        return {
+            "action": "delegate",
+            "tier": "colab_l4",
+            "complexity": comp,
+            "model": COLAB_DEFAULT_MODEL,
+            "gpu": "L4",
+            "reason": f"Standard coding task ({posture} posture) routed to Colab L4 qwen3-coder:30b ($0 Antigravity quota).",
+        }
+    if local_fast.get("reachable"):
+        return {
+            "action": "delegate",
+            "tier": "local_fast",
+            "complexity": comp,
+            "model": LOCAL_CPU_MODEL,
+            "gpu": None,
+            "reason": "Colab unavailable/low CU; routed to local TinyOffice qwen3.5:4b ($0 quota, 0 CU).",
+        }
+
+    return {
+        "action": "handle_in_antigravity",
+        "tier": "antigravity",
+        "complexity": comp,
+        "model": "antigravity-orchestrator",
+        "gpu": None,
+        "reason": "No local Ollama or Colab backend available; handle directly in Antigravity.",
+    }
+
+
+@mcp.tool()
+def get_usage_and_budget(
+    session: str = DEFAULT_COLAB_SESSION,
+    auth_mode: str = "oauth2",
+) -> str:
+    """Monitor live Antigravity quota (via `agy usage`), Colab Compute Units, active GPU, and local Ollama health.
+
+    Returns a budget posture (`NORMAL`, `CONSERVE`, or `OFFLOAD_ONLY`) so Antigravity can
+    autonomously decide when to keep work in Antigravity vs. offload to local Qwen or Colab L4/A100.
+    """
+    return json.dumps(_collect_usage_and_budget(session=session, auth_mode=auth_mode), indent=2)
+
+
+@mcp.tool()
+def smart_route_and_execute(
+    task: str,
+    workspace_dir: str,
+    complexity: str = "auto",
+    dry_run: bool = False,
+    auto_stop_colab: bool = False,
+    session: str = DEFAULT_COLAB_SESSION,
+    auth_mode: str = "oauth2",
+) -> str:
+    """Autonomously inspect live usage/budget, choose the optimal model/GPU tier, and execute the task.
+
+    - complexity: 'auto' (default), 'light', 'medium', 'heavy', or 'architect'
+    - dry_run: if True, returns the routing recommendation without executing
+    - auto_stop_colab: if True and a Colab GPU was provisioned for this task, tears it down immediately after
+    """
+    budget = _collect_usage_and_budget(session=session, auth_mode=auth_mode)
+    decision = _classify_task_and_choose_route(task=task, budget=budget, complexity=complexity)
+
+    if dry_run or decision["action"] == "handle_in_antigravity":
+        return json.dumps(
+            {
+                "decision": decision,
+                "budget_posture": budget["posture"],
+                "colab_cu_balance": budget["colab"].get("cu_balance"),
+                "executed": False,
+                "summary": f"{decision['action']} -> {decision['tier']} ({decision['model']}): {decision['reason']}",
+            },
+            indent=2,
+        )
+
+    exec_json = delegate_to_opencode(
+        task=task,
+        workspace_dir=workspace_dir,
+        model=decision["model"],
+        gpu=decision["gpu"],
+        auth_mode=auth_mode,
+    )
+    exec_result = json.loads(exec_json)
+
+    teardown_result = None
+    if auto_stop_colab and decision["gpu"]:
+        teardown_result = json.loads(stop_colab_ollama(session=session, auth_mode=auth_mode))
+
+    succeeded = exec_result.get("model_succeeded")
+    summary = (
+        f"Routed to {decision['tier']} ({succeeded or decision['model']}) "
+        f"[posture={budget['posture']}, exit={exec_result.get('exit_code')}]: {decision['reason']}"
+    )
+    return json.dumps(
+        {
+            "decision": decision,
+            "budget_posture": budget["posture"],
+            "colab_cu_balance": budget["colab"].get("cu_balance"),
+            "executed": True,
+            "execution": exec_result,
+            "auto_stop_result": teardown_result,
+            "summary": summary,
         },
         indent=2,
     )

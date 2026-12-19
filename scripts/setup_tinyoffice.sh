@@ -255,6 +255,12 @@ PY
 "$MCP_PYTHON" -m json.tool "$ANTIGRAVITY_MCP_CFG" >/dev/null
 ok "Validated $ANTIGRAVITY_MCP_CFG"
 
+mkdir -p "$HOME_DIR/.gemini/config/rules"
+if [[ -f "$SCRIPT_DIR/auto-model-router.md" ]]; then
+  cp "$SCRIPT_DIR/auto-model-router.md" "$HOME_DIR/.gemini/config/rules/auto-model-router.md"
+  ok "Installed global always-on router rule: $HOME_DIR/.gemini/config/rules/auto-model-router.md"
+fi
+
 log "8/8 Installing pinnable 'Colab GPU Terminal' taskbar launcher..."
 cat > "$TERMINAL_LAUNCHER" <<EOF
 #!/usr/bin/env bash

@@ -70,6 +70,7 @@ def _print_banner() -> None:
         "    colab-gpu a100     -> Switch to A100 (40 GB, stops L4 first!)\n"
         "    colab-gpu t4       -> Start T4 (16 GB, ~1.07-1.19 CU/hr)\n"
         "    colab-gpu status   -> Show GPU, Colab & local models, CU balance\n"
+        "    colab-gpu budget   -> Show Antigravity quota + Colab CU + auto-router posture\n"
         "    colab-gpu drive    -> Mount Google Drive to cache Ollama models\n"
         "    colab-gpu ssh      -> Open live shell inside Colab GPU VM\n"
         "    colab-gpu stop     -> Stop tunnel & Colab VM (halt CU billing!)\n"
@@ -109,6 +110,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("banner", help="Display status banner and quick-reference commands.")
     sub.add_parser("auth", help="Run interactive 'colab whoami' to sign in to Google Colab.")
     sub.add_parser("status", help="Show tunnel, Ollama models, Colab session, and CU usage.")
+    sub.add_parser("budget", help="Show live Antigravity quota, Colab CU, local Ollama & routing posture.")
     sub.add_parser("stop", help="Stop tunnel and terminate Colab VM immediately.")
     sub.add_parser("ssh", help="Open an interactive shell inside the running Colab GPU VM.")
     sub.add_parser("drive", help="Interactively mount Google Drive at /content/drive for model caching.")
@@ -150,6 +152,10 @@ def main(argv: list[str] | None = None) -> int:
     mod = _load_bridge()
     if args.command == "status":
         print(mod.colab_ollama_status(session=args.session, auth_mode=args.auth))
+        return 0
+
+    if args.command == "budget":
+        print(mod.get_usage_and_budget(session=args.session, auth_mode=args.auth))
         return 0
 
     if args.command == "stop":
