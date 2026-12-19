@@ -260,9 +260,9 @@ if not shutil.which("ollama"):
     )
     if install_res.returncode != 0:
         print(
-            f"ERROR: ollama install failed (exit {install_res.returncode})\\n"
-            f"STDOUT:\\n{install_res.stdout[-2000:]}\\n"
-            f"STDERR:\\n{install_res.stderr[-2000:]}",
+            f"ERROR: ollama install failed (exit {{install_res.returncode}})\\n"
+            f"STDOUT:\\n{{install_res.stdout[-2000:]}}\\n"
+            f"STDERR:\\n{{install_res.stderr[-2000:]}}",
             file=sys.stderr,
         )
         sys.exit(install_res.returncode)
