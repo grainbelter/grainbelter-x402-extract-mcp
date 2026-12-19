@@ -1,8 +1,8 @@
 # Hybrid Antigravity + OpenCode + Colab GPU (`L4` ↔ `A100`) — Complete Rebuild, Architecture & Troubleshooting Reference
 
-- **Generated:** `2026-12-19 19:40:39Z`
+- **Generated:** `2026-12-19 19:51:39Z`
 - **Source Repository:** `grainbelter/grainbelter-x402-extract-mcp`
-- **Git Branch / Base Commit:** `feat/hybrid-antigravity-colab-workflow` (`71708a6`)
+- **Git Branch / Base Commit:** `feat/hybrid-antigravity-colab-workflow` (`9243889`)
 - **Quality Gate:** Triad Start Collaboration Round 2 — **88/100 GO** (`27/27` pytest tests passing, live stdio MCP JSON-RPC verified `6/6` tools on `opencode-local-coder` + `ColabMCP 2.14.5`)
 - **Primary Workstation Target:** `tim@TinyOffice` (Ubuntu / Zorin OS desktop, CPU-only host, Google AI Ultra plan with Colab Compute Units)
 - **Canonical Cloud Mirrors:**
@@ -322,7 +322,7 @@ colab-gpu l4 --models && colab-gpu status && colab-gpu stop
 
 ## 6. Complete Verbatim Source Code & Configuration Templates
 
-Every file below is embedded **100% verbatim** from commit `71708a6` on branch `feat/hybrid-antigravity-colab-workflow` (zero lines omitted). HTML markers (`<!-- BEGIN FILE: ... -->` / `<!-- END FILE: ... -->`) wrap the 7 repository files so they can also be extracted programmatically using the script in Section 3.
+Every file below is embedded **100% verbatim** from commit `9243889` on branch `feat/hybrid-antigravity-colab-workflow` (zero lines omitted). HTML markers (`<!-- BEGIN FILE: ... -->` / `<!-- END FILE: ... -->`) wrap the 7 repository files so they can also be extracted programmatically using the script in Section 3.
 
 
 ### 6.1 Installer Script (`scripts/setup_tinyoffice.sh`)
@@ -4408,7 +4408,7 @@ if __name__ == "__main__":
 
 - **Repository Path:** `scripts/router_monitor_panel.html`
 - **Installed / Runtime Location:** `~/.gemini/router_monitor_panel.html` (served as `ui://opencode-local-coder/router-monitor.html` with `aux_pane` + `global` entrypoints)
-- **Size:** `1122` lines (`35,808` bytes)
+- **Size:** `441` lines (`12,158` bytes)
 
 <!-- BEGIN FILE: scripts/router_monitor_panel.html -->
 ```html
@@ -4417,62 +4417,32 @@ if __name__ == "__main__":
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Model Router — Antigravity Side Panel</title>
+<title>Model Router</title>
 <style>
   :root {
     --bg: #0f1117;
-    --bg-elev: #171a23;
-    --bg-card: #1c202c;
-    --border: #2a3040;
-    --text: #e6ebf5;
-    --text-muted: #939db2;
-    --text-dim: #6c768c;
-
+    --card: #171a23;
+    --border: #282e3d;
+    --text: #e8ecf5;
+    --muted: #8a94aa;
     --agy: #6c8cff;
-    --agy-bg: rgba(108, 140, 255, 0.14);
-    --agy-border: rgba(108, 140, 255, 0.42);
-
     --colab: #f5a524;
-    --colab-bg: rgba(245, 165, 36, 0.14);
-    --colab-border: rgba(245, 165, 36, 0.42);
-
     --local: #22c58b;
-    --local-bg: rgba(34, 197, 139, 0.14);
-    --local-border: rgba(34, 197, 139, 0.42);
-
     --danger: #f05a67;
-    --danger-bg: rgba(240, 90, 103, 0.14);
-    --danger-border: rgba(240, 90, 103, 0.45);
-
-    --radius: 10px;
     --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
     --font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
   }
 
   html[data-theme="light"] {
     --bg: #f6f8fc;
-    --bg-elev: #ffffff;
-    --bg-card: #ffffff;
-    --border: #dde3ee;
+    --card: #ffffff;
+    --border: #dce2ee;
     --text: #161b26;
-    --text-muted: #525d73;
-    --text-dim: #7c879d;
-
+    --muted: #5c677d;
     --agy: #3b5bdb;
-    --agy-bg: rgba(59, 91, 219, 0.10);
-    --agy-border: rgba(59, 91, 219, 0.34);
-
     --colab: #b76e00;
-    --colab-bg: rgba(230, 140, 0, 0.12);
-    --colab-border: rgba(210, 128, 0, 0.38);
-
     --local: #0f8a5f;
-    --local-bg: rgba(15, 138, 95, 0.10);
-    --local-border: rgba(15, 138, 95, 0.36);
-
     --danger: #c92a38;
-    --danger-bg: rgba(201, 42, 56, 0.10);
-    --danger-border: rgba(201, 42, 56, 0.38);
   }
 
   * { box-sizing: border-box; }
@@ -4484,345 +4454,124 @@ if __name__ == "__main__":
     color: var(--text);
     font-family: var(--font-sans);
     font-size: 12.5px;
-    line-height: 1.4;
-    -webkit-font-smoothing: antialiased;
+    line-height: 1.35;
   }
 
-  .app {
+  .wrap {
     display: flex;
     flex-direction: column;
     height: 100vh;
-    min-height: 360px;
-    max-width: 960px;
-    margin: 0 auto;
-    padding: 10px 10px 8px;
+    padding: 10px;
     gap: 8px;
   }
 
-  /* Header */
-  .topbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 2px 2px 4px;
-    border-bottom: 1px solid var(--border);
-  }
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    min-width: 0;
-  }
-  .pulse {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--local);
-    box-shadow: 0 0 0 0 rgba(34, 197, 139, 0.55);
-    animation: pulse 2.2s infinite;
-    flex-shrink: 0;
-  }
-  .pulse.paused { background: var(--text-dim); animation: none; }
-  @keyframes pulse {
-    0% { box-shadow: 0 0 0 0 rgba(34, 197, 139, 0.55); }
-    70% { box-shadow: 0 0 0 6px rgba(34, 197, 139, 0); }
-    100% { box-shadow: 0 0 0 0 rgba(34, 197, 139, 0); }
-  }
-  .title {
-    font-weight: 700;
-    font-size: 13.5px;
-    letter-spacing: -0.01em;
-    white-space: nowrap;
-  }
-  .posture-pill {
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    padding: 2px 6px;
-    border-radius: 999px;
+  /* Current route strip */
+  .current {
+    background: var(--card);
     border: 1px solid var(--border);
-    background: var(--bg-card);
-    color: var(--text-muted);
-    white-space: nowrap;
-  }
-  .posture-pill.NORMAL { color: var(--local); border-color: var(--local-border); background: var(--local-bg); }
-  .posture-pill.CONSERVE { color: var(--colab); border-color: var(--colab-border); background: var(--colab-bg); }
-  .posture-pill.OFFLOAD_ONLY { color: var(--danger); border-color: var(--danger-border); background: var(--danger-bg); }
-
-  .actions {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    flex-shrink: 0;
-  }
-  button {
-    font-family: inherit;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--text);
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 4px 8px;
-    cursor: pointer;
-    transition: border-color 0.12s ease, background 0.12s ease;
-    white-space: nowrap;
-  }
-  button:hover:not(:disabled) { border-color: var(--agy); }
-  button:disabled { opacity: 0.5; cursor: not-allowed; }
-  button.btn-danger {
-    color: var(--danger);
-    border-color: var(--danger-border);
-    background: var(--danger-bg);
-  }
-  button.btn-danger:hover:not(:disabled) { border-color: var(--danger); }
-  button.btn-subtle { color: var(--text-muted); padding: 3px 7px; font-size: 10.5px; }
-
-  /* Demo notice */
-  .demo-bar {
-    display: none;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 6px 9px;
+    border-left: 3px solid var(--agy);
     border-radius: 8px;
-    background: var(--agy-bg);
-    border: 1px solid var(--agy-border);
-    font-size: 11px;
-    color: var(--text);
-  }
-  .demo-bar.visible { display: flex; }
-
-  /* Active Route Hero Card */
-  .hero {
-    background: var(--bg-elev);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 10px 11px;
+    padding: 9px 10px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 4px;
   }
-  .hero.target-antigravity { border-left: 3px solid var(--agy); }
-  .hero.target-colab { border-left: 3px solid var(--colab); }
-  .hero.target-local { border-left: 3px solid var(--local); }
+  .current.colab { border-left-color: var(--colab); }
+  .current.local { border-left-color: var(--local); }
+  .current.antigravity { border-left-color: var(--agy); }
 
-  .hero-row {
+  .cur-top {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 6px;
   }
-  .hero-label {
-    font-size: 10px;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--text-dim);
+  .cur-where {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 10.5px;
     font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
   }
-  .hero-model {
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--agy);
+    flex-shrink: 0;
+  }
+  .dot.colab { background: var(--colab); }
+  .dot.local { background: var(--local); }
+  .dot.antigravity { background: var(--agy); }
+
+  .cur-model {
     font-family: var(--font-mono);
     font-size: 13px;
     font-weight: 700;
     color: var(--text);
     word-break: break-word;
   }
-  .hero-meta {
-    font-size: 11px;
-    color: var(--text-muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
 
-  /* Badges */
-  .badge {
-    display: inline-flex;
+  .cur-actions {
+    display: flex;
     align-items: center;
-    gap: 4px;
-    font-size: 10.5px;
-    font-weight: 700;
-    padding: 2px 7px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    white-space: nowrap;
+    gap: 6px;
   }
-  .badge.antigravity { color: var(--agy); background: var(--agy-bg); border-color: var(--agy-border); }
-  .badge.colab { color: var(--colab); background: var(--colab-bg); border-color: var(--colab-border); }
-  .badge.local { color: var(--local); background: var(--local-bg); border-color: var(--local-border); }
+  button {
+    font-family: inherit;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--muted);
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 2px 6px;
+    cursor: pointer;
+  }
+  button:hover:not(:disabled) { color: var(--text); border-color: var(--text); }
+  button.stop { color: var(--danger); border-color: var(--danger); }
 
-  .status-tag {
+  /* Compact chronological route list */
+  .list-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     font-size: 10px;
     font-weight: 700;
     text-transform: uppercase;
-    padding: 1px 6px;
-    border-radius: 4px;
-    border: 1px solid var(--border);
-    color: var(--text-muted);
-  }
-  .status-tag.ok { color: var(--local); border-color: var(--local-border); }
-  .status-tag.fallback { color: var(--colab); border-color: var(--colab-border); }
-  .status-tag.error { color: var(--danger); border-color: var(--danger-border); }
-  .status-tag.stopped { color: var(--text-dim); }
-  .status-tag.dry_run { color: var(--agy); border-color: var(--agy-border); }
-
-  /* Split Bar Card */
-  .split-card {
-    background: var(--bg-elev);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 8px 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .split-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    font-size: 11px;
-  }
-  .offload-stat { font-weight: 700; color: var(--local); }
-  .bar-track {
-    height: 7px;
-    width: 100%;
-    border-radius: 999px;
-    background: var(--bg-card);
-    overflow: hidden;
-    display: flex;
-  }
-  .bar-seg { height: 100%; transition: width 0.25s ease; }
-  .bar-seg.agy { background: var(--agy); }
-  .bar-seg.colab { background: var(--colab); }
-  .bar-seg.local { background: var(--local); }
-
-  .legend {
-    display: flex;
-    justify-content: space-between;
-    gap: 6px;
-    flex-wrap: wrap;
-    font-size: 11px;
-    color: var(--text-muted);
-  }
-  .legend-item { display: inline-flex; align-items: center; gap: 5px; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
-  .dot.agy { background: var(--agy); }
-  .dot.colab { background: var(--colab); }
-  .dot.local { background: var(--local); }
-  .dot.off { background: var(--text-dim); opacity: 0.45; }
-  .dot.err { background: var(--danger); }
-
-  /* Backends Strip */
-  .backends {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 6px;
-  }
-  .backend-chip {
-    background: var(--bg-elev);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 6px 7px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-  }
-  .backend-chip.alert { border-color: var(--danger-border); background: var(--danger-bg); }
-  .backend-top {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    font-size: 10.5px;
-    font-weight: 700;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .backend-sub {
-    font-family: var(--font-mono);
-    font-size: 10px;
-    color: var(--text-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    padding: 0 2px;
   }
 
-  /* Controls row */
-  .controls-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-  .filters {
-    display: flex;
-    gap: 4px;
-    flex-wrap: wrap;
-  }
-  .filter-btn {
-    padding: 3px 8px;
-    border-radius: 999px;
-    font-size: 11px;
-    color: var(--text-muted);
-    background: transparent;
-    border: 1px solid var(--border);
-  }
-  .filter-btn.active {
-    color: var(--text);
-    background: var(--bg-card);
-    border-color: var(--agy);
-  }
-
-  .quick-ops {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-  }
-
-  /* Feed */
   .feed {
     flex: 1 1 auto;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding-right: 2px;
-    min-height: 120px;
-  }
-  .ev-card {
-    background: var(--bg-elev);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 7px 9px;
-    display: flex;
-    flex-direction: column;
     gap: 3px;
   }
-  .ev-top {
+
+  .row {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-  }
-  .ev-left {
-    display: flex;
-    align-items: center;
-    gap: 5px;
+    gap: 7px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    background: var(--card);
+    border: 1px solid var(--border);
     min-width: 0;
   }
-  .ev-right {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    flex-shrink: 0;
+  .row-time {
     font-family: var(--font-mono);
-    font-size: 10px;
-    color: var(--text-dim);
+    font-size: 10.5px;
+    color: var(--muted);
+    flex-shrink: 0;
   }
-  .ev-model {
+  .row-route {
     font-family: var(--font-mono);
     font-size: 11.5px;
     font-weight: 600;
@@ -4830,124 +4579,50 @@ if __name__ == "__main__":
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    flex: 1 1 auto;
+    min-width: 0;
   }
-  .ev-task {
-    font-size: 11.5px;
-    color: var(--text-muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .row-tag {
+    font-size: 9.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    color: var(--muted);
+    flex-shrink: 0;
   }
-  .ev-reason {
-    font-size: 10.5px;
-    color: var(--text-dim);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
+  .row-tag.colab { color: var(--colab); }
+  .row-tag.local { color: var(--local); }
+  .row-tag.antigravity { color: var(--agy); }
+
   .empty {
+    font-size: 11.5px;
+    color: var(--muted);
+    padding: 12px 6px;
     text-align: center;
-    padding: 24px 12px;
-    color: var(--text-muted);
-    background: var(--bg-elev);
-    border: 1px dashed var(--border);
-    border-radius: var(--radius);
-  }
-  .footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 10px;
-    color: var(--text-dim);
-    border-top: 1px solid var(--border);
-    padding-top: 5px;
   }
 </style>
 </head>
 <body>
-<div class="app">
-  <header class="topbar">
-    <div class="brand">
-      <span id="pulseDot" class="pulse" title="Live polling active"></span>
-      <span class="title">Model Router</span>
-      <span id="posturePill" class="posture-pill NORMAL">NORMAL</span>
+<div class="wrap">
+  <section id="currentCard" class="current antigravity">
+    <div class="cur-top">
+      <span class="cur-where">
+        <span id="curDot" class="dot antigravity"></span>
+        <span id="curWhere">WAITING</span>
+      </span>
+      <div class="cur-actions">
+        <button id="btnStop" class="stop" style="display:none" title="Stop Colab VM">Stop Colab</button>
+        <button id="btnRefresh" title="Refresh">&#x21bb;</button>
+      </div>
     </div>
-    <div class="actions">
-      <button id="btnBudget" class="btn-subtle" title="Poll live Antigravity quota & Colab CU balance">Budget</button>
-      <button id="btnTogglePoll" class="btn-subtle" title="Toggle 2.5s auto-refresh">Live</button>
-      <button id="btnRefresh" class="btn-subtle" title="Refresh now">&#x21bb;</button>
-    </div>
-  </header>
-
-  <div id="demoBar" class="demo-bar">
-    <span><strong>Preview Mode</strong> — simulated routing feed (live inside Antigravity App)</span>
-    <button id="btnSim" class="btn-subtle">+ Simulate Request</button>
-  </div>
-
-  <section id="heroCard" class="hero">
-    <div class="hero-row">
-      <span class="hero-label">Latest Request Route</span>
-      <span id="heroTime" style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-dim)">—</span>
-    </div>
-    <div class="hero-row">
-      <span id="heroBadge" class="badge antigravity">Waiting…</span>
-      <span id="heroStatus" class="status-tag">IDLE</span>
-    </div>
-    <div id="heroModel" class="hero-model">No requests logged yet</div>
-    <div id="heroMeta" class="hero-meta">Send a prompt in Antigravity or call smart_route_and_execute to see live routing.</div>
+    <div id="curModel" class="cur-model">No requests yet</div>
   </section>
 
-  <section class="split-card">
-    <div class="split-head">
-      <span style="color:var(--text-muted);font-weight:600">Request Split</span>
-      <span id="offloadStat" class="offload-stat">0% offloaded</span>
-    </div>
-    <div class="bar-track" aria-label="Destination distribution">
-      <div id="barAgy" class="bar-seg agy" style="width:0%"></div>
-      <div id="barColab" class="bar-seg colab" style="width:0%"></div>
-      <div id="barLocal" class="bar-seg local" style="width:0%"></div>
-    </div>
-    <div class="legend">
-      <span class="legend-item"><span class="dot agy"></span>Antigravity: <strong id="cntAgy">0</strong></span>
-      <span class="legend-item"><span class="dot colab"></span>Colab: <strong id="cntColab">0</strong></span>
-      <span class="legend-item"><span class="dot local"></span>Local: <strong id="cntLocal">0</strong></span>
-    </div>
-  </section>
-
-  <section class="backends">
-    <div id="chipColab" class="backend-chip">
-      <div class="backend-top"><span id="dotColab" class="dot off"></span>Colab :11436</div>
-      <div id="subColab" class="backend-sub">Idle</div>
-    </div>
-    <div id="chipFast" class="backend-chip">
-      <div class="backend-top"><span id="dotFast" class="dot off"></span>Fast :11435</div>
-      <div id="subFast" class="backend-sub">Checking…</div>
-    </div>
-    <div id="chipLocal" class="backend-chip">
-      <div class="backend-top"><span id="dotLocal" class="dot off"></span>Local :11434</div>
-      <div id="subLocal" class="backend-sub">Checking…</div>
-    </div>
-  </section>
-
-  <div class="controls-row">
-    <div class="filters" role="tablist" aria-label="Filter by destination">
-      <button class="filter-btn active" data-filter="all">All</button>
-      <button class="filter-btn" data-filter="antigravity">Antigravity</button>
-      <button class="filter-btn" data-filter="colab">Colab</button>
-      <button class="filter-btn" data-filter="local">Local</button>
-    </div>
-    <div class="quick-ops">
-      <button id="btnStopColab" class="btn-danger" style="display:none" title="Terminate Colab GPU VM & halt CU billing">Stop Colab</button>
-      <button id="btnClear" class="btn-subtle" title="Clear request history">Clear</button>
-    </div>
+  <div class="list-head">
+    <span>Recent Routes</span>
+    <button id="btnClear" title="Clear log">Clear</button>
   </div>
 
   <main id="feed" class="feed" aria-live="polite"></main>
-
-  <footer class="footer">
-    <span id="cuLabel">Colab CU: —</span>
-    <span id="statusFooter">Connecting to MCP host…</span>
-  </footer>
 </div>
 
 <script>
@@ -4955,52 +4630,23 @@ if __name__ == "__main__":
   "use strict";
 
   const state = {
-    filter: "all",
-    autoPoll: true,
-    inFlight: false,
     hostReady: false,
-    demoMode: false,
-    snapshot: null,
+    inFlight: false,
     nextId: 1,
     pending: new Map(),
   };
 
   const els = {
-    pulseDot: document.getElementById("pulseDot"),
-    posturePill: document.getElementById("posturePill"),
-    btnBudget: document.getElementById("btnBudget"),
-    btnTogglePoll: document.getElementById("btnTogglePoll"),
+    currentCard: document.getElementById("currentCard"),
+    curDot: document.getElementById("curDot"),
+    curWhere: document.getElementById("curWhere"),
+    curModel: document.getElementById("curModel"),
+    btnStop: document.getElementById("btnStop"),
     btnRefresh: document.getElementById("btnRefresh"),
-    demoBar: document.getElementById("demoBar"),
-    btnSim: document.getElementById("btnSim"),
-    heroCard: document.getElementById("heroCard"),
-    heroTime: document.getElementById("heroTime"),
-    heroBadge: document.getElementById("heroBadge"),
-    heroStatus: document.getElementById("heroStatus"),
-    heroModel: document.getElementById("heroModel"),
-    heroMeta: document.getElementById("heroMeta"),
-    offloadStat: document.getElementById("offloadStat"),
-    barAgy: document.getElementById("barAgy"),
-    barColab: document.getElementById("barColab"),
-    barLocal: document.getElementById("barLocal"),
-    cntAgy: document.getElementById("cntAgy"),
-    cntColab: document.getElementById("cntColab"),
-    cntLocal: document.getElementById("cntLocal"),
-    chipColab: document.getElementById("chipColab"),
-    dotColab: document.getElementById("dotColab"),
-    subColab: document.getElementById("subColab"),
-    dotFast: document.getElementById("dotFast"),
-    subFast: document.getElementById("subFast"),
-    dotLocal: document.getElementById("dotLocal"),
-    subLocal: document.getElementById("subLocal"),
-    btnStopColab: document.getElementById("btnStopColab"),
     btnClear: document.getElementById("btnClear"),
     feed: document.getElementById("feed"),
-    cuLabel: document.getElementById("cuLabel"),
-    statusFooter: document.getElementById("statusFooter"),
   };
 
-  // --- Theme syncing ---
   function applyHostContext(ctx) {
     if (!ctx || typeof ctx !== "object") return;
     if (ctx.theme === "light" || ctx.theme === "dark") {
@@ -5019,7 +4665,6 @@ if __name__ == "__main__":
     document.documentElement.setAttribute("data-theme", "light");
   }
 
-  // --- MCP Apps JSON-RPC 2.0 postMessage bridge (SEP-1865) ---
   function postMsg(msg) {
     if (window.parent && window.parent !== window) {
       window.parent.postMessage(msg, "*");
@@ -5032,7 +4677,7 @@ if __name__ == "__main__":
       const timer = setTimeout(() => {
         if (state.pending.has(id)) {
           state.pending.delete(id);
-          reject(new Error("RPC timeout: " + method));
+          reject(new Error("RPC timeout"));
         }
       }, 15000);
       state.pending.set(id, { resolve, reject, timer });
@@ -5044,7 +4689,7 @@ if __name__ == "__main__":
     postMsg({ jsonrpc: "2.0", method, params: params || {} });
   }
 
-  function extractSnapshotFromToolResult(res) {
+  function extractSnapshot(res) {
     if (!res || typeof res !== "object") return null;
     if (res.structuredContent && typeof res.structuredContent === "object") {
       return res.structuredContent;
@@ -5062,7 +4707,6 @@ if __name__ == "__main__":
     return null;
   }
 
-  // Register listener BEFORE sending ui/initialize so initial host messages are never missed.
   window.addEventListener("message", (event) => {
     const msg = event.data;
     if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
@@ -5071,462 +4715,137 @@ if __name__ == "__main__":
       const entry = state.pending.get(msg.id);
       state.pending.delete(msg.id);
       clearTimeout(entry.timer);
-      if (msg.error) {
-        entry.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-      } else {
-        entry.resolve(msg.result);
-      }
+      if (msg.error) entry.reject(new Error(msg.error.message || "RPC error"));
+      else entry.resolve(msg.result);
       return;
     }
 
     if (msg.method === "ui/notifications/host-context-changed") {
       applyHostContext(msg.params);
     } else if (msg.method === "ui/notifications/tool-result") {
-      const snap = extractSnapshotFromToolResult(msg.params);
-      if (snap && snap.counts) {
-        state.snapshot = snap;
-        render(snap);
-      }
-    } else if (msg.method === "ui/resource-teardown") {
-      if (Object.prototype.hasOwnProperty.call(msg, "id")) {
-        postMsg({ jsonrpc: "2.0", id: msg.id, result: {} });
-      }
+      const snap = extractSnapshot(msg.params);
+      if (snap) render(snap);
+    } else if (msg.method === "ui/resource-teardown" && Object.prototype.hasOwnProperty.call(msg, "id")) {
+      postMsg({ jsonrpc: "2.0", id: msg.id, result: {} });
     }
   });
 
-  // --- Formatting helpers ---
   function fmtTime(iso) {
-    if (!iso) return "—";
+    if (!iso) return "";
     try {
-      const d = new Date(iso);
-      return d.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      return new Date(iso).toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
     } catch (_) {
       return String(iso).slice(11, 19);
     }
   }
 
-  function fmtDur(ms) {
-    if (typeof ms !== "number" || Number.isNaN(ms)) return "";
-    if (ms < 1000) return ms + "ms";
-    return (ms / 1000).toFixed(1) + "s";
+  function whereLabel(ev) {
+    if (!ev) return "WAITING";
+    if (ev.target === "colab") return ev.gpu ? "Colab " + String(ev.gpu).toUpperCase() : "Colab";
+    if (ev.target === "local") return ev.port ? "Local :" + ev.port : "Local";
+    return "Antigravity";
   }
 
-  function destBadgeText(ev) {
-    if (!ev) return "Waiting…";
-    if (ev.target === "antigravity") return "ANTIGRAVITY";
-    if (ev.target === "colab") {
-      return ev.gpu ? "COLAB " + String(ev.gpu).toUpperCase() : "COLAB GPU";
-    }
-    if (ev.target === "local") {
-      if (ev.port) return "LOCAL :" + ev.port;
-      return ev.subtarget === "local_fast" ? "LOCAL :11435" : "LOCAL :11434";
-    }
-    return String(ev.target || "UNKNOWN").toUpperCase();
+  function displayRoute(ev) {
+    if (!ev) return "No requests yet";
+    const m = String(ev.model || "unknown").replace("/", " ");
+    return m;
   }
 
-  function clearNode(el) {
-    while (el.firstChild) el.removeChild(el.firstChild);
-  }
-
-  function makeEl(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined && text !== null) node.textContent = String(text);
-    return node;
-  }
-
-  // --- Render ---
   function render(snap) {
     if (!snap) return;
-
-    const posture = snap.posture || "NORMAL";
-    els.posturePill.textContent = posture;
-    els.posturePill.className = "posture-pill " + posture;
-
-    // Hero card
     const active = snap.active;
-    els.heroCard.className = "hero" + (active && active.target ? " target-" + active.target : "");
-    if (active) {
-      els.heroTime.textContent = fmtTime(active.ts) + (active.duration_ms ? " · " + fmtDur(active.duration_ms) : "");
-      els.heroBadge.textContent = destBadgeText(active);
-      els.heroBadge.className = "badge " + (active.target || "antigravity");
-      const st = active.status || "ok";
-      els.heroStatus.textContent = st.replace("_", " ");
-      els.heroStatus.className = "status-tag " + st;
-      els.heroModel.textContent = active.model || "Unknown model";
-      els.heroMeta.textContent = active.task_preview || active.reason || "—";
-    } else {
-      els.heroTime.textContent = "—";
-      els.heroBadge.textContent = "IDLE";
-      els.heroBadge.className = "badge antigravity";
-      els.heroStatus.textContent = "READY";
-      els.heroStatus.className = "status-tag";
-      els.heroModel.textContent = "Waiting for next request…";
-      els.heroMeta.textContent = "Direct Antigravity turns and Local/Colab offloads appear here live.";
-    }
+    const tgt = (active && active.target) || "antigravity";
 
-    // Split bar
-    const c = snap.counts || { antigravity: 0, colab: 0, local: 0, total: 0 };
-    const total = c.total || 0;
-    els.cntAgy.textContent = String(c.antigravity || 0);
-    els.cntColab.textContent = String(c.colab || 0);
-    els.cntLocal.textContent = String(c.local || 0);
-    els.offloadStat.textContent = (snap.offload_pct || 0) + "% offloaded";
+    els.currentCard.className = "current " + tgt;
+    els.curDot.className = "dot " + tgt;
+    els.curWhere.textContent = active ? whereLabel(active) : "IDLE";
+    els.curModel.textContent = active ? displayRoute(active) : "Waiting for request…";
 
-    els.barAgy.style.width = total ? ((c.antigravity / total) * 100).toFixed(1) + "%" : "0%";
-    els.barColab.style.width = total ? ((c.colab / total) * 100).toFixed(1) + "%" : "0%";
-    els.barLocal.style.width = total ? ((c.local / total) * 100).toFixed(1) + "%" : "0%";
+    const cb = (snap.backends && snap.backends.colab) || {};
+    els.btnStop.style.display = cb.gpu ? "inline-block" : "none";
 
-    // Backends
-    const b = snap.backends || {};
-    const cb = b.colab || {};
-    if (cb.stop_error) {
-      els.chipColab.className = "backend-chip alert";
-      els.dotColab.className = "dot err";
-      els.subColab.textContent = (cb.gpu || "GPU") + " STOP ERR!";
-      els.btnStopColab.style.display = "inline-block";
-    } else if (cb.gpu && (cb.tunnel_alive || cb.reachable)) {
-      els.chipColab.className = "backend-chip";
-      els.dotColab.className = "dot colab";
-      els.subColab.textContent = cb.gpu + " LIVE";
-      els.btnStopColab.style.display = "inline-block";
-    } else if (cb.gpu) {
-      els.chipColab.className = "backend-chip";
-      els.dotColab.className = "dot colab";
-      els.subColab.textContent = cb.gpu + " (tunnel down)";
-      els.btnStopColab.style.display = "inline-block";
-    } else {
-      els.chipColab.className = "backend-chip";
-      els.dotColab.className = "dot off";
-      els.subColab.textContent = "Idle ($0 CU)";
-      els.btnStopColab.style.display = "none";
-    }
-
-    const bf = b.local_fast || {};
-    els.dotFast.className = "dot " + (bf.reachable ? "local" : "off");
-    els.subFast.textContent = bf.reachable
-      ? ((bf.models && bf.models[0]) || "Online")
-      : "Offline";
-
-    const bl = b.local_cpu || {};
-    els.dotLocal.className = "dot " + (bl.reachable ? "local" : "off");
-    els.subLocal.textContent = bl.reachable
-      ? ((bl.models && bl.models.length) ? bl.models.length + " models" : "Online")
-      : "Offline";
-
-    // CU balance & footer
-    els.cuLabel.textContent = typeof snap.cu_balance === "number"
-      ? "Colab CU: " + snap.cu_balance.toFixed(2)
-      : "Colab CU: — (click Budget)";
-    els.statusFooter.textContent = (state.demoMode ? "Demo · " : "Updated ") + fmtTime(snap.updated_at);
-
-    // Event feed
-    clearNode(els.feed);
+    while (els.feed.firstChild) els.feed.removeChild(els.feed.firstChild);
     const events = Array.isArray(snap.events) ? snap.events : [];
-    const shown = events.filter((ev) => state.filter === "all" || ev.target === state.filter);
-    if (!shown.length) {
-      els.feed.appendChild(makeEl("div", "empty", "No matching requests yet."));
+    if (!events.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "No routes logged yet.";
+      els.feed.appendChild(empty);
       return;
     }
 
-    for (const ev of shown) {
-      const card = makeEl("article", "ev-card");
-      const top = makeEl("div", "ev-top");
-      const left = makeEl("div", "ev-left");
-      left.appendChild(makeEl("span", "badge " + (ev.target || "antigravity"), destBadgeText(ev)));
-      const st = ev.status || "ok";
-      left.appendChild(makeEl("span", "status-tag " + st, st.replace("_", " ")));
+    for (const ev of events) {
+      const et = ev.target || "antigravity";
+      const row = document.createElement("div");
+      row.className = "row";
 
-      const right = makeEl("div", "ev-right");
-      const dur = fmtDur(ev.duration_ms);
-      right.textContent = (dur ? dur + " · " : "") + fmtTime(ev.ts);
+      const dot = document.createElement("span");
+      dot.className = "dot " + et;
 
-      top.appendChild(left);
-      top.appendChild(right);
-      card.appendChild(top);
-      card.appendChild(makeEl("div", "ev-model", ev.model || "unknown"));
-      if (ev.task_preview) {
-        card.appendChild(makeEl("div", "ev-task", ev.task_preview));
-      }
-      if (ev.reason) {
-        card.appendChild(makeEl("div", "ev-reason", ev.reason));
-      }
-      els.feed.appendChild(card);
+      const route = document.createElement("span");
+      route.className = "row-route";
+      route.textContent = displayRoute(ev);
+      route.title = whereLabel(ev) + " — " + (ev.model || "");
+
+      const tag = document.createElement("span");
+      tag.className = "row-tag " + et;
+      tag.textContent = whereLabel(ev);
+
+      const tm = document.createElement("span");
+      tm.className = "row-time";
+      tm.textContent = fmtTime(ev.ts);
+
+      row.append(dot, route, tag, tm);
+      els.feed.appendChild(row);
     }
   }
 
-  // --- Data refresh / actions ---
   async function refresh(clear) {
-    if (state.demoMode) {
-      if (clear) {
-        demoEvents.length = 0;
-      }
-      render(buildDemoSnapshot());
-      return;
-    }
     if (!state.hostReady || state.inFlight) return;
     state.inFlight = true;
     try {
       const res = await rpcRequest("tools/call", {
         name: "get_router_events",
-        arguments: { limit: 60, target_filter: state.filter, clear: Boolean(clear) },
+        arguments: { limit: 40, target_filter: "all", clear: Boolean(clear) },
       });
-      const snap = extractSnapshotFromToolResult(res);
-      if (snap && snap.counts) {
-        state.snapshot = snap;
-        render(snap);
-      }
-    } catch (err) {
-      els.statusFooter.textContent = "Poll error: " + (err && err.message ? err.message : String(err));
+      const snap = extractSnapshot(res);
+      if (snap) render(snap);
+    } catch (_) {
     } finally {
       state.inFlight = false;
     }
   }
 
-  async function checkBudget() {
-    if (state.demoMode) {
-      els.cuLabel.textContent = "Colab CU: 1506.37";
-      els.statusFooter.textContent = "Demo budget refreshed";
-      return;
-    }
+  els.btnRefresh.addEventListener("click", () => refresh(false));
+  els.btnClear.addEventListener("click", () => refresh(true));
+  els.btnStop.addEventListener("click", async () => {
     if (!state.hostReady) return;
-    els.btnBudget.disabled = true;
-    els.statusFooter.textContent = "Checking Antigravity & Colab budget…";
-    try {
-      const res = await rpcRequest("tools/call", {
-        name: "get_usage_and_budget",
-        arguments: {},
-      });
-      const data = extractSnapshotFromToolResult(res);
-      if (data && state.snapshot) {
-        if (data.posture) state.snapshot.posture = data.posture;
-        if (data.colab && typeof data.colab.cu_balance === "number") {
-          state.snapshot.cu_balance = data.colab.cu_balance;
-        }
-        render(state.snapshot);
-        els.statusFooter.textContent = "Budget checked " + fmtTime(new Date().toISOString());
-      }
-    } catch (err) {
-      els.statusFooter.textContent = "Budget check failed: " + err.message;
-    } finally {
-      els.btnBudget.disabled = false;
-    }
-  }
-
-  async function stopColab() {
-    if (state.demoMode) {
-      demoColabGpu = null;
-      demoEvents.push({
-        ts: new Date().toISOString(),
-        target: "colab",
-        gpu: "L4",
-        port: 11436,
-        model: "Colab L4 VM stopped",
-        status: "stopped",
-        task_preview: "Stop Colab session 'ollama-coder'",
-        reason: "Halted Compute Unit billing",
-      });
-      render(buildDemoSnapshot());
-      return;
-    }
-    if (!state.hostReady) return;
-    els.btnStopColab.disabled = true;
-    els.statusFooter.textContent = "Stopping Colab VM…";
+    els.btnStop.disabled = true;
     try {
       await rpcRequest("tools/call", { name: "stop_colab_ollama", arguments: {} });
       await refresh(false);
-    } catch (err) {
-      els.statusFooter.textContent = "Stop error: " + err.message;
     } finally {
-      els.btnStopColab.disabled = false;
+      els.btnStop.disabled = false;
     }
-  }
-
-  // --- Wire UI events ---
-  document.querySelectorAll(".filter-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".filter-btn").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      state.filter = btn.getAttribute("data-filter") || "all";
-      if (state.snapshot) render(state.snapshot);
-      refresh(false);
-    });
   });
 
-  els.btnRefresh.addEventListener("click", () => refresh(false));
-  els.btnBudget.addEventListener("click", () => checkBudget());
-  els.btnStopColab.addEventListener("click", () => stopColab());
-  els.btnClear.addEventListener("click", () => refresh(true));
-  els.btnTogglePoll.addEventListener("click", () => {
-    state.autoPoll = !state.autoPoll;
-    els.btnTogglePoll.textContent = state.autoPoll ? "Live" : "Paused";
-    els.pulseDot.classList.toggle("paused", !state.autoPoll);
-  });
-
-  // --- Demo fallback when previewed outside Antigravity ---
-  let demoColabGpu = "L4";
-  let demoIdx = 0;
-  const demoEvents = [
-    {
-      ts: new Date(Date.now() - 95000).toISOString(),
-      target: "antigravity",
-      subtarget: "orchestrator",
-      model: "Gemini 4 Neon (High) — Planner",
-      status: "ok",
-      duration_ms: 2140,
-      task_preview: "Design side-panel architecture and security boundaries",
-      reason: "Direct Antigravity Orchestrator turn (architect)",
-      posture: "NORMAL",
-      cu_balance: 1506.37,
-    },
-    {
-      ts: new Date(Date.now() - 52000).toISOString(),
-      target: "local",
-      subtarget: "local_fast",
-      port: 11435,
-      model: "ollama-fast/qwen3.5:4b",
-      status: "ok",
-      duration_ms: 1480,
-      task_preview: "Format JSON config & add docstrings to helper script",
-      reason: "Lightweight task routed to local qwen3.5:4b ($0 quota, 0 CU)",
-      posture: "NORMAL",
-      cu_balance: 1506.37,
-    },
-    {
-      ts: new Date(Date.now() - 18000).toISOString(),
-      target: "colab",
-      subtarget: "colab_l4",
-      gpu: "L4",
-      port: 11436,
-      model: "colab-ollama/qwen3-coder:30b",
-      status: "ok",
-      duration_ms: 6820,
-      task_preview: "Write pytest suite for router telemetry & MCP App handshake",
-      reason: "Standard coding task (NORMAL posture) routed to Colab L4 ($0 Antigravity quota)",
-      posture: "NORMAL",
-      cu_balance: 1506.37,
-    },
-  ];
-  const demoSamples = [
-    {
-      target: "antigravity",
-      subtarget: "orchestrator",
-      model: "Gemini 4 Helium (High) — Executor",
-      status: "ok",
-      duration_ms: 1120,
-      task_preview: "Review git diff and verify security posture before push",
-      reason: "Orchestrator model switch (Neon -> Helium)",
-    },
-    {
-      target: "colab",
-      subtarget: "colab_a100",
-      gpu: "A100",
-      port: 11436,
-      model: "colab-ollama/qwen3-coder:30b",
-      status: "fallback",
-      duration_ms: 9410,
-      task_preview: "Refactor 64K multi-file extraction pipeline across 6 modules",
-      reason: "A100 -> L4 fallback: Heavy 64K refactor routed to Colab GPU",
-    },
-    {
-      target: "local",
-      subtarget: "local_fast",
-      port: 11435,
-      model: "ollama-fast/qwen3.5:4b",
-      status: "ok",
-      duration_ms: 980,
-      task_preview: "Parse nginx access log tail and summarize status codes",
-      reason: "Lightweight task routed to local qwen3.5:4b ($0 quota, 0 CU)",
-    },
-  ];
-
-  function buildDemoSnapshot() {
-    const counts = { antigravity: 0, colab: 0, local: 0, total: 0 };
-    for (const ev of demoEvents) {
-      if (ev.status === "stopped") continue;
-      if (counts[ev.target] !== undefined) {
-        counts[ev.target]++;
-        counts.total++;
-      }
-    }
-    const offloaded = counts.colab + counts.local;
-    const active = [...demoEvents].reverse().find((e) => e.status !== "stopped") || null;
-    return {
-      updated_at: new Date().toISOString(),
-      target_filter: state.filter,
-      active,
-      counts,
-      offload_pct: counts.total ? Number(((offloaded / counts.total) * 100).toFixed(1)) : 0,
-      posture: "NORMAL",
-      cu_balance: 1506.37,
-      backends: {
-        colab: {
-          session: "ollama-coder",
-          gpu: demoColabGpu,
-          port: 11436,
-          tunnel_alive: Boolean(demoColabGpu),
-          reachable: Boolean(demoColabGpu),
-          models: demoColabGpu ? ["qwen3-coder:30b"] : [],
-          stop_error: null,
-        },
-        local_fast: { port: 11435, reachable: true, models: ["qwen3.5:4b"] },
-        local_cpu: { port: 11434, reachable: true, models: ["qwen3.5-9b", "qwen3-30b", "llama3"] },
-      },
-      events: [...demoEvents].reverse(),
-    };
-  }
-
-  els.btnSim.addEventListener("click", () => {
-    const tpl = demoSamples[demoIdx++ % demoSamples.length];
-    if (tpl.target === "colab") demoColabGpu = tpl.gpu || "L4";
-    demoEvents.push({ ...tpl, ts: new Date().toISOString(), posture: "NORMAL", cu_balance: 1506.37 });
-    render(buildDemoSnapshot());
-  });
-
-  // --- Boot handshake ---
   async function boot() {
-    if (window.parent === window) {
-      state.demoMode = true;
-      els.demoBar.classList.add("visible");
-      state.snapshot = buildDemoSnapshot();
-      render(state.snapshot);
-      return;
-    }
-
-    const demoFallbackTimer = setTimeout(() => {
-      if (!state.hostReady) {
-        state.demoMode = true;
-        els.demoBar.classList.add("visible");
-        state.snapshot = buildDemoSnapshot();
-        render(state.snapshot);
-      }
-    }, 900);
-
     try {
       const initRes = await rpcRequest("ui/initialize", {
-        appInfo: { name: "antigravity-model-router", version: "1.0.0" },
+        appInfo: { name: "antigravity-model-router", version: "1.1.0" },
         appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
         protocolVersion: "2026-01-26",
       });
-      clearTimeout(demoFallbackTimer);
       state.hostReady = true;
-      state.demoMode = false;
-      els.demoBar.classList.remove("visible");
-      if (initRes && initRes.hostContext) {
-        applyHostContext(initRes.hostContext);
-      }
+      if (initRes && initRes.hostContext) applyHostContext(initRes.hostContext);
       rpcNotify("ui/notifications/initialized", {});
-      els.statusFooter.textContent = "Connected to Antigravity";
       await refresh(false);
-    } catch (_) {
-      // Fallback timer activates demo preview if not hosted inside an MCP Apps iframe.
-    }
+    } catch (_) {}
   }
 
   setInterval(() => {
-    if (state.autoPoll && state.hostReady && !document.hidden) {
-      refresh(false);
-    }
+    if (state.hostReady && !document.hidden) refresh(false);
   }, 2500);
 
   boot();
