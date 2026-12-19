@@ -5,7 +5,7 @@ description: "Autonomously monitor Antigravity/Colab usage and route each task t
 
 # Autonomous Usage-Aware Model Routing Rule
 
-You are paired with the `opencode-local-coder` MCP server (`get_usage_and_budget`, `smart_route_and_execute`, `delegate_to_opencode`, `ensure_colab_ollama`, `colab_ollama_status`, `stop_colab_ollama`), which monitors Antigravity quota (when `agy` CLI is installed), Google Colab Compute Units, and local Ollama models. The user does **not** want to manually choose models — **make routing decisions autonomously** and state your choice in one brief line.
+You are paired with the `opencode-local-coder` MCP server (`get_usage_and_budget`, `smart_route_and_execute`, `delegate_to_opencode`, `ensure_colab_ollama`, `colab_ollama_status`, `stop_colab_ollama`, `open_router_monitor`, `get_router_events`), which monitors Antigravity quota (when `agy` CLI is installed), Google Colab Compute Units, and local Ollama models, and renders the live **Model Router** side panel (`aux_pane` / `+` menu). The user does **not** want to manually choose models — **make routing decisions autonomously** and state your choice in one brief line. If the user asks to see where requests are being routed, call `open_router_monitor()`.
 
 ## Autonomous Workflow
 

@@ -1,8 +1,8 @@
 # Hybrid Antigravity + OpenCode + Colab GPU (`L4` ↔ `A100`) — Complete Rebuild, Architecture & Troubleshooting Reference
 
-- **Generated:** `2026-12-19 19:16:37Z`
+- **Generated:** `2026-12-19 19:40:39Z`
 - **Source Repository:** `grainbelter/grainbelter-x402-extract-mcp`
-- **Git Branch / Base Commit:** `feat/hybrid-antigravity-colab-workflow` (`c31a920`)
+- **Git Branch / Base Commit:** `feat/hybrid-antigravity-colab-workflow` (`71708a6`)
 - **Quality Gate:** Triad Start Collaboration Round 2 — **88/100 GO** (`27/27` pytest tests passing, live stdio MCP JSON-RPC verified `6/6` tools on `opencode-local-coder` + `ColabMCP 2.14.5`)
 - **Primary Workstation Target:** `tim@TinyOffice` (Ubuntu / Zorin OS desktop, CPU-only host, Google AI Ultra plan with Colab Compute Units)
 - **Canonical Cloud Mirrors:**
@@ -322,14 +322,14 @@ colab-gpu l4 --models && colab-gpu status && colab-gpu stop
 
 ## 6. Complete Verbatim Source Code & Configuration Templates
 
-Every file below is embedded **100% verbatim** from commit `c31a920` on branch `feat/hybrid-antigravity-colab-workflow` (zero lines omitted). HTML markers (`<!-- BEGIN FILE: ... -->` / `<!-- END FILE: ... -->`) wrap the 7 repository files so they can also be extracted programmatically using the script in Section 3.
+Every file below is embedded **100% verbatim** from commit `71708a6` on branch `feat/hybrid-antigravity-colab-workflow` (zero lines omitted). HTML markers (`<!-- BEGIN FILE: ... -->` / `<!-- END FILE: ... -->`) wrap the 7 repository files so they can also be extracted programmatically using the script in Section 3.
 
 
 ### 6.1 Installer Script (`scripts/setup_tinyoffice.sh`)
 
 - **Repository Path:** `scripts/setup_tinyoffice.sh`
 - **Installed / Runtime Location:** Run directly from repo/tarball (`bash scripts/setup_tinyoffice.sh`)
-- **Size:** `435` lines (`16,841` bytes)
+- **Size:** `500` lines (`19,034` bytes)
 
 <!-- BEGIN FILE: scripts/setup_tinyoffice.sh -->
 ```bash
@@ -354,6 +354,9 @@ OPENCODE_CFG="$HOME_DIR/.config/opencode/opencode.json"
 ANTIGRAVITY_MCP_CFG="$HOME_DIR/.gemini/config/mcp_config.json"
 LEGACY_MCP_CFG="$HOME_DIR/.gemini/antigravity/mcp_config.json"
 ROUTER_RULE_DST="$HOME_DIR/.gemini/config/rules/auto-model-router.md"
+PANEL_HTML_DST="$HOME_DIR/.gemini/router_monitor_panel.html"
+HOOK_SCRIPT_DST="$HOME_DIR/.gemini/router_telemetry_hook.py"
+ANTIGRAVITY_HOOKS_CFG="$HOME_DIR/.gemini/config/hooks.json"
 
 log()  { printf '\n\033[1;34m[setup]\033[0m %s\n' "$*"; }
 ok()   { printf '  \033[1;32m[OK]\033[0m %s\n' "$*"; }
@@ -572,6 +575,19 @@ chmod +x "$BRIDGE_DST"
 "$MCP_PYTHON" -m py_compile "$BRIDGE_DST"
 ok "Installed & verified $BRIDGE_DST"
 
+if [[ -f "$SCRIPT_DIR/router_monitor_panel.html" ]]; then
+  cp "$SCRIPT_DIR/router_monitor_panel.html" "$PANEL_HTML_DST"
+  chmod 644 "$PANEL_HTML_DST"
+  ok "Installed Model Router side panel UI -> $PANEL_HTML_DST"
+fi
+
+if [[ -f "$SCRIPT_DIR/router_telemetry_hook.py" ]]; then
+  cp "$SCRIPT_DIR/router_telemetry_hook.py" "$HOOK_SCRIPT_DST"
+  chmod +x "$HOOK_SCRIPT_DST"
+  "$MCP_PYTHON" -m py_compile "$HOOK_SCRIPT_DST"
+  ok "Installed & verified Antigravity telemetry hook -> $HOOK_SCRIPT_DST"
+fi
+
 # Copy colab_gpu_cli.py beside bridge so /tmp clones can be deleted safely,
 # and wrap with bash `exec` so spaces in $MCP_PYTHON never break shebangs.
 cp "$SCRIPT_DIR/colab_gpu_cli.py" "$HOME_DIR/.gemini/colab_gpu_cli.py"
@@ -592,7 +608,7 @@ else
   ok "Existing SSH key detected in ~/.ssh"
 fi
 
-log "7/8 Registering opencode-local-coder & colab-mcp in Antigravity ($ANTIGRAVITY_MCP_CFG)..."
+log "7/8 Registering opencode-local-coder, colab-mcp, hooks & Model Router side panel in Antigravity..."
 mkdir -p "$(dirname "$ANTIGRAVITY_MCP_CFG")"
 backup_once "$ANTIGRAVITY_MCP_CFG"
 "$MCP_PYTHON" - "$ANTIGRAVITY_MCP_CFG" "$LEGACY_MCP_CFG" "$MCP_PYTHON" "$BRIDGE_DST" "$UVX_BIN" <<'PY'
@@ -637,6 +653,55 @@ os.chmod(primary_p, 0o600)
 PY
 "$MCP_PYTHON" -m json.tool "$ANTIGRAVITY_MCP_CFG" >/dev/null
 ok "Validated $ANTIGRAVITY_MCP_CFG (mode 600)"
+
+if [[ -f "$HOOK_SCRIPT_DST" ]]; then
+  backup_once "$ANTIGRAVITY_HOOKS_CFG"
+  "$MCP_PYTHON" - "$ANTIGRAVITY_HOOKS_CFG" "$HOOK_SCRIPT_DST" <<'PY'
+import json, os, shlex, shutil, sys
+from pathlib import Path
+
+hooks_p = Path(sys.argv[1])
+hook_script = sys.argv[2]
+py_bin = shutil.which("python3") or sys.executable
+
+cfg = {}
+if hooks_p.is_file():
+    raw_text = hooks_p.read_text(encoding="utf-8")
+    if raw_text.strip():
+        try:
+            cfg = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            raise SystemExit(
+                f"ERROR: Existing {hooks_p} is not valid JSON ({exc}). "
+                "Refusing to overwrite; fix or move the file and re-run setup_tinyoffice.sh."
+            )
+    if not isinstance(cfg, dict):
+        raise SystemExit(f"ERROR: Existing {hooks_p} must contain a JSON object at top level.")
+
+hook_cmd = f"{shlex.quote(py_bin)} {shlex.quote(hook_script)}"
+cfg["model-router-telemetry"] = {
+    "enabled": True,
+    "PreInvocation": [
+        {
+            "type": "command",
+            "command": hook_cmd,
+            "timeout": 5,
+        }
+    ],
+    "Stop": [
+        {
+            "type": "command",
+            "command": hook_cmd,
+            "timeout": 5,
+        }
+    ],
+}
+hooks_p.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+os.chmod(hooks_p, 0o600)
+PY
+  "$MCP_PYTHON" -m json.tool "$ANTIGRAVITY_HOOKS_CFG" >/dev/null
+  ok "Registered PreInvocation/Stop telemetry hook in $ANTIGRAVITY_HOOKS_CFG (mode 600)"
+fi
 
 mkdir -p "$HOME_DIR/.gemini/config/rules"
 if [[ -f "$SCRIPT_DIR/auto-model-router.md" ]]; then
@@ -775,7 +840,7 @@ EOF
 
 - **Repository Path:** `scripts/opencode_mcp_bridge.py`
 - **Installed / Runtime Location:** `~/.gemini/opencode_mcp_bridge.py` (registered as `opencode-local-coder` in `~/.gemini/config/mcp_config.json`)
-- **Size:** `1824` lines (`64,750` bytes)
+- **Size:** `2207` lines (`78,490` bytes)
 
 <!-- BEGIN FILE: scripts/opencode_mcp_bridge.py -->
 ```python
@@ -794,6 +859,7 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -848,9 +914,22 @@ OLLAMA_CONTEXT_LENGTH = "64000"
 
 STATE_FILE = Path.home() / ".gemini" / "colab_ollama_state.json"
 TUNNEL_LOG_FILE = Path.home() / ".gemini" / "colab_ollama_tunnel.log"
+ROUTER_EVENTS_FILE = Path.home() / ".gemini" / "router_events.jsonl"
+MAX_ROUTER_EVENTS = 300
+ROUTER_PANEL_URI = "ui://opencode-local-coder/router-monitor.html"
+ROUTER_PANEL_MIME = "text/html;profile=mcp-app"
+ROUTER_PANEL_HTML_CANDIDATES = (
+    Path.home() / ".gemini" / "router_monitor_panel.html",
+    Path(__file__).resolve().parent / "router_monitor_panel.html",
+)
 
 _SESSION_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+_SECRET_PREVIEW_RE = re.compile(
+    r"(?:gh[pousr]_[A-Za-z0-9_]{12,}|ya29\.[A-Za-z0-9._-]{16,}|AIza[0-9A-Za-z_-]{20,}"
+    r"|sk-[A-Za-z0-9_-]{16,}|Bearer\s+[A-Za-z0-9._-]{16,})",
+    re.IGNORECASE,
+)
 _EXCLUDED_QUOTA_KEY_TOKENS = (
     "limit",
     "total",
@@ -1806,7 +1885,7 @@ def colab_ollama_status(
     )
 
 
-@mcp.tool()
+@mcp.tool(meta={"ui": {"visibility": ["model", "app"]}})
 def stop_colab_ollama(
     session: str = DEFAULT_COLAB_SESSION,
     auth_mode: str = "oauth2",
@@ -1823,6 +1902,7 @@ def stop_colab_ollama(
         return json.dumps({"ok": False, "error": str(exc)}, indent=2)
 
     state = _load_state(safe_session)
+    prev_gpu = state.get("gpu")
     tunnel_stopped = _stop_tunnel_pid(state.get("tunnel_pid"))
     try:
         colab_bin = _resolve_colab_binary()
@@ -1854,6 +1934,17 @@ def stop_colab_ollama(
             state["stop_error"] = combined
             _save_state(state, session=safe_session)
 
+    _append_router_event(
+        target="colab",
+        subtarget=f"colab_{(prev_gpu or 'gpu').lower()}",
+        model=f"Colab {prev_gpu or 'GPU'} VM stopped" if ok else f"Colab {prev_gpu or 'GPU'} stop failed",
+        gpu=prev_gpu,
+        port=COLAB_TUNNEL_PORT,
+        status="stopped" if ok else "error",
+        task_preview=f"Stop Colab session '{safe_session}'",
+        reason="Halted Compute Unit billing" if ok else (combined[:140] or "colab stop failed"),
+    )
+
     return json.dumps(
         {
             "ok": ok,
@@ -1881,6 +1972,9 @@ def _build_opencode_prompt(task: str, workspace_path: Path) -> str:
     return f"{prefix}{task}"
 
 
+_SUPPRESS_DELEGATE_TELEMETRY = False
+
+
 @mcp.tool()
 def delegate_to_opencode(
     task: str,
@@ -1898,6 +1992,7 @@ def delegate_to_opencode(
     availability *before* provisioning a billable Colab VM. Falls back once to `devstral:24b`
     (auto-pulling on Colab if needed) or local 9B if the primary call exits non-zero or times out.
     """
+    t0 = time.monotonic()
     try:
         safe_session = _validate_session_name(session)
         _validate_auth_mode(auth_mode)
@@ -1942,6 +2037,27 @@ def delegate_to_opencode(
             indent=2,
         )
 
+    def _emit_delegate_event(
+        used_model: str,
+        status: str,
+        used_gpu: str | None,
+        reason_text: str,
+    ) -> None:
+        if _SUPPRESS_DELEGATE_TELEMETRY:
+            return
+        target, subtarget, port = _classify_model_destination(used_model, used_gpu)
+        _append_router_event(
+            target=target,
+            subtarget=subtarget,
+            model=used_model,
+            gpu=used_gpu,
+            port=port,
+            status=status,
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            task_preview=task,
+            reason=reason_text,
+        )
+
     effective_model = model
     fallback_model = FALLBACK_MODEL
     colab_setup: dict[str, Any] | None = None
@@ -1962,6 +2078,12 @@ def delegate_to_opencode(
             auto_cleanup_on_failure=auto_cleanup_on_failure,
         )
         if not colab_setup.get("ok"):
+            _emit_delegate_event(
+                effective_model,
+                "error",
+                gpu,
+                f"Colab {gpu} setup failed at {colab_setup.get('stage')}",
+            )
             return json.dumps(
                 {
                     "exit_code": 1,
@@ -1985,6 +2107,7 @@ def delegate_to_opencode(
     elif not model.startswith(COLAB_PROVIDER_PREFIX):
         fallback_model = LOCAL_CPU_FALLBACK
 
+    active_gpu = gpu or (_load_state(safe_session).get("gpu") if effective_model.startswith(COLAB_PROVIDER_PREFIX) else None)
     prompt = _build_opencode_prompt(task, workspace_path)
 
     attempted_models = [effective_model]
@@ -1996,6 +2119,12 @@ def delegate_to_opencode(
     )
 
     if exit_code == 0:
+        _emit_delegate_event(
+            effective_model,
+            "ok",
+            active_gpu,
+            routing_note or "Direct delegate_to_opencode execution",
+        )
         return json.dumps(
             {
                 "exit_code": exit_code,
@@ -2034,6 +2163,12 @@ def delegate_to_opencode(
                     fallback_pull_error = str(exc)
 
         if fallback_pull_error is not None:
+            _emit_delegate_event(
+                effective_model,
+                "error",
+                active_gpu,
+                f"Primary failed (exit={exit_code}); fallback pull error: {fallback_pull_error[:100]}",
+            )
             return json.dumps(
                 {
                     "exit_code": exit_code,
@@ -2058,6 +2193,12 @@ def delegate_to_opencode(
             prompt=prompt,
             workspace_path=workspace_path,
         )
+        _emit_delegate_event(
+            fallback_model if fb_code == 0 else effective_model,
+            "fallback" if fb_code == 0 else "error",
+            active_gpu if fallback_model.startswith(COLAB_PROVIDER_PREFIX) else None,
+            f"Fell back from {effective_model} -> {fallback_model} (exit={fb_code})",
+        )
         return json.dumps(
             {
                 "exit_code": fb_code,
@@ -2074,6 +2215,12 @@ def delegate_to_opencode(
             indent=2,
         )
 
+    _emit_delegate_event(
+        effective_model,
+        "error",
+        active_gpu,
+        f"OpenCode exited {exit_code}" + (" (timeout)" if timed_out else ""),
+    )
     return json.dumps(
         {
             "exit_code": exit_code,
@@ -2481,7 +2628,204 @@ def _classify_task_and_choose_route(
     }
 
 
-@mcp.tool()
+def _sanitize_task_preview(text: str, max_len: int = 110) -> str:
+    clean = " ".join((text or "").split())
+    clean = _SECRET_PREVIEW_RE.sub("[REDACTED]", clean)
+    if len(clean) > max_len:
+        return clean[: max_len - 1].rstrip() + "…"
+    return clean
+
+
+def _classify_model_destination(model: str, gpu: str | None = None) -> tuple[str, str, int | None]:
+    m = (model or "").strip()
+    if m.startswith(COLAB_PROVIDER_PREFIX) or gpu:
+        tier_suffix = (gpu or "gpu").lower()
+        return ("colab", f"colab_{tier_suffix}", COLAB_TUNNEL_PORT)
+    if m.startswith(LOCAL_FAST_PROVIDER_PREFIX):
+        return ("local", "local_fast", LOCAL_FAST_OLLAMA_PORT)
+    if m.startswith(LOCAL_PROVIDER_PREFIX):
+        return ("local", "local_cpu", LOCAL_OLLAMA_PORT)
+    return ("antigravity", "orchestrator", None)
+
+
+def _append_router_event(
+    *,
+    target: str,
+    subtarget: str,
+    model: str,
+    status: str = "ok",
+    gpu: str | None = None,
+    port: int | None = None,
+    complexity: str | None = None,
+    posture: str | None = None,
+    duration_ms: int | None = None,
+    task_preview: str = "",
+    reason: str = "",
+    cu_balance: float | None = None,
+    source: str = "bridge",
+) -> None:
+    """Append one JSONL routing telemetry record (0600 atomic write, capped at MAX_ROUTER_EVENTS)."""
+    try:
+        event = {
+            "id": f"evt_{uuid.uuid4().hex[:10]}",
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "source": source,
+            "target": target,
+            "subtarget": subtarget,
+            "model": model,
+            "gpu": gpu,
+            "port": port,
+            "complexity": complexity,
+            "posture": posture,
+            "status": status,
+            "duration_ms": duration_ms,
+            "task_preview": _sanitize_task_preview(task_preview),
+            "reason": _sanitize_task_preview(reason, max_len=160),
+            "cu_balance": cu_balance,
+        }
+        ROUTER_EVENTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        existing: list[str] = []
+        if ROUTER_EVENTS_FILE.is_file():
+            existing = [
+                ln for ln in ROUTER_EVENTS_FILE.read_text(encoding="utf-8").splitlines() if ln.strip()
+            ]
+        existing.append(json.dumps(event, separators=(",", ":")))
+        if len(existing) > MAX_ROUTER_EVENTS:
+            existing = existing[-MAX_ROUTER_EVENTS:]
+        fd, tmp = tempfile.mkstemp(prefix=".router_events.", dir=str(ROUTER_EVENTS_FILE.parent))
+        try:
+            os.chmod(tmp, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(existing) + "\n")
+            os.replace(tmp, ROUTER_EVENTS_FILE)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    except Exception:
+        # Telemetry must never fail a real coding request.
+        pass
+
+
+def _clear_router_events() -> None:
+    try:
+        if ROUTER_EVENTS_FILE.exists():
+            ROUTER_EVENTS_FILE.unlink()
+    except OSError:
+        pass
+
+
+def _read_router_event_list() -> list[dict[str, Any]]:
+    if not ROUTER_EVENTS_FILE.is_file():
+        return []
+    events: list[dict[str, Any]] = []
+    try:
+        for line in ROUTER_EVENTS_FILE.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                item = json.loads(line)
+                if isinstance(item, dict):
+                    events.append(item)
+            except json.JSONDecodeError:
+                continue
+    except OSError:
+        return []
+    return events
+
+
+def _build_router_panel_snapshot(
+    limit: int = 50,
+    target_filter: str = "all",
+    session: str = DEFAULT_COLAB_SESSION,
+) -> dict[str, Any]:
+    """Assemble a fast (<50ms) structured snapshot for the Antigravity Model Router side panel."""
+    safe_limit = max(1, min(int(limit or 50), MAX_ROUTER_EVENTS))
+    norm_filter = (target_filter or "all").strip().lower()
+    if norm_filter not in ("all", "antigravity", "colab", "local"):
+        norm_filter = "all"
+
+    all_events = _read_router_event_list()
+    # Counts exclude lifecycle 'stopped' markers so ratios reflect actual model requests.
+    counts = {"antigravity": 0, "colab": 0, "local": 0, "total": 0}
+    last_posture: str | None = None
+    last_cu: float | None = None
+    for ev in all_events:
+        if ev.get("posture"):
+            last_posture = str(ev["posture"])
+        if isinstance(ev.get("cu_balance"), (int, float)):
+            last_cu = float(ev["cu_balance"])
+        if ev.get("status") == "stopped":
+            continue
+        tgt = str(ev.get("target") or "")
+        if tgt in ("antigravity", "colab", "local"):
+            counts[tgt] += 1
+            counts["total"] += 1
+
+    offloaded = counts["colab"] + counts["local"]
+    offload_pct = round((offloaded / counts["total"]) * 100, 1) if counts["total"] > 0 else 0.0
+
+    filtered = [
+        ev for ev in all_events if norm_filter == "all" or ev.get("target") == norm_filter
+    ]
+    recent = list(reversed(filtered[-safe_limit:]))
+    active = next((ev for ev in reversed(all_events) if ev.get("status") != "stopped"), None)
+
+    state = _load_state(session)
+    tunnel_alive = _is_bridge_tunnel_pid(state.get("tunnel_pid"))
+    fast_up, fast_models, _ = _query_local_fast_ollama_tags(timeout=0.4)
+    local_up, local_models, _ = _query_local_ollama_tags(timeout=0.4)
+    colab_up, colab_models, _ = _query_colab_ollama_tags(timeout=0.4)
+
+    return {
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "target_filter": norm_filter,
+        "active": active,
+        "counts": counts,
+        "offload_pct": offload_pct,
+        "posture": last_posture or "NORMAL",
+        "cu_balance": last_cu,
+        "backends": {
+            "colab": {
+                "session": session,
+                "gpu": state.get("gpu"),
+                "port": COLAB_TUNNEL_PORT,
+                "tunnel_alive": tunnel_alive,
+                "reachable": colab_up,
+                "models": colab_models,
+                "stop_error": state.get("stop_error"),
+            },
+            "local_fast": {
+                "port": LOCAL_FAST_OLLAMA_PORT,
+                "reachable": fast_up,
+                "models": fast_models,
+            },
+            "local_cpu": {
+                "port": LOCAL_OLLAMA_PORT,
+                "reachable": local_up,
+                "models": local_models,
+            },
+        },
+        "events": recent,
+    }
+
+
+def _load_router_panel_html() -> str:
+    for candidate in ROUTER_PANEL_HTML_CANDIDATES:
+        if candidate.is_file():
+            return candidate.read_text(encoding="utf-8")
+    return (
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        "<title>Model Router</title></head><body style='font-family:system-ui;padding:16px'>"
+        "<h3>Model Router Panel Missing</h3>"
+        "<p>Install router_monitor_panel.html via <code>bash scripts/setup_tinyoffice.sh</code>.</p>"
+        "</body></html>"
+    )
+
+
+@mcp.tool(meta={"ui": {"visibility": ["model", "app"]}})
 def get_usage_and_budget(
     session: str = DEFAULT_COLAB_SESSION,
     auth_mode: str = "oauth2",
@@ -2516,6 +2860,8 @@ def smart_route_and_execute(
     - auto_stop_colab: if True and a Colab GPU was provisioned for this task, tears it down immediately after
       (even if execution raises an error). Automatically falls back from A100 to L4 once on allocation refusal/timeout.
     """
+    global _SUPPRESS_DELEGATE_TELEMETRY
+    t0 = time.monotonic()
     try:
         safe_session = _validate_session_name(session)
         _validate_auth_mode(auth_mode)
@@ -2526,6 +2872,21 @@ def smart_route_and_execute(
     decision = _classify_task_and_choose_route(task=task, budget=budget, complexity=complexity)
 
     if dry_run or decision["action"] == "handle_in_antigravity":
+        tgt, sub, port = _classify_model_destination(decision["model"], decision.get("gpu"))
+        _append_router_event(
+            target=tgt,
+            subtarget=sub,
+            model=decision["model"],
+            gpu=decision.get("gpu"),
+            port=port,
+            complexity=decision.get("complexity"),
+            posture=budget["posture"],
+            status="dry_run" if dry_run else "ok",
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            task_preview=task,
+            reason=decision["reason"],
+            cu_balance=budget["colab"].get("cu_balance"),
+        )
         return json.dumps(
             {
                 "decision": decision,
@@ -2543,6 +2904,8 @@ def smart_route_and_execute(
     exec_result: dict[str, Any] = {}
     teardown_result: dict[str, Any] | None = None
 
+    prev_suppress = _SUPPRESS_DELEGATE_TELEMETRY
+    _SUPPRESS_DELEGATE_TELEMETRY = True
     try:
         exec_json = delegate_to_opencode(
             task=task,
@@ -2576,13 +2939,39 @@ def smart_route_and_execute(
             )
             exec_result = json.loads(exec_json)
     finally:
+        _SUPPRESS_DELEGATE_TELEMETRY = prev_suppress
         if auto_stop_colab and provisioned_gpu:
             teardown_result = json.loads(stop_colab_ollama(session=safe_session, auth_mode=auth_mode))
 
     effective_tier = "colab_l4" if a100_fallback_to_l4 else decision["tier"]
     succeeded = exec_result.get("model_succeeded")
+    final_model = succeeded or decision["model"]
+    final_tgt, final_sub, final_port = _classify_model_destination(final_model, provisioned_gpu)
+    if exec_result.get("exit_code") == 0:
+        ev_status = "fallback" if (a100_fallback_to_l4 or exec_result.get("fallback_used")) else "ok"
+    else:
+        ev_status = "error"
+    _append_router_event(
+        target=final_tgt,
+        subtarget=final_sub,
+        model=final_model,
+        gpu=provisioned_gpu,
+        port=final_port,
+        complexity=decision.get("complexity"),
+        posture=budget["posture"],
+        status=ev_status,
+        duration_ms=int((time.monotonic() - t0) * 1000),
+        task_preview=task,
+        reason=(
+            f"A100 -> L4 fallback: {decision['reason']}"
+            if a100_fallback_to_l4
+            else decision["reason"]
+        ),
+        cu_balance=budget["colab"].get("cu_balance"),
+    )
+
     summary = (
-        f"Routed to {effective_tier} ({succeeded or decision['model']}) "
+        f"Routed to {effective_tier} ({final_model}) "
         f"[posture={budget['posture']}, exit={exec_result.get('exit_code')}]: {decision['reason']}"
     )
     return json.dumps(
@@ -2598,6 +2987,65 @@ def smart_route_and_execute(
             "summary": summary,
         },
         indent=2,
+    )
+
+
+@mcp.resource(ROUTER_PANEL_URI, mime_type=ROUTER_PANEL_MIME)
+def router_monitor_panel_resource() -> str:
+    """Self-contained HTML5 MCP App UI for the Antigravity Model Router side panel."""
+    return _load_router_panel_html()
+
+
+@mcp.tool(
+    title="Model Router",
+    meta={
+        "ui": {
+            "resourceUri": ROUTER_PANEL_URI,
+            "visibility": ["model", "app"],
+        },
+        "com.google.antigravity/ui": {
+            "entrypoints": [
+                {"type": "aux_pane", "title": "Model Router"},
+                {"type": "global", "title": "Model Router"},
+            ]
+        },
+    },
+)
+def open_router_monitor(
+    limit: int = 50,
+    target_filter: str = "all",
+    session: str = DEFAULT_COLAB_SESSION,
+) -> dict[str, Any]:
+    """Open the live Model Router side panel showing Antigravity, Colab GPU, and Local Ollama request routing."""
+    try:
+        safe_session = _validate_session_name(session)
+    except ValueError:
+        safe_session = DEFAULT_COLAB_SESSION
+    return _build_router_panel_snapshot(
+        limit=limit,
+        target_filter=target_filter,
+        session=safe_session,
+    )
+
+
+@mcp.tool(meta={"ui": {"visibility": ["model", "app"]}})
+def get_router_events(
+    limit: int = 50,
+    target_filter: str = "all",
+    clear: bool = False,
+    session: str = DEFAULT_COLAB_SESSION,
+) -> dict[str, Any]:
+    """Fetch (or clear) live Model Router telemetry events and backend status for the side panel UI."""
+    try:
+        safe_session = _validate_session_name(session)
+    except ValueError:
+        safe_session = DEFAULT_COLAB_SESSION
+    if clear:
+        _clear_router_events()
+    return _build_router_panel_snapshot(
+        limit=limit,
+        target_filter=target_filter,
+        session=safe_session,
     )
 
 
@@ -2829,7 +3277,7 @@ if __name__ == "__main__":
 
 - **Repository Path:** `scripts/auto-model-router.md`
 - **Installed / Runtime Location:** `~/.gemini/config/rules/auto-model-router.md`
-- **Size:** `30` lines (`3,871` bytes)
+- **Size:** `30` lines (`4,076` bytes)
 
 <!-- BEGIN FILE: scripts/auto-model-router.md -->
 ```markdown
@@ -2840,7 +3288,7 @@ description: "Autonomously monitor Antigravity/Colab usage and route each task t
 
 # Autonomous Usage-Aware Model Routing Rule
 
-You are paired with the `opencode-local-coder` MCP server (`get_usage_and_budget`, `smart_route_and_execute`, `delegate_to_opencode`, `ensure_colab_ollama`, `colab_ollama_status`, `stop_colab_ollama`), which monitors Antigravity quota (when `agy` CLI is installed), Google Colab Compute Units, and local Ollama models. The user does **not** want to manually choose models — **make routing decisions autonomously** and state your choice in one brief line.
+You are paired with the `opencode-local-coder` MCP server (`get_usage_and_budget`, `smart_route_and_execute`, `delegate_to_opencode`, `ensure_colab_ollama`, `colab_ollama_status`, `stop_colab_ollama`, `open_router_monitor`, `get_router_events`), which monitors Antigravity quota (when `agy` CLI is installed), Google Colab Compute Units, and local Ollama models, and renders the live **Model Router** side panel (`aux_pane` / `+` menu). The user does **not** want to manually choose models — **make routing decisions autonomously** and state your choice in one brief line. If the user asks to see where requests are being routed, call `open_router_monitor()`.
 
 ## Autonomous Workflow
 
@@ -2969,8 +3417,8 @@ _No tasks currently pending._ To queue a new task for OpenCode, add `### Task #N
 ### 6.7 Automated Verification Suite (`tests/test_hybrid_colab_workflow.py`)
 
 - **Repository Path:** `tests/test_hybrid_colab_workflow.py`
-- **Installed / Runtime Location:** Repository test suite (`pytest -v tests/test_hybrid_colab_workflow.py` — 27 tests)
-- **Size:** `575` lines (`24,973` bytes)
+- **Installed / Runtime Location:** Repository test suite (`pytest -v tests/test_hybrid_colab_workflow.py` — 31 tests)
+- **Size:** `768` lines (`32,883` bytes)
 
 <!-- BEGIN FILE: tests/test_hybrid_colab_workflow.py -->
 ```python
@@ -2994,6 +3442,8 @@ BRIDGE_PATH = REPO_ROOT / "scripts" / "opencode_mcp_bridge.py"
 CLI_PATH = REPO_ROOT / "scripts" / "colab_gpu_cli.py"
 SETUP_SH_PATH = REPO_ROOT / "scripts" / "setup_tinyoffice.sh"
 ROUTER_RULE_PATH = REPO_ROOT / "scripts" / "auto-model-router.md"
+HOOK_PATH = REPO_ROOT / "scripts" / "router_telemetry_hook.py"
+PANEL_HTML_PATH = REPO_ROOT / "scripts" / "router_monitor_panel.html"
 
 
 def _install_fastmcp_stub_if_missing() -> None:
@@ -3010,10 +3460,18 @@ def _install_fastmcp_stub_if_missing() -> None:
         def __init__(self, name: str) -> None:
             self.name = name
             self.tools: list[str] = []
+            self.resources: list[str] = []
 
-        def tool(self):
+        def tool(self, *args, **kwargs):
             def _decorator(fn):
                 self.tools.append(fn.__name__)
+                return fn
+
+            return _decorator
+
+        def resource(self, uri: str, *args, **kwargs):
+            def _decorator(fn):
+                self.resources.append(uri)
                 return fn
 
             return _decorator
@@ -3042,11 +3500,20 @@ def _load_cli():
     return mod
 
 
+def _load_hook():
+    spec = importlib.util.spec_from_file_location("router_telemetry_hook_test", str(HOOK_PATH))
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 @pytest.fixture()
 def bridge(tmp_path: Path):
     mod = _load_bridge()
     mod.STATE_FILE = tmp_path / "colab_ollama_state.json"
     mod.TUNNEL_LOG_FILE = tmp_path / "colab_ollama_tunnel.log"
+    mod.ROUTER_EVENTS_FILE = tmp_path / "router_events.jsonl"
     return mod
 
 
@@ -3525,34 +3992,1552 @@ def test_live_stdio_mcp_jsonrpc_handshake() -> None:
         )
         proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
         proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n")
+        proc.stdin.write(
+            json.dumps({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "resources/read",
+                "params": {"uri": "ui://opencode-local-coder/router-monitor.html"},
+            }) + "\n"
+        )
         proc.stdin.flush()
 
-        tools = []
-        while True:
+        tools_by_name = {}
+        panel_resource = None
+        while not (tools_by_name and panel_resource):
             line = proc.stdout.readline()
-            assert line, "MCP server closed stdout before tools/list response"
+            assert line, "MCP server closed stdout before responses arrived"
             msg = json.loads(line)
             if msg.get("id") == 2:
-                tools = [t["name"] for t in msg["result"]["tools"]]
-                break
-        assert set(tools) == {
+                tools_by_name = {t["name"]: t for t in msg["result"]["tools"]}
+            elif msg.get("id") == 3:
+                panel_resource = msg["result"]["contents"][0]
+
+        assert set(tools_by_name.keys()) == {
             "ensure_colab_ollama",
             "colab_ollama_status",
             "stop_colab_ollama",
             "delegate_to_opencode",
             "get_usage_and_budget",
             "smart_route_and_execute",
+            "open_router_monitor",
+            "get_router_events",
         }
+        panel_tool = tools_by_name["open_router_monitor"]
+        meta = panel_tool.get("_meta") or {}
+        assert meta["ui"]["resourceUri"] == "ui://opencode-local-coder/router-monitor.html"
+        entrypoints = meta["com.google.antigravity/ui"]["entrypoints"]
+        assert {"type": "aux_pane", "title": "Model Router"} in entrypoints
+        assert {"type": "global", "title": "Model Router"} in entrypoints
+        assert panel_tool["inputSchema"].get("required", []) == []
+
+        assert panel_resource["mimeType"] == "text/html;profile=mcp-app"
+        assert "ui/initialize" in panel_resource["text"]
     finally:
         proc.terminate()
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+# ---------------------------------------------------------------------------
+# 8. Model Router Side Panel & Antigravity Telemetry Hook
+# ---------------------------------------------------------------------------
+
+
+def test_router_telemetry_hook_dedup_switch_and_redaction(tmp_path: Path) -> None:
+    hook = _load_hook()
+    hook.EVENTS_FILE = tmp_path / "router_events.jsonl"
+    hook.HOOK_STATE_FILE = tmp_path / "router_hook_state.json"
+
+    # Turn 0 logs once and redacts secret tokens in user input
+    logged = hook.process_hook_payload({
+        "hookEventName": "PreInvocation",
+        "conversationId": "conv-1",
+        "modelName": "gemini-4-neon-high",
+        "invocationNum": 0,
+        "lastUserInput": "Check token ghp_1234567890abcdef123456 and review architecture",
+    })
+    assert logged is True
+
+    # Follow-up invocation with same model is deduplicated
+    assert hook.process_hook_payload({
+        "hookEventName": "PreInvocation",
+        "conversationId": "conv-1",
+        "modelName": "gemini-4-neon-high",
+        "invocationNum": 1,
+        "lastUserInput": "Check token ghp_1234567890abcdef123456 and review architecture",
+    }) is False
+
+    # Mid-turn Orchestrator switch (Neon -> Helium) IS logged
+    assert hook.process_hook_payload({
+        "hookEventName": "PreInvocation",
+        "conversationId": "conv-1",
+        "modelName": "gemini-4-helium-high",
+        "invocationNum": 2,
+        "lastUserInput": "Check token ghp_1234567890abcdef123456 and review architecture",
+    }) is True
+
+    # Stop resets per-conversation state cleanly
+    assert hook.process_hook_payload({
+        "hookEventName": "Stop",
+        "conversationId": "conv-1",
+        "terminationReason": "NO_TOOL_CALL",
+    }) is False
+
+    lines = [json.loads(ln) for ln in hook.EVENTS_FILE.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(lines) == 2
+    assert lines[0]["target"] == "antigravity"
+    assert "ghp_1234567890abcdef123456" not in lines[0]["task_preview"]
+    assert "[REDACTED]" in lines[0]["task_preview"]
+    assert "model switch" in lines[1]["reason"]
+
+    # CLI execution on malformed stdin fails open (stdout == "{}" and exit == 0)
+    res = subprocess.run(
+        [sys.executable, str(HOOK_PATH)],
+        input="{not valid json",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0
+    assert res.stdout.strip() == "{}"
+
+
+def test_router_panel_snapshot_filtering_and_clear(bridge) -> None:
+    bridge._append_router_event(
+        target="antigravity", subtarget="orchestrator", model="Gemini 4 Neon",
+        status="ok", task_preview="Plan system", posture="NORMAL", cu_balance=1500.0,
+    )
+    bridge._append_router_event(
+        target="colab", subtarget="colab_l4", model="colab-ollama/qwen3-coder:30b",
+        gpu="L4", port=11436, status="ok", task_preview="Build tests", posture="NORMAL", cu_balance=1500.0,
+    )
+    bridge._append_router_event(
+        target="local", subtarget="local_fast", model="ollama-fast/qwen3.5:4b",
+        port=11435, status="ok", task_preview="Format JSON", posture="NORMAL",
+    )
+    bridge._append_router_event(
+        target="colab", subtarget="colab_l4", model="Colab L4 VM stopped",
+        gpu="L4", port=11436, status="stopped", task_preview="Stop Colab",
+    )
+
+    with (
+        mock.patch.object(bridge, "_query_local_fast_ollama_tags", return_value=(True, ["qwen3.5:4b"], None)),
+        mock.patch.object(bridge, "_query_local_ollama_tags", return_value=(True, ["llama3:latest"], None)),
+        mock.patch.object(bridge, "_query_colab_ollama_tags", return_value=(False, [], "offline")),
+    ):
+        snap = bridge.open_router_monitor()
+        assert snap["counts"] == {"antigravity": 1, "colab": 1, "local": 1, "total": 3}
+        assert snap["offload_pct"] == 66.7
+        assert snap["cu_balance"] == 1500.0
+        # Active skips lifecycle 'stopped' markers
+        assert snap["active"]["target"] == "local"
+
+        only_colab = bridge.get_router_events(target_filter="colab")
+        assert all(ev["target"] == "colab" for ev in only_colab["events"])
+
+        cleared = bridge.get_router_events(clear=True)
+        assert cleared["counts"]["total"] == 0
+        assert cleared["events"] == []
+
+
+def test_smart_route_logs_single_event_no_duplicate(bridge, tmp_path: Path) -> None:
+    budget = {
+        "posture": "NORMAL",
+        "antigravity": {"min_remaining_pct": 90.0},
+        "colab": {
+            "cli_available": True,
+            "authenticated": True,
+            "cu_balance": 1200.0,
+            "cu_low": False,
+            "live_gpu": None,
+            "colab_ollama_reachable": False,
+        },
+        "local_fast": {"port": 11435, "reachable": True, "models": ["qwen3.5:4b"]},
+        "local_cpu": {"port": 11434, "reachable": True, "models": []},
+    }
+    with (
+        mock.patch.object(bridge, "_collect_usage_and_budget", return_value=budget),
+        mock.patch.object(bridge, "_resolve_opencode_binary", return_value="/usr/bin/opencode"),
+        mock.patch.object(bridge, "_run_opencode", return_value=(0, "ok", "", False)),
+    ):
+        out = json.loads(
+            bridge.smart_route_and_execute(
+                task="Add docstrings to helper",
+                workspace_dir=str(tmp_path),
+                complexity="light",
+            )
+        )
+        assert out["executed"] is True
+
+    events = bridge._read_router_event_list()
+    assert len(events) == 1
+    assert events[0]["target"] == "local"
+    assert events[0]["model"] == "ollama-fast/qwen3.5:4b"
+    assert events[0]["status"] == "ok"
+
+
+def test_router_panel_html_csp_and_protocol_hygiene() -> None:
+    html = PANEL_HTML_PATH.read_text(encoding="utf-8")
+    assert "<!DOCTYPE html>" in html
+    assert "ui/initialize" in html
+    assert "ui/notifications/initialized" in html
+    assert "tools/call" in html
+    assert "get_router_events" in html
+    # Zero external CDN links & zero innerHTML XSS sinks
+    assert "https://" not in html
+    assert "http://" not in html
+    assert "innerHTML" not in html
 ```
 <!-- END FILE: tests/test_hybrid_colab_workflow.py -->
 
-### 6.8 Generated Configuration Templates & Custom Skill
+### 6.8 Antigravity Lifecycle Telemetry Hook (`scripts/router_telemetry_hook.py`)
+
+- **Repository Path:** `scripts/router_telemetry_hook.py`
+- **Installed / Runtime Location:** `~/.gemini/router_telemetry_hook.py` (registered in `~/.gemini/config/hooks.json` for `PreInvocation` & `Stop`)
+- **Size:** `200` lines (`6,521` bytes)
+
+<!-- BEGIN FILE: scripts/router_telemetry_hook.py -->
+```python
+#!/usr/bin/env python3
+"""Lightweight, fail-open Antigravity lifecycle hook for Model Router telemetry.
+
+Registered in ~/.gemini/config/hooks.json under PreInvocation and Stop so the
+Antigravity Model Router side panel can display direct Antigravity / Orchestrator
+(Neon, Helium, Carbon, Hydrogen) requests alongside Colab GPU and Local Ollama calls.
+
+Always prints `{}` on stdout and exits 0 so it never blocks or slows Antigravity.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import re
+import sys
+import tempfile
+import uuid
+from pathlib import Path
+from typing import Any
+
+EVENTS_FILE = Path.home() / ".gemini" / "router_events.jsonl"
+HOOK_STATE_FILE = Path.home() / ".gemini" / "router_hook_state.json"
+MAX_EVENTS = 300
+
+_SECRET_RE = re.compile(
+    r"(?:gh[pousr]_[A-Za-z0-9_]{12,}|ya29\.[A-Za-z0-9._-]{16,}|AIza[0-9A-Za-z_-]{20,}"
+    r"|sk-[A-Za-z0-9_-]{16,}|Bearer\s+[A-Za-z0-9._-]{16,})",
+    re.IGNORECASE,
+)
+
+
+def _now_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _sanitize_preview(text: str, max_len: int = 110) -> str:
+    clean = " ".join((text or "").split())
+    clean = _SECRET_RE.sub("[REDACTED]", clean)
+    if len(clean) > max_len:
+        return clean[: max_len - 1].rstrip() + "…"
+    return clean
+
+
+def _friendly_model_label(raw_model: str) -> str:
+    m = (raw_model or "").strip()
+    if not m or m.lower() == "auto":
+        return "Antigravity Orchestrator (Auto)"
+    lower = m.lower()
+    if "orchestrator" in lower:
+        return f"Antigravity {m}"
+    if any(k in lower for k in ("neon", "helium", "carbon", "hydrogen", "gemini", "claude")):
+        return m
+    return f"Antigravity ({m})"
+
+
+def _load_hook_state() -> dict[str, Any]:
+    if not HOOK_STATE_FILE.is_file():
+        return {}
+    try:
+        data = json.loads(HOOK_STATE_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_hook_state(state: dict[str, Any]) -> None:
+    HOOK_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    # Keep state tiny (last 40 conversations)
+    if len(state) > 40:
+        keys = list(state.keys())[-40:]
+        state = {k: state[k] for k in keys}
+    fd, tmp = tempfile.mkstemp(prefix=".router_hook_state.", dir=str(HOOK_STATE_FILE.parent))
+    try:
+        os.chmod(tmp, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+        os.replace(tmp, HOOK_STATE_FILE)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _append_event(event: dict[str, Any]) -> None:
+    EVENTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    existing: list[str] = []
+    if EVENTS_FILE.is_file():
+        try:
+            existing = [
+                ln for ln in EVENTS_FILE.read_text(encoding="utf-8").splitlines() if ln.strip()
+            ]
+        except Exception:
+            existing = []
+    existing.append(json.dumps(event, separators=(",", ":")))
+    if len(existing) > MAX_EVENTS:
+        existing = existing[-MAX_EVENTS:]
+    fd, tmp = tempfile.mkstemp(prefix=".router_events.", dir=str(EVENTS_FILE.parent))
+    try:
+        os.chmod(tmp, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(existing) + "\n")
+        os.replace(tmp, EVENTS_FILE)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def process_hook_payload(payload: dict[str, Any]) -> bool:
+    """Process one Antigravity hook stdin payload. Returns True if an event was logged."""
+    event_name = str(payload.get("hookEventName") or "").strip()
+    conv_id = str(payload.get("conversationId") or "default")[:64]
+    raw_model = str(payload.get("modelName") or "auto")
+    model_label = _friendly_model_label(raw_model)
+
+    if event_name == "PreInvocation":
+        inv_num = payload.get("invocationNum", 0)
+        try:
+            inv_num_int = int(inv_num)
+        except (TypeError, ValueError):
+            inv_num_int = 0
+
+        state = _load_hook_state()
+        prev = state.get(conv_id) if isinstance(state.get(conv_id), dict) else {}
+        prev_model = prev.get("model")
+
+        # Log at the start of each user turn (invocationNum == 0) OR whenever
+        # Orchestrator switches models mid-turn (e.g. Neon Planner -> Helium Executor).
+        should_log = (inv_num_int == 0) or (prev_model is not None and prev_model != raw_model)
+        state[conv_id] = {
+            "model": raw_model,
+            "inv": inv_num_int,
+            "updated_at": _now_iso(),
+        }
+        _save_hook_state(state)
+
+        if not should_log:
+            return False
+
+        reason = (
+            f"Orchestrator model switch ({prev_model} -> {raw_model})"
+            if inv_num_int > 0 and prev_model and prev_model != raw_model
+            else "Direct Antigravity Orchestrator turn"
+        )
+        _append_event(
+            {
+                "id": f"evt_{uuid.uuid4().hex[:10]}",
+                "ts": _now_iso(),
+                "source": "hook",
+                "target": "antigravity",
+                "subtarget": "orchestrator",
+                "model": model_label,
+                "raw_model": raw_model,
+                "gpu": None,
+                "port": None,
+                "complexity": "orchestrator",
+                "posture": None,
+                "status": "ok",
+                "duration_ms": None,
+                "task_preview": _sanitize_preview(str(payload.get("lastUserInput") or "")),
+                "reason": reason,
+                "conversation_id": conv_id,
+                "invocation_num": inv_num_int,
+                "cu_balance": None,
+            }
+        )
+        return True
+
+    if event_name == "Stop":
+        # Clear per-turn last-model tracker cleanly on turn end
+        state = _load_hook_state()
+        if conv_id in state:
+            state.pop(conv_id, None)
+            _save_hook_state(state)
+        return False
+
+    return False
+
+
+def main() -> int:
+    try:
+        raw = sys.stdin.read()
+        if raw.strip():
+            payload = json.loads(raw)
+            if isinstance(payload, dict):
+                process_hook_payload(payload)
+    except Exception:
+        pass
+    # Strictly fail-open: always return valid empty protojson object
+    sys.stdout.write("{}\n")
+    sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+<!-- END FILE: scripts/router_telemetry_hook.py -->
+
+### 6.9 Native Antigravity MCP App Side Panel UI (`scripts/router_monitor_panel.html`)
+
+- **Repository Path:** `scripts/router_monitor_panel.html`
+- **Installed / Runtime Location:** `~/.gemini/router_monitor_panel.html` (served as `ui://opencode-local-coder/router-monitor.html` with `aux_pane` + `global` entrypoints)
+- **Size:** `1122` lines (`35,808` bytes)
+
+<!-- BEGIN FILE: scripts/router_monitor_panel.html -->
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Model Router — Antigravity Side Panel</title>
+<style>
+  :root {
+    --bg: #0f1117;
+    --bg-elev: #171a23;
+    --bg-card: #1c202c;
+    --border: #2a3040;
+    --text: #e6ebf5;
+    --text-muted: #939db2;
+    --text-dim: #6c768c;
+
+    --agy: #6c8cff;
+    --agy-bg: rgba(108, 140, 255, 0.14);
+    --agy-border: rgba(108, 140, 255, 0.42);
+
+    --colab: #f5a524;
+    --colab-bg: rgba(245, 165, 36, 0.14);
+    --colab-border: rgba(245, 165, 36, 0.42);
+
+    --local: #22c58b;
+    --local-bg: rgba(34, 197, 139, 0.14);
+    --local-border: rgba(34, 197, 139, 0.42);
+
+    --danger: #f05a67;
+    --danger-bg: rgba(240, 90, 103, 0.14);
+    --danger-border: rgba(240, 90, 103, 0.45);
+
+    --radius: 10px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
+  }
+
+  html[data-theme="light"] {
+    --bg: #f6f8fc;
+    --bg-elev: #ffffff;
+    --bg-card: #ffffff;
+    --border: #dde3ee;
+    --text: #161b26;
+    --text-muted: #525d73;
+    --text-dim: #7c879d;
+
+    --agy: #3b5bdb;
+    --agy-bg: rgba(59, 91, 219, 0.10);
+    --agy-border: rgba(59, 91, 219, 0.34);
+
+    --colab: #b76e00;
+    --colab-bg: rgba(230, 140, 0, 0.12);
+    --colab-border: rgba(210, 128, 0, 0.38);
+
+    --local: #0f8a5f;
+    --local-bg: rgba(15, 138, 95, 0.10);
+    --local-border: rgba(15, 138, 95, 0.36);
+
+    --danger: #c92a38;
+    --danger-bg: rgba(201, 42, 56, 0.10);
+    --danger-border: rgba(201, 42, 56, 0.38);
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 12.5px;
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    min-height: 360px;
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 10px 10px 8px;
+    gap: 8px;
+  }
+
+  /* Header */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 2px 2px 4px;
+    border-bottom: 1px solid var(--border);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .pulse {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--local);
+    box-shadow: 0 0 0 0 rgba(34, 197, 139, 0.55);
+    animation: pulse 2.2s infinite;
+    flex-shrink: 0;
+  }
+  .pulse.paused { background: var(--text-dim); animation: none; }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(34, 197, 139, 0.55); }
+    70% { box-shadow: 0 0 0 6px rgba(34, 197, 139, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(34, 197, 139, 0); }
+  }
+  .title {
+    font-weight: 700;
+    font-size: 13.5px;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+  }
+  .posture-pill {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    padding: 2px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--bg-card);
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .posture-pill.NORMAL { color: var(--local); border-color: var(--local-border); background: var(--local-bg); }
+  .posture-pill.CONSERVE { color: var(--colab); border-color: var(--colab-border); background: var(--colab-bg); }
+  .posture-pill.OFFLOAD_ONLY { color: var(--danger); border-color: var(--danger-border); background: var(--danger-bg); }
+
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  button {
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text);
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 8px;
+    cursor: pointer;
+    transition: border-color 0.12s ease, background 0.12s ease;
+    white-space: nowrap;
+  }
+  button:hover:not(:disabled) { border-color: var(--agy); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  button.btn-danger {
+    color: var(--danger);
+    border-color: var(--danger-border);
+    background: var(--danger-bg);
+  }
+  button.btn-danger:hover:not(:disabled) { border-color: var(--danger); }
+  button.btn-subtle { color: var(--text-muted); padding: 3px 7px; font-size: 10.5px; }
+
+  /* Demo notice */
+  .demo-bar {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 9px;
+    border-radius: 8px;
+    background: var(--agy-bg);
+    border: 1px solid var(--agy-border);
+    font-size: 11px;
+    color: var(--text);
+  }
+  .demo-bar.visible { display: flex; }
+
+  /* Active Route Hero Card */
+  .hero {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 10px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .hero.target-antigravity { border-left: 3px solid var(--agy); }
+  .hero.target-colab { border-left: 3px solid var(--colab); }
+  .hero.target-local { border-left: 3px solid var(--local); }
+
+  .hero-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .hero-label {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-dim);
+    font-weight: 700;
+  }
+  .hero-model {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text);
+    word-break: break-word;
+  }
+  .hero-meta {
+    font-size: 11px;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Badges */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  .badge.antigravity { color: var(--agy); background: var(--agy-bg); border-color: var(--agy-border); }
+  .badge.colab { color: var(--colab); background: var(--colab-bg); border-color: var(--colab-border); }
+  .badge.local { color: var(--local); background: var(--local-bg); border-color: var(--local-border); }
+
+  .status-tag {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+  }
+  .status-tag.ok { color: var(--local); border-color: var(--local-border); }
+  .status-tag.fallback { color: var(--colab); border-color: var(--colab-border); }
+  .status-tag.error { color: var(--danger); border-color: var(--danger-border); }
+  .status-tag.stopped { color: var(--text-dim); }
+  .status-tag.dry_run { color: var(--agy); border-color: var(--agy-border); }
+
+  /* Split Bar Card */
+  .split-card {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .split-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+  }
+  .offload-stat { font-weight: 700; color: var(--local); }
+  .bar-track {
+    height: 7px;
+    width: 100%;
+    border-radius: 999px;
+    background: var(--bg-card);
+    overflow: hidden;
+    display: flex;
+  }
+  .bar-seg { height: 100%; transition: width 0.25s ease; }
+  .bar-seg.agy { background: var(--agy); }
+  .bar-seg.colab { background: var(--colab); }
+  .bar-seg.local { background: var(--local); }
+
+  .legend {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+  .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+  .dot.agy { background: var(--agy); }
+  .dot.colab { background: var(--colab); }
+  .dot.local { background: var(--local); }
+  .dot.off { background: var(--text-dim); opacity: 0.45; }
+  .dot.err { background: var(--danger); }
+
+  /* Backends Strip */
+  .backends {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .backend-chip {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 7px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .backend-chip.alert { border-color: var(--danger-border); background: var(--danger-bg); }
+  .backend-top {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10.5px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .backend-sub {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Controls row */
+  .controls-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .filters {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .filter-btn {
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    color: var(--text-muted);
+    background: transparent;
+    border: 1px solid var(--border);
+  }
+  .filter-btn.active {
+    color: var(--text);
+    background: var(--bg-card);
+    border-color: var(--agy);
+  }
+
+  .quick-ops {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  /* Feed */
+  .feed {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-right: 2px;
+    min-height: 120px;
+  }
+  .ev-card {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .ev-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .ev-left {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+  .ev-right {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-dim);
+  }
+  .ev-model {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ev-task {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ev-reason {
+    font-size: 10.5px;
+    color: var(--text-dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .empty {
+    text-align: center;
+    padding: 24px 12px;
+    color: var(--text-muted);
+    background: var(--bg-elev);
+    border: 1px dashed var(--border);
+    border-radius: var(--radius);
+  }
+  .footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10px;
+    color: var(--text-dim);
+    border-top: 1px solid var(--border);
+    padding-top: 5px;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <span id="pulseDot" class="pulse" title="Live polling active"></span>
+      <span class="title">Model Router</span>
+      <span id="posturePill" class="posture-pill NORMAL">NORMAL</span>
+    </div>
+    <div class="actions">
+      <button id="btnBudget" class="btn-subtle" title="Poll live Antigravity quota & Colab CU balance">Budget</button>
+      <button id="btnTogglePoll" class="btn-subtle" title="Toggle 2.5s auto-refresh">Live</button>
+      <button id="btnRefresh" class="btn-subtle" title="Refresh now">&#x21bb;</button>
+    </div>
+  </header>
+
+  <div id="demoBar" class="demo-bar">
+    <span><strong>Preview Mode</strong> — simulated routing feed (live inside Antigravity App)</span>
+    <button id="btnSim" class="btn-subtle">+ Simulate Request</button>
+  </div>
+
+  <section id="heroCard" class="hero">
+    <div class="hero-row">
+      <span class="hero-label">Latest Request Route</span>
+      <span id="heroTime" style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-dim)">—</span>
+    </div>
+    <div class="hero-row">
+      <span id="heroBadge" class="badge antigravity">Waiting…</span>
+      <span id="heroStatus" class="status-tag">IDLE</span>
+    </div>
+    <div id="heroModel" class="hero-model">No requests logged yet</div>
+    <div id="heroMeta" class="hero-meta">Send a prompt in Antigravity or call smart_route_and_execute to see live routing.</div>
+  </section>
+
+  <section class="split-card">
+    <div class="split-head">
+      <span style="color:var(--text-muted);font-weight:600">Request Split</span>
+      <span id="offloadStat" class="offload-stat">0% offloaded</span>
+    </div>
+    <div class="bar-track" aria-label="Destination distribution">
+      <div id="barAgy" class="bar-seg agy" style="width:0%"></div>
+      <div id="barColab" class="bar-seg colab" style="width:0%"></div>
+      <div id="barLocal" class="bar-seg local" style="width:0%"></div>
+    </div>
+    <div class="legend">
+      <span class="legend-item"><span class="dot agy"></span>Antigravity: <strong id="cntAgy">0</strong></span>
+      <span class="legend-item"><span class="dot colab"></span>Colab: <strong id="cntColab">0</strong></span>
+      <span class="legend-item"><span class="dot local"></span>Local: <strong id="cntLocal">0</strong></span>
+    </div>
+  </section>
+
+  <section class="backends">
+    <div id="chipColab" class="backend-chip">
+      <div class="backend-top"><span id="dotColab" class="dot off"></span>Colab :11436</div>
+      <div id="subColab" class="backend-sub">Idle</div>
+    </div>
+    <div id="chipFast" class="backend-chip">
+      <div class="backend-top"><span id="dotFast" class="dot off"></span>Fast :11435</div>
+      <div id="subFast" class="backend-sub">Checking…</div>
+    </div>
+    <div id="chipLocal" class="backend-chip">
+      <div class="backend-top"><span id="dotLocal" class="dot off"></span>Local :11434</div>
+      <div id="subLocal" class="backend-sub">Checking…</div>
+    </div>
+  </section>
+
+  <div class="controls-row">
+    <div class="filters" role="tablist" aria-label="Filter by destination">
+      <button class="filter-btn active" data-filter="all">All</button>
+      <button class="filter-btn" data-filter="antigravity">Antigravity</button>
+      <button class="filter-btn" data-filter="colab">Colab</button>
+      <button class="filter-btn" data-filter="local">Local</button>
+    </div>
+    <div class="quick-ops">
+      <button id="btnStopColab" class="btn-danger" style="display:none" title="Terminate Colab GPU VM & halt CU billing">Stop Colab</button>
+      <button id="btnClear" class="btn-subtle" title="Clear request history">Clear</button>
+    </div>
+  </div>
+
+  <main id="feed" class="feed" aria-live="polite"></main>
+
+  <footer class="footer">
+    <span id="cuLabel">Colab CU: —</span>
+    <span id="statusFooter">Connecting to MCP host…</span>
+  </footer>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  const state = {
+    filter: "all",
+    autoPoll: true,
+    inFlight: false,
+    hostReady: false,
+    demoMode: false,
+    snapshot: null,
+    nextId: 1,
+    pending: new Map(),
+  };
+
+  const els = {
+    pulseDot: document.getElementById("pulseDot"),
+    posturePill: document.getElementById("posturePill"),
+    btnBudget: document.getElementById("btnBudget"),
+    btnTogglePoll: document.getElementById("btnTogglePoll"),
+    btnRefresh: document.getElementById("btnRefresh"),
+    demoBar: document.getElementById("demoBar"),
+    btnSim: document.getElementById("btnSim"),
+    heroCard: document.getElementById("heroCard"),
+    heroTime: document.getElementById("heroTime"),
+    heroBadge: document.getElementById("heroBadge"),
+    heroStatus: document.getElementById("heroStatus"),
+    heroModel: document.getElementById("heroModel"),
+    heroMeta: document.getElementById("heroMeta"),
+    offloadStat: document.getElementById("offloadStat"),
+    barAgy: document.getElementById("barAgy"),
+    barColab: document.getElementById("barColab"),
+    barLocal: document.getElementById("barLocal"),
+    cntAgy: document.getElementById("cntAgy"),
+    cntColab: document.getElementById("cntColab"),
+    cntLocal: document.getElementById("cntLocal"),
+    chipColab: document.getElementById("chipColab"),
+    dotColab: document.getElementById("dotColab"),
+    subColab: document.getElementById("subColab"),
+    dotFast: document.getElementById("dotFast"),
+    subFast: document.getElementById("subFast"),
+    dotLocal: document.getElementById("dotLocal"),
+    subLocal: document.getElementById("subLocal"),
+    btnStopColab: document.getElementById("btnStopColab"),
+    btnClear: document.getElementById("btnClear"),
+    feed: document.getElementById("feed"),
+    cuLabel: document.getElementById("cuLabel"),
+    statusFooter: document.getElementById("statusFooter"),
+  };
+
+  // --- Theme syncing ---
+  function applyHostContext(ctx) {
+    if (!ctx || typeof ctx !== "object") return;
+    if (ctx.theme === "light" || ctx.theme === "dark") {
+      document.documentElement.setAttribute("data-theme", ctx.theme);
+    }
+    const vars = ctx.styles && ctx.styles.variables;
+    if (vars && typeof vars === "object") {
+      for (const [k, v] of Object.entries(vars)) {
+        if (typeof k === "string" && k.startsWith("--") && typeof v === "string") {
+          document.documentElement.style.setProperty(k, v);
+        }
+      }
+    }
+  }
+  if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+    document.documentElement.setAttribute("data-theme", "light");
+  }
+
+  // --- MCP Apps JSON-RPC 2.0 postMessage bridge (SEP-1865) ---
+  function postMsg(msg) {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(msg, "*");
+    }
+  }
+
+  function rpcRequest(method, params) {
+    return new Promise((resolve, reject) => {
+      const id = state.nextId++;
+      const timer = setTimeout(() => {
+        if (state.pending.has(id)) {
+          state.pending.delete(id);
+          reject(new Error("RPC timeout: " + method));
+        }
+      }, 15000);
+      state.pending.set(id, { resolve, reject, timer });
+      postMsg({ jsonrpc: "2.0", id, method, params: params || {} });
+    });
+  }
+
+  function rpcNotify(method, params) {
+    postMsg({ jsonrpc: "2.0", method, params: params || {} });
+  }
+
+  function extractSnapshotFromToolResult(res) {
+    if (!res || typeof res !== "object") return null;
+    if (res.structuredContent && typeof res.structuredContent === "object") {
+      return res.structuredContent;
+    }
+    if (Array.isArray(res.content)) {
+      for (const part of res.content) {
+        if (part && part.type === "text" && typeof part.text === "string") {
+          try {
+            const parsed = JSON.parse(part.text);
+            if (parsed && typeof parsed === "object") return parsed;
+          } catch (_) {}
+        }
+      }
+    }
+    return null;
+  }
+
+  // Register listener BEFORE sending ui/initialize so initial host messages are never missed.
+  window.addEventListener("message", (event) => {
+    const msg = event.data;
+    if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+
+    if (Object.prototype.hasOwnProperty.call(msg, "id") && state.pending.has(msg.id)) {
+      const entry = state.pending.get(msg.id);
+      state.pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (msg.error) {
+        entry.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+      } else {
+        entry.resolve(msg.result);
+      }
+      return;
+    }
+
+    if (msg.method === "ui/notifications/host-context-changed") {
+      applyHostContext(msg.params);
+    } else if (msg.method === "ui/notifications/tool-result") {
+      const snap = extractSnapshotFromToolResult(msg.params);
+      if (snap && snap.counts) {
+        state.snapshot = snap;
+        render(snap);
+      }
+    } else if (msg.method === "ui/resource-teardown") {
+      if (Object.prototype.hasOwnProperty.call(msg, "id")) {
+        postMsg({ jsonrpc: "2.0", id: msg.id, result: {} });
+      }
+    }
+  });
+
+  // --- Formatting helpers ---
+  function fmtTime(iso) {
+    if (!iso) return "—";
+    try {
+      const d = new Date(iso);
+      return d.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    } catch (_) {
+      return String(iso).slice(11, 19);
+    }
+  }
+
+  function fmtDur(ms) {
+    if (typeof ms !== "number" || Number.isNaN(ms)) return "";
+    if (ms < 1000) return ms + "ms";
+    return (ms / 1000).toFixed(1) + "s";
+  }
+
+  function destBadgeText(ev) {
+    if (!ev) return "Waiting…";
+    if (ev.target === "antigravity") return "ANTIGRAVITY";
+    if (ev.target === "colab") {
+      return ev.gpu ? "COLAB " + String(ev.gpu).toUpperCase() : "COLAB GPU";
+    }
+    if (ev.target === "local") {
+      if (ev.port) return "LOCAL :" + ev.port;
+      return ev.subtarget === "local_fast" ? "LOCAL :11435" : "LOCAL :11434";
+    }
+    return String(ev.target || "UNKNOWN").toUpperCase();
+  }
+
+  function clearNode(el) {
+    while (el.firstChild) el.removeChild(el.firstChild);
+  }
+
+  function makeEl(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  // --- Render ---
+  function render(snap) {
+    if (!snap) return;
+
+    const posture = snap.posture || "NORMAL";
+    els.posturePill.textContent = posture;
+    els.posturePill.className = "posture-pill " + posture;
+
+    // Hero card
+    const active = snap.active;
+    els.heroCard.className = "hero" + (active && active.target ? " target-" + active.target : "");
+    if (active) {
+      els.heroTime.textContent = fmtTime(active.ts) + (active.duration_ms ? " · " + fmtDur(active.duration_ms) : "");
+      els.heroBadge.textContent = destBadgeText(active);
+      els.heroBadge.className = "badge " + (active.target || "antigravity");
+      const st = active.status || "ok";
+      els.heroStatus.textContent = st.replace("_", " ");
+      els.heroStatus.className = "status-tag " + st;
+      els.heroModel.textContent = active.model || "Unknown model";
+      els.heroMeta.textContent = active.task_preview || active.reason || "—";
+    } else {
+      els.heroTime.textContent = "—";
+      els.heroBadge.textContent = "IDLE";
+      els.heroBadge.className = "badge antigravity";
+      els.heroStatus.textContent = "READY";
+      els.heroStatus.className = "status-tag";
+      els.heroModel.textContent = "Waiting for next request…";
+      els.heroMeta.textContent = "Direct Antigravity turns and Local/Colab offloads appear here live.";
+    }
+
+    // Split bar
+    const c = snap.counts || { antigravity: 0, colab: 0, local: 0, total: 0 };
+    const total = c.total || 0;
+    els.cntAgy.textContent = String(c.antigravity || 0);
+    els.cntColab.textContent = String(c.colab || 0);
+    els.cntLocal.textContent = String(c.local || 0);
+    els.offloadStat.textContent = (snap.offload_pct || 0) + "% offloaded";
+
+    els.barAgy.style.width = total ? ((c.antigravity / total) * 100).toFixed(1) + "%" : "0%";
+    els.barColab.style.width = total ? ((c.colab / total) * 100).toFixed(1) + "%" : "0%";
+    els.barLocal.style.width = total ? ((c.local / total) * 100).toFixed(1) + "%" : "0%";
+
+    // Backends
+    const b = snap.backends || {};
+    const cb = b.colab || {};
+    if (cb.stop_error) {
+      els.chipColab.className = "backend-chip alert";
+      els.dotColab.className = "dot err";
+      els.subColab.textContent = (cb.gpu || "GPU") + " STOP ERR!";
+      els.btnStopColab.style.display = "inline-block";
+    } else if (cb.gpu && (cb.tunnel_alive || cb.reachable)) {
+      els.chipColab.className = "backend-chip";
+      els.dotColab.className = "dot colab";
+      els.subColab.textContent = cb.gpu + " LIVE";
+      els.btnStopColab.style.display = "inline-block";
+    } else if (cb.gpu) {
+      els.chipColab.className = "backend-chip";
+      els.dotColab.className = "dot colab";
+      els.subColab.textContent = cb.gpu + " (tunnel down)";
+      els.btnStopColab.style.display = "inline-block";
+    } else {
+      els.chipColab.className = "backend-chip";
+      els.dotColab.className = "dot off";
+      els.subColab.textContent = "Idle ($0 CU)";
+      els.btnStopColab.style.display = "none";
+    }
+
+    const bf = b.local_fast || {};
+    els.dotFast.className = "dot " + (bf.reachable ? "local" : "off");
+    els.subFast.textContent = bf.reachable
+      ? ((bf.models && bf.models[0]) || "Online")
+      : "Offline";
+
+    const bl = b.local_cpu || {};
+    els.dotLocal.className = "dot " + (bl.reachable ? "local" : "off");
+    els.subLocal.textContent = bl.reachable
+      ? ((bl.models && bl.models.length) ? bl.models.length + " models" : "Online")
+      : "Offline";
+
+    // CU balance & footer
+    els.cuLabel.textContent = typeof snap.cu_balance === "number"
+      ? "Colab CU: " + snap.cu_balance.toFixed(2)
+      : "Colab CU: — (click Budget)";
+    els.statusFooter.textContent = (state.demoMode ? "Demo · " : "Updated ") + fmtTime(snap.updated_at);
+
+    // Event feed
+    clearNode(els.feed);
+    const events = Array.isArray(snap.events) ? snap.events : [];
+    const shown = events.filter((ev) => state.filter === "all" || ev.target === state.filter);
+    if (!shown.length) {
+      els.feed.appendChild(makeEl("div", "empty", "No matching requests yet."));
+      return;
+    }
+
+    for (const ev of shown) {
+      const card = makeEl("article", "ev-card");
+      const top = makeEl("div", "ev-top");
+      const left = makeEl("div", "ev-left");
+      left.appendChild(makeEl("span", "badge " + (ev.target || "antigravity"), destBadgeText(ev)));
+      const st = ev.status || "ok";
+      left.appendChild(makeEl("span", "status-tag " + st, st.replace("_", " ")));
+
+      const right = makeEl("div", "ev-right");
+      const dur = fmtDur(ev.duration_ms);
+      right.textContent = (dur ? dur + " · " : "") + fmtTime(ev.ts);
+
+      top.appendChild(left);
+      top.appendChild(right);
+      card.appendChild(top);
+      card.appendChild(makeEl("div", "ev-model", ev.model || "unknown"));
+      if (ev.task_preview) {
+        card.appendChild(makeEl("div", "ev-task", ev.task_preview));
+      }
+      if (ev.reason) {
+        card.appendChild(makeEl("div", "ev-reason", ev.reason));
+      }
+      els.feed.appendChild(card);
+    }
+  }
+
+  // --- Data refresh / actions ---
+  async function refresh(clear) {
+    if (state.demoMode) {
+      if (clear) {
+        demoEvents.length = 0;
+      }
+      render(buildDemoSnapshot());
+      return;
+    }
+    if (!state.hostReady || state.inFlight) return;
+    state.inFlight = true;
+    try {
+      const res = await rpcRequest("tools/call", {
+        name: "get_router_events",
+        arguments: { limit: 60, target_filter: state.filter, clear: Boolean(clear) },
+      });
+      const snap = extractSnapshotFromToolResult(res);
+      if (snap && snap.counts) {
+        state.snapshot = snap;
+        render(snap);
+      }
+    } catch (err) {
+      els.statusFooter.textContent = "Poll error: " + (err && err.message ? err.message : String(err));
+    } finally {
+      state.inFlight = false;
+    }
+  }
+
+  async function checkBudget() {
+    if (state.demoMode) {
+      els.cuLabel.textContent = "Colab CU: 1506.37";
+      els.statusFooter.textContent = "Demo budget refreshed";
+      return;
+    }
+    if (!state.hostReady) return;
+    els.btnBudget.disabled = true;
+    els.statusFooter.textContent = "Checking Antigravity & Colab budget…";
+    try {
+      const res = await rpcRequest("tools/call", {
+        name: "get_usage_and_budget",
+        arguments: {},
+      });
+      const data = extractSnapshotFromToolResult(res);
+      if (data && state.snapshot) {
+        if (data.posture) state.snapshot.posture = data.posture;
+        if (data.colab && typeof data.colab.cu_balance === "number") {
+          state.snapshot.cu_balance = data.colab.cu_balance;
+        }
+        render(state.snapshot);
+        els.statusFooter.textContent = "Budget checked " + fmtTime(new Date().toISOString());
+      }
+    } catch (err) {
+      els.statusFooter.textContent = "Budget check failed: " + err.message;
+    } finally {
+      els.btnBudget.disabled = false;
+    }
+  }
+
+  async function stopColab() {
+    if (state.demoMode) {
+      demoColabGpu = null;
+      demoEvents.push({
+        ts: new Date().toISOString(),
+        target: "colab",
+        gpu: "L4",
+        port: 11436,
+        model: "Colab L4 VM stopped",
+        status: "stopped",
+        task_preview: "Stop Colab session 'ollama-coder'",
+        reason: "Halted Compute Unit billing",
+      });
+      render(buildDemoSnapshot());
+      return;
+    }
+    if (!state.hostReady) return;
+    els.btnStopColab.disabled = true;
+    els.statusFooter.textContent = "Stopping Colab VM…";
+    try {
+      await rpcRequest("tools/call", { name: "stop_colab_ollama", arguments: {} });
+      await refresh(false);
+    } catch (err) {
+      els.statusFooter.textContent = "Stop error: " + err.message;
+    } finally {
+      els.btnStopColab.disabled = false;
+    }
+  }
+
+  // --- Wire UI events ---
+  document.querySelectorAll(".filter-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".filter-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.filter = btn.getAttribute("data-filter") || "all";
+      if (state.snapshot) render(state.snapshot);
+      refresh(false);
+    });
+  });
+
+  els.btnRefresh.addEventListener("click", () => refresh(false));
+  els.btnBudget.addEventListener("click", () => checkBudget());
+  els.btnStopColab.addEventListener("click", () => stopColab());
+  els.btnClear.addEventListener("click", () => refresh(true));
+  els.btnTogglePoll.addEventListener("click", () => {
+    state.autoPoll = !state.autoPoll;
+    els.btnTogglePoll.textContent = state.autoPoll ? "Live" : "Paused";
+    els.pulseDot.classList.toggle("paused", !state.autoPoll);
+  });
+
+  // --- Demo fallback when previewed outside Antigravity ---
+  let demoColabGpu = "L4";
+  let demoIdx = 0;
+  const demoEvents = [
+    {
+      ts: new Date(Date.now() - 95000).toISOString(),
+      target: "antigravity",
+      subtarget: "orchestrator",
+      model: "Gemini 4 Neon (High) — Planner",
+      status: "ok",
+      duration_ms: 2140,
+      task_preview: "Design side-panel architecture and security boundaries",
+      reason: "Direct Antigravity Orchestrator turn (architect)",
+      posture: "NORMAL",
+      cu_balance: 1506.37,
+    },
+    {
+      ts: new Date(Date.now() - 52000).toISOString(),
+      target: "local",
+      subtarget: "local_fast",
+      port: 11435,
+      model: "ollama-fast/qwen3.5:4b",
+      status: "ok",
+      duration_ms: 1480,
+      task_preview: "Format JSON config & add docstrings to helper script",
+      reason: "Lightweight task routed to local qwen3.5:4b ($0 quota, 0 CU)",
+      posture: "NORMAL",
+      cu_balance: 1506.37,
+    },
+    {
+      ts: new Date(Date.now() - 18000).toISOString(),
+      target: "colab",
+      subtarget: "colab_l4",
+      gpu: "L4",
+      port: 11436,
+      model: "colab-ollama/qwen3-coder:30b",
+      status: "ok",
+      duration_ms: 6820,
+      task_preview: "Write pytest suite for router telemetry & MCP App handshake",
+      reason: "Standard coding task (NORMAL posture) routed to Colab L4 ($0 Antigravity quota)",
+      posture: "NORMAL",
+      cu_balance: 1506.37,
+    },
+  ];
+  const demoSamples = [
+    {
+      target: "antigravity",
+      subtarget: "orchestrator",
+      model: "Gemini 4 Helium (High) — Executor",
+      status: "ok",
+      duration_ms: 1120,
+      task_preview: "Review git diff and verify security posture before push",
+      reason: "Orchestrator model switch (Neon -> Helium)",
+    },
+    {
+      target: "colab",
+      subtarget: "colab_a100",
+      gpu: "A100",
+      port: 11436,
+      model: "colab-ollama/qwen3-coder:30b",
+      status: "fallback",
+      duration_ms: 9410,
+      task_preview: "Refactor 64K multi-file extraction pipeline across 6 modules",
+      reason: "A100 -> L4 fallback: Heavy 64K refactor routed to Colab GPU",
+    },
+    {
+      target: "local",
+      subtarget: "local_fast",
+      port: 11435,
+      model: "ollama-fast/qwen3.5:4b",
+      status: "ok",
+      duration_ms: 980,
+      task_preview: "Parse nginx access log tail and summarize status codes",
+      reason: "Lightweight task routed to local qwen3.5:4b ($0 quota, 0 CU)",
+    },
+  ];
+
+  function buildDemoSnapshot() {
+    const counts = { antigravity: 0, colab: 0, local: 0, total: 0 };
+    for (const ev of demoEvents) {
+      if (ev.status === "stopped") continue;
+      if (counts[ev.target] !== undefined) {
+        counts[ev.target]++;
+        counts.total++;
+      }
+    }
+    const offloaded = counts.colab + counts.local;
+    const active = [...demoEvents].reverse().find((e) => e.status !== "stopped") || null;
+    return {
+      updated_at: new Date().toISOString(),
+      target_filter: state.filter,
+      active,
+      counts,
+      offload_pct: counts.total ? Number(((offloaded / counts.total) * 100).toFixed(1)) : 0,
+      posture: "NORMAL",
+      cu_balance: 1506.37,
+      backends: {
+        colab: {
+          session: "ollama-coder",
+          gpu: demoColabGpu,
+          port: 11436,
+          tunnel_alive: Boolean(demoColabGpu),
+          reachable: Boolean(demoColabGpu),
+          models: demoColabGpu ? ["qwen3-coder:30b"] : [],
+          stop_error: null,
+        },
+        local_fast: { port: 11435, reachable: true, models: ["qwen3.5:4b"] },
+        local_cpu: { port: 11434, reachable: true, models: ["qwen3.5-9b", "qwen3-30b", "llama3"] },
+      },
+      events: [...demoEvents].reverse(),
+    };
+  }
+
+  els.btnSim.addEventListener("click", () => {
+    const tpl = demoSamples[demoIdx++ % demoSamples.length];
+    if (tpl.target === "colab") demoColabGpu = tpl.gpu || "L4";
+    demoEvents.push({ ...tpl, ts: new Date().toISOString(), posture: "NORMAL", cu_balance: 1506.37 });
+    render(buildDemoSnapshot());
+  });
+
+  // --- Boot handshake ---
+  async function boot() {
+    if (window.parent === window) {
+      state.demoMode = true;
+      els.demoBar.classList.add("visible");
+      state.snapshot = buildDemoSnapshot();
+      render(state.snapshot);
+      return;
+    }
+
+    const demoFallbackTimer = setTimeout(() => {
+      if (!state.hostReady) {
+        state.demoMode = true;
+        els.demoBar.classList.add("visible");
+        state.snapshot = buildDemoSnapshot();
+        render(state.snapshot);
+      }
+    }, 900);
+
+    try {
+      const initRes = await rpcRequest("ui/initialize", {
+        appInfo: { name: "antigravity-model-router", version: "1.0.0" },
+        appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
+        protocolVersion: "2026-01-26",
+      });
+      clearTimeout(demoFallbackTimer);
+      state.hostReady = true;
+      state.demoMode = false;
+      els.demoBar.classList.remove("visible");
+      if (initRes && initRes.hostContext) {
+        applyHostContext(initRes.hostContext);
+      }
+      rpcNotify("ui/notifications/initialized", {});
+      els.statusFooter.textContent = "Connected to Antigravity";
+      await refresh(false);
+    } catch (_) {
+      // Fallback timer activates demo preview if not hosted inside an MCP Apps iframe.
+    }
+  }
+
+  setInterval(() => {
+    if (state.autoPoll && state.hostReady && !document.hidden) {
+      refresh(false);
+    }
+  }, 2500);
+
+  boot();
+})();
+</script>
+</body>
+</html>
+```
+<!-- END FILE: scripts/router_monitor_panel.html -->
+
+### 6.10 Generated Configuration Templates & Custom Skill
 
 > Replace `<USER>` with your Linux username (e.g., `tim` on `TinyOffice`). `scripts/setup_tinyoffice.sh` generates and merges all of these automatically with `0600` permissions on JSON configs and `.bak.orig` backups.
 
@@ -3664,6 +5649,30 @@ def test_live_stdio_mcp_jsonrpc_handshake() -> None:
       ],
       "timeout": 30000
     }
+  }
+}
+```
+
+#### `~/.gemini/config/hooks.json` (`0600` — Antigravity PreInvocation/Stop router telemetry hook)
+
+```json
+{
+  "model-router-telemetry": {
+    "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/usr/bin/python3 /home/<USER>/.gemini/router_telemetry_hook.py",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "/usr/bin/python3 /home/<USER>/.gemini/router_telemetry_hook.py",
+        "timeout": 5
+      }
+    ]
   }
 }
 ```

@@ -18,6 +18,8 @@ BRIDGE_PATH = REPO_ROOT / "scripts" / "opencode_mcp_bridge.py"
 CLI_PATH = REPO_ROOT / "scripts" / "colab_gpu_cli.py"
 SETUP_SH_PATH = REPO_ROOT / "scripts" / "setup_tinyoffice.sh"
 ROUTER_RULE_PATH = REPO_ROOT / "scripts" / "auto-model-router.md"
+HOOK_PATH = REPO_ROOT / "scripts" / "router_telemetry_hook.py"
+PANEL_HTML_PATH = REPO_ROOT / "scripts" / "router_monitor_panel.html"
 
 
 def _install_fastmcp_stub_if_missing() -> None:
@@ -34,10 +36,18 @@ def _install_fastmcp_stub_if_missing() -> None:
         def __init__(self, name: str) -> None:
             self.name = name
             self.tools: list[str] = []
+            self.resources: list[str] = []
 
-        def tool(self):
+        def tool(self, *args, **kwargs):
             def _decorator(fn):
                 self.tools.append(fn.__name__)
+                return fn
+
+            return _decorator
+
+        def resource(self, uri: str, *args, **kwargs):
+            def _decorator(fn):
+                self.resources.append(uri)
                 return fn
 
             return _decorator
@@ -66,11 +76,20 @@ def _load_cli():
     return mod
 
 
+def _load_hook():
+    spec = importlib.util.spec_from_file_location("router_telemetry_hook_test", str(HOOK_PATH))
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 @pytest.fixture()
 def bridge(tmp_path: Path):
     mod = _load_bridge()
     mod.STATE_FILE = tmp_path / "colab_ollama_state.json"
     mod.TUNNEL_LOG_FILE = tmp_path / "colab_ollama_tunnel.log"
+    mod.ROUTER_EVENTS_FILE = tmp_path / "router_events.jsonl"
     return mod
 
 
@@ -549,27 +568,201 @@ def test_live_stdio_mcp_jsonrpc_handshake() -> None:
         )
         proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
         proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n")
+        proc.stdin.write(
+            json.dumps({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "resources/read",
+                "params": {"uri": "ui://opencode-local-coder/router-monitor.html"},
+            }) + "\n"
+        )
         proc.stdin.flush()
 
-        tools = []
-        while True:
+        tools_by_name = {}
+        panel_resource = None
+        while not (tools_by_name and panel_resource):
             line = proc.stdout.readline()
-            assert line, "MCP server closed stdout before tools/list response"
+            assert line, "MCP server closed stdout before responses arrived"
             msg = json.loads(line)
             if msg.get("id") == 2:
-                tools = [t["name"] for t in msg["result"]["tools"]]
-                break
-        assert set(tools) == {
+                tools_by_name = {t["name"]: t for t in msg["result"]["tools"]}
+            elif msg.get("id") == 3:
+                panel_resource = msg["result"]["contents"][0]
+
+        assert set(tools_by_name.keys()) == {
             "ensure_colab_ollama",
             "colab_ollama_status",
             "stop_colab_ollama",
             "delegate_to_opencode",
             "get_usage_and_budget",
             "smart_route_and_execute",
+            "open_router_monitor",
+            "get_router_events",
         }
+        panel_tool = tools_by_name["open_router_monitor"]
+        meta = panel_tool.get("_meta") or {}
+        assert meta["ui"]["resourceUri"] == "ui://opencode-local-coder/router-monitor.html"
+        entrypoints = meta["com.google.antigravity/ui"]["entrypoints"]
+        assert {"type": "aux_pane", "title": "Model Router"} in entrypoints
+        assert {"type": "global", "title": "Model Router"} in entrypoints
+        assert panel_tool["inputSchema"].get("required", []) == []
+
+        assert panel_resource["mimeType"] == "text/html;profile=mcp-app"
+        assert "ui/initialize" in panel_resource["text"]
     finally:
         proc.terminate()
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+# ---------------------------------------------------------------------------
+# 8. Model Router Side Panel & Antigravity Telemetry Hook
+# ---------------------------------------------------------------------------
+
+
+def test_router_telemetry_hook_dedup_switch_and_redaction(tmp_path: Path) -> None:
+    hook = _load_hook()
+    hook.EVENTS_FILE = tmp_path / "router_events.jsonl"
+    hook.HOOK_STATE_FILE = tmp_path / "router_hook_state.json"
+
+    # Turn 0 logs once and redacts secret tokens in user input
+    logged = hook.process_hook_payload({
+        "hookEventName": "PreInvocation",
+        "conversationId": "conv-1",
+        "modelName": "gemini-4-neon-high",
+        "invocationNum": 0,
+        "lastUserInput": "Check token ghp_1234567890abcdef123456 and review architecture",
+    })
+    assert logged is True
+
+    # Follow-up invocation with same model is deduplicated
+    assert hook.process_hook_payload({
+        "hookEventName": "PreInvocation",
+        "conversationId": "conv-1",
+        "modelName": "gemini-4-neon-high",
+        "invocationNum": 1,
+        "lastUserInput": "Check token ghp_1234567890abcdef123456 and review architecture",
+    }) is False
+
+    # Mid-turn Orchestrator switch (Neon -> Helium) IS logged
+    assert hook.process_hook_payload({
+        "hookEventName": "PreInvocation",
+        "conversationId": "conv-1",
+        "modelName": "gemini-4-helium-high",
+        "invocationNum": 2,
+        "lastUserInput": "Check token ghp_1234567890abcdef123456 and review architecture",
+    }) is True
+
+    # Stop resets per-conversation state cleanly
+    assert hook.process_hook_payload({
+        "hookEventName": "Stop",
+        "conversationId": "conv-1",
+        "terminationReason": "NO_TOOL_CALL",
+    }) is False
+
+    lines = [json.loads(ln) for ln in hook.EVENTS_FILE.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(lines) == 2
+    assert lines[0]["target"] == "antigravity"
+    assert "ghp_1234567890abcdef123456" not in lines[0]["task_preview"]
+    assert "[REDACTED]" in lines[0]["task_preview"]
+    assert "model switch" in lines[1]["reason"]
+
+    # CLI execution on malformed stdin fails open (stdout == "{}" and exit == 0)
+    res = subprocess.run(
+        [sys.executable, str(HOOK_PATH)],
+        input="{not valid json",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0
+    assert res.stdout.strip() == "{}"
+
+
+def test_router_panel_snapshot_filtering_and_clear(bridge) -> None:
+    bridge._append_router_event(
+        target="antigravity", subtarget="orchestrator", model="Gemini 4 Neon",
+        status="ok", task_preview="Plan system", posture="NORMAL", cu_balance=1500.0,
+    )
+    bridge._append_router_event(
+        target="colab", subtarget="colab_l4", model="colab-ollama/qwen3-coder:30b",
+        gpu="L4", port=11436, status="ok", task_preview="Build tests", posture="NORMAL", cu_balance=1500.0,
+    )
+    bridge._append_router_event(
+        target="local", subtarget="local_fast", model="ollama-fast/qwen3.5:4b",
+        port=11435, status="ok", task_preview="Format JSON", posture="NORMAL",
+    )
+    bridge._append_router_event(
+        target="colab", subtarget="colab_l4", model="Colab L4 VM stopped",
+        gpu="L4", port=11436, status="stopped", task_preview="Stop Colab",
+    )
+
+    with (
+        mock.patch.object(bridge, "_query_local_fast_ollama_tags", return_value=(True, ["qwen3.5:4b"], None)),
+        mock.patch.object(bridge, "_query_local_ollama_tags", return_value=(True, ["llama3:latest"], None)),
+        mock.patch.object(bridge, "_query_colab_ollama_tags", return_value=(False, [], "offline")),
+    ):
+        snap = bridge.open_router_monitor()
+        assert snap["counts"] == {"antigravity": 1, "colab": 1, "local": 1, "total": 3}
+        assert snap["offload_pct"] == 66.7
+        assert snap["cu_balance"] == 1500.0
+        # Active skips lifecycle 'stopped' markers
+        assert snap["active"]["target"] == "local"
+
+        only_colab = bridge.get_router_events(target_filter="colab")
+        assert all(ev["target"] == "colab" for ev in only_colab["events"])
+
+        cleared = bridge.get_router_events(clear=True)
+        assert cleared["counts"]["total"] == 0
+        assert cleared["events"] == []
+
+
+def test_smart_route_logs_single_event_no_duplicate(bridge, tmp_path: Path) -> None:
+    budget = {
+        "posture": "NORMAL",
+        "antigravity": {"min_remaining_pct": 90.0},
+        "colab": {
+            "cli_available": True,
+            "authenticated": True,
+            "cu_balance": 1200.0,
+            "cu_low": False,
+            "live_gpu": None,
+            "colab_ollama_reachable": False,
+        },
+        "local_fast": {"port": 11435, "reachable": True, "models": ["qwen3.5:4b"]},
+        "local_cpu": {"port": 11434, "reachable": True, "models": []},
+    }
+    with (
+        mock.patch.object(bridge, "_collect_usage_and_budget", return_value=budget),
+        mock.patch.object(bridge, "_resolve_opencode_binary", return_value="/usr/bin/opencode"),
+        mock.patch.object(bridge, "_run_opencode", return_value=(0, "ok", "", False)),
+    ):
+        out = json.loads(
+            bridge.smart_route_and_execute(
+                task="Add docstrings to helper",
+                workspace_dir=str(tmp_path),
+                complexity="light",
+            )
+        )
+        assert out["executed"] is True
+
+    events = bridge._read_router_event_list()
+    assert len(events) == 1
+    assert events[0]["target"] == "local"
+    assert events[0]["model"] == "ollama-fast/qwen3.5:4b"
+    assert events[0]["status"] == "ok"
+
+
+def test_router_panel_html_csp_and_protocol_hygiene() -> None:
+    html = PANEL_HTML_PATH.read_text(encoding="utf-8")
+    assert "<!DOCTYPE html>" in html
+    assert "ui/initialize" in html
+    assert "ui/notifications/initialized" in html
+    assert "tools/call" in html
+    assert "get_router_events" in html
+    # Zero external CDN links & zero innerHTML XSS sinks
+    assert "https://" not in html
+    assert "http://" not in html
+    assert "innerHTML" not in html

@@ -19,6 +19,9 @@ OPENCODE_CFG="$HOME_DIR/.config/opencode/opencode.json"
 ANTIGRAVITY_MCP_CFG="$HOME_DIR/.gemini/config/mcp_config.json"
 LEGACY_MCP_CFG="$HOME_DIR/.gemini/antigravity/mcp_config.json"
 ROUTER_RULE_DST="$HOME_DIR/.gemini/config/rules/auto-model-router.md"
+PANEL_HTML_DST="$HOME_DIR/.gemini/router_monitor_panel.html"
+HOOK_SCRIPT_DST="$HOME_DIR/.gemini/router_telemetry_hook.py"
+ANTIGRAVITY_HOOKS_CFG="$HOME_DIR/.gemini/config/hooks.json"
 
 log()  { printf '\n\033[1;34m[setup]\033[0m %s\n' "$*"; }
 ok()   { printf '  \033[1;32m[OK]\033[0m %s\n' "$*"; }
@@ -237,6 +240,19 @@ chmod +x "$BRIDGE_DST"
 "$MCP_PYTHON" -m py_compile "$BRIDGE_DST"
 ok "Installed & verified $BRIDGE_DST"
 
+if [[ -f "$SCRIPT_DIR/router_monitor_panel.html" ]]; then
+  cp "$SCRIPT_DIR/router_monitor_panel.html" "$PANEL_HTML_DST"
+  chmod 644 "$PANEL_HTML_DST"
+  ok "Installed Model Router side panel UI -> $PANEL_HTML_DST"
+fi
+
+if [[ -f "$SCRIPT_DIR/router_telemetry_hook.py" ]]; then
+  cp "$SCRIPT_DIR/router_telemetry_hook.py" "$HOOK_SCRIPT_DST"
+  chmod +x "$HOOK_SCRIPT_DST"
+  "$MCP_PYTHON" -m py_compile "$HOOK_SCRIPT_DST"
+  ok "Installed & verified Antigravity telemetry hook -> $HOOK_SCRIPT_DST"
+fi
+
 # Copy colab_gpu_cli.py beside bridge so /tmp clones can be deleted safely,
 # and wrap with bash `exec` so spaces in $MCP_PYTHON never break shebangs.
 cp "$SCRIPT_DIR/colab_gpu_cli.py" "$HOME_DIR/.gemini/colab_gpu_cli.py"
@@ -257,7 +273,7 @@ else
   ok "Existing SSH key detected in ~/.ssh"
 fi
 
-log "7/8 Registering opencode-local-coder & colab-mcp in Antigravity ($ANTIGRAVITY_MCP_CFG)..."
+log "7/8 Registering opencode-local-coder, colab-mcp, hooks & Model Router side panel in Antigravity..."
 mkdir -p "$(dirname "$ANTIGRAVITY_MCP_CFG")"
 backup_once "$ANTIGRAVITY_MCP_CFG"
 "$MCP_PYTHON" - "$ANTIGRAVITY_MCP_CFG" "$LEGACY_MCP_CFG" "$MCP_PYTHON" "$BRIDGE_DST" "$UVX_BIN" <<'PY'
@@ -302,6 +318,55 @@ os.chmod(primary_p, 0o600)
 PY
 "$MCP_PYTHON" -m json.tool "$ANTIGRAVITY_MCP_CFG" >/dev/null
 ok "Validated $ANTIGRAVITY_MCP_CFG (mode 600)"
+
+if [[ -f "$HOOK_SCRIPT_DST" ]]; then
+  backup_once "$ANTIGRAVITY_HOOKS_CFG"
+  "$MCP_PYTHON" - "$ANTIGRAVITY_HOOKS_CFG" "$HOOK_SCRIPT_DST" <<'PY'
+import json, os, shlex, shutil, sys
+from pathlib import Path
+
+hooks_p = Path(sys.argv[1])
+hook_script = sys.argv[2]
+py_bin = shutil.which("python3") or sys.executable
+
+cfg = {}
+if hooks_p.is_file():
+    raw_text = hooks_p.read_text(encoding="utf-8")
+    if raw_text.strip():
+        try:
+            cfg = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            raise SystemExit(
+                f"ERROR: Existing {hooks_p} is not valid JSON ({exc}). "
+                "Refusing to overwrite; fix or move the file and re-run setup_tinyoffice.sh."
+            )
+    if not isinstance(cfg, dict):
+        raise SystemExit(f"ERROR: Existing {hooks_p} must contain a JSON object at top level.")
+
+hook_cmd = f"{shlex.quote(py_bin)} {shlex.quote(hook_script)}"
+cfg["model-router-telemetry"] = {
+    "enabled": True,
+    "PreInvocation": [
+        {
+            "type": "command",
+            "command": hook_cmd,
+            "timeout": 5,
+        }
+    ],
+    "Stop": [
+        {
+            "type": "command",
+            "command": hook_cmd,
+            "timeout": 5,
+        }
+    ],
+}
+hooks_p.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+os.chmod(hooks_p, 0o600)
+PY
+  "$MCP_PYTHON" -m json.tool "$ANTIGRAVITY_HOOKS_CFG" >/dev/null
+  ok "Registered PreInvocation/Stop telemetry hook in $ANTIGRAVITY_HOOKS_CFG (mode 600)"
+fi
 
 mkdir -p "$HOME_DIR/.gemini/config/rules"
 if [[ -f "$SCRIPT_DIR/auto-model-router.md" ]]; then

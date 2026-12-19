@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -67,9 +68,22 @@ OLLAMA_CONTEXT_LENGTH = "64000"
 
 STATE_FILE = Path.home() / ".gemini" / "colab_ollama_state.json"
 TUNNEL_LOG_FILE = Path.home() / ".gemini" / "colab_ollama_tunnel.log"
+ROUTER_EVENTS_FILE = Path.home() / ".gemini" / "router_events.jsonl"
+MAX_ROUTER_EVENTS = 300
+ROUTER_PANEL_URI = "ui://opencode-local-coder/router-monitor.html"
+ROUTER_PANEL_MIME = "text/html;profile=mcp-app"
+ROUTER_PANEL_HTML_CANDIDATES = (
+    Path.home() / ".gemini" / "router_monitor_panel.html",
+    Path(__file__).resolve().parent / "router_monitor_panel.html",
+)
 
 _SESSION_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+_SECRET_PREVIEW_RE = re.compile(
+    r"(?:gh[pousr]_[A-Za-z0-9_]{12,}|ya29\.[A-Za-z0-9._-]{16,}|AIza[0-9A-Za-z_-]{20,}"
+    r"|sk-[A-Za-z0-9_-]{16,}|Bearer\s+[A-Za-z0-9._-]{16,})",
+    re.IGNORECASE,
+)
 _EXCLUDED_QUOTA_KEY_TOKENS = (
     "limit",
     "total",
@@ -1025,7 +1039,7 @@ def colab_ollama_status(
     )
 
 
-@mcp.tool()
+@mcp.tool(meta={"ui": {"visibility": ["model", "app"]}})
 def stop_colab_ollama(
     session: str = DEFAULT_COLAB_SESSION,
     auth_mode: str = "oauth2",
@@ -1042,6 +1056,7 @@ def stop_colab_ollama(
         return json.dumps({"ok": False, "error": str(exc)}, indent=2)
 
     state = _load_state(safe_session)
+    prev_gpu = state.get("gpu")
     tunnel_stopped = _stop_tunnel_pid(state.get("tunnel_pid"))
     try:
         colab_bin = _resolve_colab_binary()
@@ -1073,6 +1088,17 @@ def stop_colab_ollama(
             state["stop_error"] = combined
             _save_state(state, session=safe_session)
 
+    _append_router_event(
+        target="colab",
+        subtarget=f"colab_{(prev_gpu or 'gpu').lower()}",
+        model=f"Colab {prev_gpu or 'GPU'} VM stopped" if ok else f"Colab {prev_gpu or 'GPU'} stop failed",
+        gpu=prev_gpu,
+        port=COLAB_TUNNEL_PORT,
+        status="stopped" if ok else "error",
+        task_preview=f"Stop Colab session '{safe_session}'",
+        reason="Halted Compute Unit billing" if ok else (combined[:140] or "colab stop failed"),
+    )
+
     return json.dumps(
         {
             "ok": ok,
@@ -1100,6 +1126,9 @@ def _build_opencode_prompt(task: str, workspace_path: Path) -> str:
     return f"{prefix}{task}"
 
 
+_SUPPRESS_DELEGATE_TELEMETRY = False
+
+
 @mcp.tool()
 def delegate_to_opencode(
     task: str,
@@ -1117,6 +1146,7 @@ def delegate_to_opencode(
     availability *before* provisioning a billable Colab VM. Falls back once to `devstral:24b`
     (auto-pulling on Colab if needed) or local 9B if the primary call exits non-zero or times out.
     """
+    t0 = time.monotonic()
     try:
         safe_session = _validate_session_name(session)
         _validate_auth_mode(auth_mode)
@@ -1161,6 +1191,27 @@ def delegate_to_opencode(
             indent=2,
         )
 
+    def _emit_delegate_event(
+        used_model: str,
+        status: str,
+        used_gpu: str | None,
+        reason_text: str,
+    ) -> None:
+        if _SUPPRESS_DELEGATE_TELEMETRY:
+            return
+        target, subtarget, port = _classify_model_destination(used_model, used_gpu)
+        _append_router_event(
+            target=target,
+            subtarget=subtarget,
+            model=used_model,
+            gpu=used_gpu,
+            port=port,
+            status=status,
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            task_preview=task,
+            reason=reason_text,
+        )
+
     effective_model = model
     fallback_model = FALLBACK_MODEL
     colab_setup: dict[str, Any] | None = None
@@ -1181,6 +1232,12 @@ def delegate_to_opencode(
             auto_cleanup_on_failure=auto_cleanup_on_failure,
         )
         if not colab_setup.get("ok"):
+            _emit_delegate_event(
+                effective_model,
+                "error",
+                gpu,
+                f"Colab {gpu} setup failed at {colab_setup.get('stage')}",
+            )
             return json.dumps(
                 {
                     "exit_code": 1,
@@ -1204,6 +1261,7 @@ def delegate_to_opencode(
     elif not model.startswith(COLAB_PROVIDER_PREFIX):
         fallback_model = LOCAL_CPU_FALLBACK
 
+    active_gpu = gpu or (_load_state(safe_session).get("gpu") if effective_model.startswith(COLAB_PROVIDER_PREFIX) else None)
     prompt = _build_opencode_prompt(task, workspace_path)
 
     attempted_models = [effective_model]
@@ -1215,6 +1273,12 @@ def delegate_to_opencode(
     )
 
     if exit_code == 0:
+        _emit_delegate_event(
+            effective_model,
+            "ok",
+            active_gpu,
+            routing_note or "Direct delegate_to_opencode execution",
+        )
         return json.dumps(
             {
                 "exit_code": exit_code,
@@ -1253,6 +1317,12 @@ def delegate_to_opencode(
                     fallback_pull_error = str(exc)
 
         if fallback_pull_error is not None:
+            _emit_delegate_event(
+                effective_model,
+                "error",
+                active_gpu,
+                f"Primary failed (exit={exit_code}); fallback pull error: {fallback_pull_error[:100]}",
+            )
             return json.dumps(
                 {
                     "exit_code": exit_code,
@@ -1277,6 +1347,12 @@ def delegate_to_opencode(
             prompt=prompt,
             workspace_path=workspace_path,
         )
+        _emit_delegate_event(
+            fallback_model if fb_code == 0 else effective_model,
+            "fallback" if fb_code == 0 else "error",
+            active_gpu if fallback_model.startswith(COLAB_PROVIDER_PREFIX) else None,
+            f"Fell back from {effective_model} -> {fallback_model} (exit={fb_code})",
+        )
         return json.dumps(
             {
                 "exit_code": fb_code,
@@ -1293,6 +1369,12 @@ def delegate_to_opencode(
             indent=2,
         )
 
+    _emit_delegate_event(
+        effective_model,
+        "error",
+        active_gpu,
+        f"OpenCode exited {exit_code}" + (" (timeout)" if timed_out else ""),
+    )
     return json.dumps(
         {
             "exit_code": exit_code,
@@ -1700,7 +1782,204 @@ def _classify_task_and_choose_route(
     }
 
 
-@mcp.tool()
+def _sanitize_task_preview(text: str, max_len: int = 110) -> str:
+    clean = " ".join((text or "").split())
+    clean = _SECRET_PREVIEW_RE.sub("[REDACTED]", clean)
+    if len(clean) > max_len:
+        return clean[: max_len - 1].rstrip() + "…"
+    return clean
+
+
+def _classify_model_destination(model: str, gpu: str | None = None) -> tuple[str, str, int | None]:
+    m = (model or "").strip()
+    if m.startswith(COLAB_PROVIDER_PREFIX) or gpu:
+        tier_suffix = (gpu or "gpu").lower()
+        return ("colab", f"colab_{tier_suffix}", COLAB_TUNNEL_PORT)
+    if m.startswith(LOCAL_FAST_PROVIDER_PREFIX):
+        return ("local", "local_fast", LOCAL_FAST_OLLAMA_PORT)
+    if m.startswith(LOCAL_PROVIDER_PREFIX):
+        return ("local", "local_cpu", LOCAL_OLLAMA_PORT)
+    return ("antigravity", "orchestrator", None)
+
+
+def _append_router_event(
+    *,
+    target: str,
+    subtarget: str,
+    model: str,
+    status: str = "ok",
+    gpu: str | None = None,
+    port: int | None = None,
+    complexity: str | None = None,
+    posture: str | None = None,
+    duration_ms: int | None = None,
+    task_preview: str = "",
+    reason: str = "",
+    cu_balance: float | None = None,
+    source: str = "bridge",
+) -> None:
+    """Append one JSONL routing telemetry record (0600 atomic write, capped at MAX_ROUTER_EVENTS)."""
+    try:
+        event = {
+            "id": f"evt_{uuid.uuid4().hex[:10]}",
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "source": source,
+            "target": target,
+            "subtarget": subtarget,
+            "model": model,
+            "gpu": gpu,
+            "port": port,
+            "complexity": complexity,
+            "posture": posture,
+            "status": status,
+            "duration_ms": duration_ms,
+            "task_preview": _sanitize_task_preview(task_preview),
+            "reason": _sanitize_task_preview(reason, max_len=160),
+            "cu_balance": cu_balance,
+        }
+        ROUTER_EVENTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        existing: list[str] = []
+        if ROUTER_EVENTS_FILE.is_file():
+            existing = [
+                ln for ln in ROUTER_EVENTS_FILE.read_text(encoding="utf-8").splitlines() if ln.strip()
+            ]
+        existing.append(json.dumps(event, separators=(",", ":")))
+        if len(existing) > MAX_ROUTER_EVENTS:
+            existing = existing[-MAX_ROUTER_EVENTS:]
+        fd, tmp = tempfile.mkstemp(prefix=".router_events.", dir=str(ROUTER_EVENTS_FILE.parent))
+        try:
+            os.chmod(tmp, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(existing) + "\n")
+            os.replace(tmp, ROUTER_EVENTS_FILE)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    except Exception:
+        # Telemetry must never fail a real coding request.
+        pass
+
+
+def _clear_router_events() -> None:
+    try:
+        if ROUTER_EVENTS_FILE.exists():
+            ROUTER_EVENTS_FILE.unlink()
+    except OSError:
+        pass
+
+
+def _read_router_event_list() -> list[dict[str, Any]]:
+    if not ROUTER_EVENTS_FILE.is_file():
+        return []
+    events: list[dict[str, Any]] = []
+    try:
+        for line in ROUTER_EVENTS_FILE.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                item = json.loads(line)
+                if isinstance(item, dict):
+                    events.append(item)
+            except json.JSONDecodeError:
+                continue
+    except OSError:
+        return []
+    return events
+
+
+def _build_router_panel_snapshot(
+    limit: int = 50,
+    target_filter: str = "all",
+    session: str = DEFAULT_COLAB_SESSION,
+) -> dict[str, Any]:
+    """Assemble a fast (<50ms) structured snapshot for the Antigravity Model Router side panel."""
+    safe_limit = max(1, min(int(limit or 50), MAX_ROUTER_EVENTS))
+    norm_filter = (target_filter or "all").strip().lower()
+    if norm_filter not in ("all", "antigravity", "colab", "local"):
+        norm_filter = "all"
+
+    all_events = _read_router_event_list()
+    # Counts exclude lifecycle 'stopped' markers so ratios reflect actual model requests.
+    counts = {"antigravity": 0, "colab": 0, "local": 0, "total": 0}
+    last_posture: str | None = None
+    last_cu: float | None = None
+    for ev in all_events:
+        if ev.get("posture"):
+            last_posture = str(ev["posture"])
+        if isinstance(ev.get("cu_balance"), (int, float)):
+            last_cu = float(ev["cu_balance"])
+        if ev.get("status") == "stopped":
+            continue
+        tgt = str(ev.get("target") or "")
+        if tgt in ("antigravity", "colab", "local"):
+            counts[tgt] += 1
+            counts["total"] += 1
+
+    offloaded = counts["colab"] + counts["local"]
+    offload_pct = round((offloaded / counts["total"]) * 100, 1) if counts["total"] > 0 else 0.0
+
+    filtered = [
+        ev for ev in all_events if norm_filter == "all" or ev.get("target") == norm_filter
+    ]
+    recent = list(reversed(filtered[-safe_limit:]))
+    active = next((ev for ev in reversed(all_events) if ev.get("status") != "stopped"), None)
+
+    state = _load_state(session)
+    tunnel_alive = _is_bridge_tunnel_pid(state.get("tunnel_pid"))
+    fast_up, fast_models, _ = _query_local_fast_ollama_tags(timeout=0.4)
+    local_up, local_models, _ = _query_local_ollama_tags(timeout=0.4)
+    colab_up, colab_models, _ = _query_colab_ollama_tags(timeout=0.4)
+
+    return {
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "target_filter": norm_filter,
+        "active": active,
+        "counts": counts,
+        "offload_pct": offload_pct,
+        "posture": last_posture or "NORMAL",
+        "cu_balance": last_cu,
+        "backends": {
+            "colab": {
+                "session": session,
+                "gpu": state.get("gpu"),
+                "port": COLAB_TUNNEL_PORT,
+                "tunnel_alive": tunnel_alive,
+                "reachable": colab_up,
+                "models": colab_models,
+                "stop_error": state.get("stop_error"),
+            },
+            "local_fast": {
+                "port": LOCAL_FAST_OLLAMA_PORT,
+                "reachable": fast_up,
+                "models": fast_models,
+            },
+            "local_cpu": {
+                "port": LOCAL_OLLAMA_PORT,
+                "reachable": local_up,
+                "models": local_models,
+            },
+        },
+        "events": recent,
+    }
+
+
+def _load_router_panel_html() -> str:
+    for candidate in ROUTER_PANEL_HTML_CANDIDATES:
+        if candidate.is_file():
+            return candidate.read_text(encoding="utf-8")
+    return (
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        "<title>Model Router</title></head><body style='font-family:system-ui;padding:16px'>"
+        "<h3>Model Router Panel Missing</h3>"
+        "<p>Install router_monitor_panel.html via <code>bash scripts/setup_tinyoffice.sh</code>.</p>"
+        "</body></html>"
+    )
+
+
+@mcp.tool(meta={"ui": {"visibility": ["model", "app"]}})
 def get_usage_and_budget(
     session: str = DEFAULT_COLAB_SESSION,
     auth_mode: str = "oauth2",
@@ -1735,6 +2014,8 @@ def smart_route_and_execute(
     - auto_stop_colab: if True and a Colab GPU was provisioned for this task, tears it down immediately after
       (even if execution raises an error). Automatically falls back from A100 to L4 once on allocation refusal/timeout.
     """
+    global _SUPPRESS_DELEGATE_TELEMETRY
+    t0 = time.monotonic()
     try:
         safe_session = _validate_session_name(session)
         _validate_auth_mode(auth_mode)
@@ -1745,6 +2026,21 @@ def smart_route_and_execute(
     decision = _classify_task_and_choose_route(task=task, budget=budget, complexity=complexity)
 
     if dry_run or decision["action"] == "handle_in_antigravity":
+        tgt, sub, port = _classify_model_destination(decision["model"], decision.get("gpu"))
+        _append_router_event(
+            target=tgt,
+            subtarget=sub,
+            model=decision["model"],
+            gpu=decision.get("gpu"),
+            port=port,
+            complexity=decision.get("complexity"),
+            posture=budget["posture"],
+            status="dry_run" if dry_run else "ok",
+            duration_ms=int((time.monotonic() - t0) * 1000),
+            task_preview=task,
+            reason=decision["reason"],
+            cu_balance=budget["colab"].get("cu_balance"),
+        )
         return json.dumps(
             {
                 "decision": decision,
@@ -1762,6 +2058,8 @@ def smart_route_and_execute(
     exec_result: dict[str, Any] = {}
     teardown_result: dict[str, Any] | None = None
 
+    prev_suppress = _SUPPRESS_DELEGATE_TELEMETRY
+    _SUPPRESS_DELEGATE_TELEMETRY = True
     try:
         exec_json = delegate_to_opencode(
             task=task,
@@ -1795,13 +2093,39 @@ def smart_route_and_execute(
             )
             exec_result = json.loads(exec_json)
     finally:
+        _SUPPRESS_DELEGATE_TELEMETRY = prev_suppress
         if auto_stop_colab and provisioned_gpu:
             teardown_result = json.loads(stop_colab_ollama(session=safe_session, auth_mode=auth_mode))
 
     effective_tier = "colab_l4" if a100_fallback_to_l4 else decision["tier"]
     succeeded = exec_result.get("model_succeeded")
+    final_model = succeeded or decision["model"]
+    final_tgt, final_sub, final_port = _classify_model_destination(final_model, provisioned_gpu)
+    if exec_result.get("exit_code") == 0:
+        ev_status = "fallback" if (a100_fallback_to_l4 or exec_result.get("fallback_used")) else "ok"
+    else:
+        ev_status = "error"
+    _append_router_event(
+        target=final_tgt,
+        subtarget=final_sub,
+        model=final_model,
+        gpu=provisioned_gpu,
+        port=final_port,
+        complexity=decision.get("complexity"),
+        posture=budget["posture"],
+        status=ev_status,
+        duration_ms=int((time.monotonic() - t0) * 1000),
+        task_preview=task,
+        reason=(
+            f"A100 -> L4 fallback: {decision['reason']}"
+            if a100_fallback_to_l4
+            else decision["reason"]
+        ),
+        cu_balance=budget["colab"].get("cu_balance"),
+    )
+
     summary = (
-        f"Routed to {effective_tier} ({succeeded or decision['model']}) "
+        f"Routed to {effective_tier} ({final_model}) "
         f"[posture={budget['posture']}, exit={exec_result.get('exit_code')}]: {decision['reason']}"
     )
     return json.dumps(
@@ -1817,6 +2141,65 @@ def smart_route_and_execute(
             "summary": summary,
         },
         indent=2,
+    )
+
+
+@mcp.resource(ROUTER_PANEL_URI, mime_type=ROUTER_PANEL_MIME)
+def router_monitor_panel_resource() -> str:
+    """Self-contained HTML5 MCP App UI for the Antigravity Model Router side panel."""
+    return _load_router_panel_html()
+
+
+@mcp.tool(
+    title="Model Router",
+    meta={
+        "ui": {
+            "resourceUri": ROUTER_PANEL_URI,
+            "visibility": ["model", "app"],
+        },
+        "com.google.antigravity/ui": {
+            "entrypoints": [
+                {"type": "aux_pane", "title": "Model Router"},
+                {"type": "global", "title": "Model Router"},
+            ]
+        },
+    },
+)
+def open_router_monitor(
+    limit: int = 50,
+    target_filter: str = "all",
+    session: str = DEFAULT_COLAB_SESSION,
+) -> dict[str, Any]:
+    """Open the live Model Router side panel showing Antigravity, Colab GPU, and Local Ollama request routing."""
+    try:
+        safe_session = _validate_session_name(session)
+    except ValueError:
+        safe_session = DEFAULT_COLAB_SESSION
+    return _build_router_panel_snapshot(
+        limit=limit,
+        target_filter=target_filter,
+        session=safe_session,
+    )
+
+
+@mcp.tool(meta={"ui": {"visibility": ["model", "app"]}})
+def get_router_events(
+    limit: int = 50,
+    target_filter: str = "all",
+    clear: bool = False,
+    session: str = DEFAULT_COLAB_SESSION,
+) -> dict[str, Any]:
+    """Fetch (or clear) live Model Router telemetry events and backend status for the side panel UI."""
+    try:
+        safe_session = _validate_session_name(session)
+    except ValueError:
+        safe_session = DEFAULT_COLAB_SESSION
+    if clear:
+        _clear_router_events()
+    return _build_router_panel_snapshot(
+        limit=limit,
+        target_filter=target_filter,
+        session=safe_session,
     )
 
 
