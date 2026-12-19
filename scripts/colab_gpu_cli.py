@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Interactive & CLI controller for dynamic Colab GPU (L4 <-> A100) Ollama sessions."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+BRIDGE_CANDIDATES = [
+    Path.home() / ".gemini" / "opencode_mcp_bridge.py",
+    Path(__file__).resolve().parent / "opencode_mcp_bridge.py",
+]
+
+
+def _load_bridge():
+    for candidate in BRIDGE_CANDIDATES:
+        if candidate.is_file():
+            spec = importlib.util.spec_from_file_location("opencode_mcp_bridge", str(candidate))
+            assert spec and spec.loader
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    print(
+        "ERROR: Could not find opencode_mcp_bridge.py in ~/.gemini/ or scripts/.\n"
+        "Run: bash scripts/setup_tinyoffice.sh",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+
+def _print_json(data: Any) -> None:
+    print(json.dumps(data, indent=2))
+
+
+def _print_banner() -> None:
+    mod = _load_bridge()
+    state = mod._load_state()
+    reachable, models, _ = mod._query_local_ollama_tags(timeout=1.5)
+    gpu = state.get("gpu", "None (Idle)")
+    tunnel = "UP" if mod._is_pid_alive(state.get("tunnel_pid")) else "DOWN"
+    ollama_state = f"ONLINE ({', '.join(models) if models else 'no models pulled yet'})" if reachable else "OFFLINE"
+
+    print(
+        "\n"
+        "=====================================================================\n"
+        "  Colab GPU Terminal — Antigravity + OpenCode + Ollama 64K (L4/A100)\n"
+        "=====================================================================\n"
+        f"  Active Colab GPU : {gpu}\n"
+        f"  SSH Tunnel       : {tunnel} (127.0.0.1:11434)\n"
+        f"  Ollama API       : {ollama_state}\n"
+        "---------------------------------------------------------------------\n"
+        "  Quick Commands:\n"
+        "    colab-gpu auth     -> Sign in to Google Colab (one-time OAuth)\n"
+        "    colab-gpu l4       -> Start/reuse L4 (24 GB, ~1.54-1.94 CU/hr)\n"
+        "    colab-gpu a100     -> Switch to A100 (40 GB, stops L4 first!)\n"
+        "    colab-gpu t4       -> Start T4 (16 GB, ~1.07-1.19 CU/hr)\n"
+        "    colab-gpu status   -> Show GPU, Ollama models & CU balance\n"
+        "    colab-gpu drive    -> Mount Google Drive to cache Ollama models\n"
+        "    colab-gpu ssh      -> Open live shell inside Colab GPU VM\n"
+        "    colab-gpu stop     -> Stop tunnel & Colab VM (halt CU billing!)\n"
+        "    opencode           -> Launch OpenCode against 64K Ollama\n"
+        "=====================================================================\n"
+    )
+
+
+def _run_interactive_colab(args: list[str], auth_mode: str) -> int:
+    mod = _load_bridge()
+    colab_bin = mod._resolve_colab_binary()
+    env = mod._base_env([str(Path(colab_bin).parent)])
+    cmd = [colab_bin, f"--auth={auth_mode}", *args]
+    return subprocess.call(cmd, env=env)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="colab-gpu",
+        description="Manage dynamic Google Colab GPU (L4 <-> A100) Ollama 64K sessions.",
+    )
+    parser.add_argument(
+        "--auth",
+        choices=("oauth2", "adc"),
+        default=os.environ.get("COLAB_GPU_AUTH", "oauth2"),
+        help="Colab CLI authentication mode (default: oauth2, or $COLAB_GPU_AUTH).",
+    )
+    parser.add_argument(
+        "--session",
+        "-s",
+        default="ollama-coder",
+        help="Colab session name (default: ollama-coder).",
+    )
+
+    sub = parser.add_subparsers(dest="command")
+
+    sub.add_parser("banner", help="Display status banner and quick-reference commands.")
+    sub.add_parser("auth", help="Run interactive 'colab whoami' to sign in to Google Colab.")
+    sub.add_parser("status", help="Show tunnel, Ollama models, Colab session, and CU usage.")
+    sub.add_parser("stop", help="Stop tunnel and terminate Colab VM immediately.")
+    sub.add_parser("ssh", help="Open an interactive shell inside the running Colab GPU VM.")
+    sub.add_parser("drive", help="Interactively mount Google Drive at /content/drive for model caching.")
+
+    for tier in ("l4", "a100", "t4"):
+        p = sub.add_parser(tier, help=f"Ensure or switch Colab Ollama backend to {tier.upper()} GPU.")
+        p.add_argument(
+            "--high-mem",
+            action="store_true",
+            help="Request high-RAM shape (applies to T4/A100 only).",
+        )
+        p.add_argument(
+            "--models",
+            nargs="*",
+            default=None,
+            help="Models to pull on Colab (default: qwen3-coder:30b; pass --models with no args to skip pull).",
+        )
+
+    args = parser.parse_args(argv)
+    if not args.command or args.command == "banner":
+        _print_banner()
+        return 0
+
+    if args.command == "auth":
+        return _run_interactive_colab(["whoami"], auth_mode=args.auth)
+
+    if args.command == "ssh":
+        return _run_interactive_colab(["ssh", "-s", args.session], auth_mode=args.auth)
+
+    if args.command == "drive":
+        rc = _run_interactive_colab(["drivemount", "-s", args.session], auth_mode=args.auth)
+        if rc == 0:
+            print(
+                "\nGoogle Drive mounted! Future `colab-gpu l4` / `colab-gpu a100` runs will\n"
+                "automatically cache Ollama weights in /content/drive/MyDrive/ollama_models."
+            )
+        return rc
+
+    mod = _load_bridge()
+    if args.command == "status":
+        print(mod.colab_ollama_status(session=args.session, auth_mode=args.auth))
+        return 0
+
+    if args.command == "stop":
+        out = mod.stop_colab_ollama(session=args.session, auth_mode=args.auth)
+        print(out)
+        return 0 if json.loads(out).get("ok") else 1
+
+    if args.command in ("l4", "a100", "t4"):
+        gpu = args.command.upper()
+        print(f"[colab-gpu] Ensuring Colab {gpu} Ollama 64K session '{args.session}' (stopping mismatched GPU if any)...")
+        out = mod.ensure_colab_ollama(
+            gpu=gpu,
+            session=args.session,
+            pull_models=args.models,
+            high_mem=args.high_mem,
+            auth_mode=args.auth,
+        )
+        print(out)
+        return 0 if json.loads(out).get("ok") else 1
+
+    parser.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
