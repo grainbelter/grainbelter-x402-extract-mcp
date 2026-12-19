@@ -1,8 +1,8 @@
 # Hybrid Antigravity + OpenCode + Colab GPU (`L4` ↔ `A100`) — Complete Rebuild, Architecture & Troubleshooting Reference
 
-- **Generated:** `2026-12-19 19:51:39Z`
+- **Generated:** `2026-12-19 19:58:55Z`
 - **Source Repository:** `grainbelter/grainbelter-x402-extract-mcp`
-- **Git Branch / Base Commit:** `feat/hybrid-antigravity-colab-workflow` (`9243889`)
+- **Git Branch / Base Commit:** `feat/hybrid-antigravity-colab-workflow` (`1be8fa7`)
 - **Quality Gate:** Triad Start Collaboration Round 2 — **88/100 GO** (`27/27` pytest tests passing, live stdio MCP JSON-RPC verified `6/6` tools on `opencode-local-coder` + `ColabMCP 2.14.5`)
 - **Primary Workstation Target:** `tim@TinyOffice` (Ubuntu / Zorin OS desktop, CPU-only host, Google AI Ultra plan with Colab Compute Units)
 - **Canonical Cloud Mirrors:**
@@ -322,14 +322,14 @@ colab-gpu l4 --models && colab-gpu status && colab-gpu stop
 
 ## 6. Complete Verbatim Source Code & Configuration Templates
 
-Every file below is embedded **100% verbatim** from commit `9243889` on branch `feat/hybrid-antigravity-colab-workflow` (zero lines omitted). HTML markers (`<!-- BEGIN FILE: ... -->` / `<!-- END FILE: ... -->`) wrap the 7 repository files so they can also be extracted programmatically using the script in Section 3.
+Every file below is embedded **100% verbatim** from commit `1be8fa7` on branch `feat/hybrid-antigravity-colab-workflow` (zero lines omitted). HTML markers (`<!-- BEGIN FILE: ... -->` / `<!-- END FILE: ... -->`) wrap the 7 repository files so they can also be extracted programmatically using the script in Section 3.
 
 
 ### 6.1 Installer Script (`scripts/setup_tinyoffice.sh`)
 
 - **Repository Path:** `scripts/setup_tinyoffice.sh`
 - **Installed / Runtime Location:** Run directly from repo/tarball (`bash scripts/setup_tinyoffice.sh`)
-- **Size:** `500` lines (`19,034` bytes)
+- **Size:** `527` lines (`19,972` bytes)
 
 <!-- BEGIN FILE: scripts/setup_tinyoffice.sh -->
 ```bash
@@ -357,6 +357,9 @@ ROUTER_RULE_DST="$HOME_DIR/.gemini/config/rules/auto-model-router.md"
 PANEL_HTML_DST="$HOME_DIR/.gemini/router_monitor_panel.html"
 HOOK_SCRIPT_DST="$HOME_DIR/.gemini/router_telemetry_hook.py"
 ANTIGRAVITY_HOOKS_CFG="$HOME_DIR/.gemini/config/hooks.json"
+HUD_SCRIPT_DST="$HOME_DIR/.gemini/router_hud_overlay.py"
+HUD_BIN="$HOME_DIR/.local/bin/model-router-hud"
+HUD_AUTOSTART="$HOME_DIR/.config/autostart/model-router-hud.desktop"
 
 log()  { printf '\n\033[1;34m[setup]\033[0m %s\n' "$*"; }
 ok()   { printf '  \033[1;32m[OK]\033[0m %s\n' "$*"; }
@@ -586,6 +589,30 @@ if [[ -f "$SCRIPT_DIR/router_telemetry_hook.py" ]]; then
   chmod +x "$HOOK_SCRIPT_DST"
   "$MCP_PYTHON" -m py_compile "$HOOK_SCRIPT_DST"
   ok "Installed & verified Antigravity telemetry hook -> $HOOK_SCRIPT_DST"
+fi
+
+if [[ -f "$SCRIPT_DIR/router_hud_overlay.py" ]]; then
+  cp "$SCRIPT_DIR/router_hud_overlay.py" "$HUD_SCRIPT_DST"
+  chmod +x "$HUD_SCRIPT_DST"
+  "$MCP_PYTHON" -m py_compile "$HUD_SCRIPT_DST"
+  SYS_PY="/usr/bin/python3"
+  [[ -x "$SYS_PY" ]] || SYS_PY="$(command -v python3)"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'exec %q %q "$@"\n' "$SYS_PY" "$HUD_SCRIPT_DST"
+  } > "$HUD_BIN"
+  chmod +x "$HUD_BIN"
+  mkdir -p "$(dirname "$HUD_AUTOSTART")"
+  cat > "$HUD_AUTOSTART" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Model Router HUD
+Comment=Tiny lower-right pill showing Antigravity / Colab / Local model routing
+Exec=$HUD_BIN
+Terminal=false
+X-GNOME-Autostart-enabled=true
+EOF
+  ok "Installed lower-right HUD pill -> $HUD_BIN (+ autostart $HUD_AUTOSTART)"
 fi
 
 # Copy colab_gpu_cli.py beside bridge so /tmp clones can be deleted safely,
@@ -3418,7 +3445,7 @@ _No tasks currently pending._ To queue a new task for OpenCode, add `### Task #N
 
 - **Repository Path:** `tests/test_hybrid_colab_workflow.py`
 - **Installed / Runtime Location:** Repository test suite (`pytest -v tests/test_hybrid_colab_workflow.py` — 31 tests)
-- **Size:** `768` lines (`32,883` bytes)
+- **Size:** `801` lines (`34,309` bytes)
 
 <!-- BEGIN FILE: tests/test_hybrid_colab_workflow.py -->
 ```python
@@ -4190,6 +4217,39 @@ def test_router_panel_html_csp_and_protocol_hygiene() -> None:
     assert "https://" not in html
     assert "http://" not in html
     assert "innerHTML" not in html
+
+
+def test_router_hud_overlay_read_latest_route_and_cli_once(tmp_path: Path) -> None:
+    hud_path = REPO_ROOT / "scripts" / "router_hud_overlay.py"
+    spec = importlib.util.spec_from_file_location("router_hud_overlay_test", str(hud_path))
+    assert spec and spec.loader
+    hud = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hud)
+
+    ev_file = tmp_path / "router_events.jsonl"
+    st_file = tmp_path / "colab_ollama_state.json"
+
+    # Empty state returns idle
+    idle = hud.read_latest_route(ev_file, st_file)
+    assert idle["target"] == "idle"
+    assert idle["where"] == "IDLE"
+
+    # Skips 'stopped' markers and formats provider/model cleanly
+    ev_file.write_text(
+        json.dumps({"target": "colab", "gpu": "L4", "model": "colab-ollama/qwen3-coder:30b", "status": "ok"}) + "\n"
+        + json.dumps({"target": "colab", "gpu": "L4", "model": "Colab L4 VM stopped", "status": "stopped"}) + "\n",
+        encoding="utf-8",
+    )
+    info = hud.read_latest_route(ev_file, st_file)
+    assert info["target"] == "colab"
+    assert info["where"] == "COLAB L4"
+    assert info["text"] == "colab-ollama qwen3-coder:30b"
+
+    # CLI --once exits cleanly with JSON output
+    res = subprocess.run([sys.executable, str(hud_path), "--once"], capture_output=True, text=True, check=False)
+    assert res.returncode == 0
+    parsed = json.loads(res.stdout)
+    assert "where" in parsed and "text" in parsed
 ```
 <!-- END FILE: tests/test_hybrid_colab_workflow.py -->
 
@@ -4404,11 +4464,11 @@ if __name__ == "__main__":
 ```
 <!-- END FILE: scripts/router_telemetry_hook.py -->
 
-### 6.9 Native Antigravity MCP App Side Panel UI (`scripts/router_monitor_panel.html`)
+### 6.9 Native Antigravity MCP App Corner Pill UI (`scripts/router_monitor_panel.html`)
 
 - **Repository Path:** `scripts/router_monitor_panel.html`
 - **Installed / Runtime Location:** `~/.gemini/router_monitor_panel.html` (served as `ui://opencode-local-coder/router-monitor.html` with `aux_pane` + `global` entrypoints)
-- **Size:** `441` lines (`12,158` bytes)
+- **Size:** `365` lines (`10,253` bytes)
 
 <!-- BEGIN FILE: scripts/router_monitor_panel.html -->
 ```html
@@ -4420,10 +4480,10 @@ if __name__ == "__main__":
 <title>Model Router</title>
 <style>
   :root {
-    --bg: #0f1117;
-    --card: #171a23;
-    --border: #282e3d;
-    --text: #e8ecf5;
+    --bg: transparent;
+    --pill-bg: rgba(20, 24, 34, 0.92);
+    --border: #2c3345;
+    --text: #eef2fa;
     --muted: #8a94aa;
     --agy: #6c8cff;
     --colab: #f5a524;
@@ -4434,9 +4494,8 @@ if __name__ == "__main__":
   }
 
   html[data-theme="light"] {
-    --bg: #f6f8fc;
-    --card: #ffffff;
-    --border: #dce2ee;
+    --pill-bg: rgba(255, 255, 255, 0.94);
+    --border: #d5dce9;
     --text: #161b26;
     --muted: #5c677d;
     --agy: #3b5bdb;
@@ -4453,52 +4512,41 @@ if __name__ == "__main__":
     background: var(--bg);
     color: var(--text);
     font-family: var(--font-sans);
-    font-size: 12.5px;
-    line-height: 1.35;
+    font-size: 11px;
+    line-height: 1.25;
+    overflow: hidden;
   }
 
-  .wrap {
+  /* Resident in lower-right corner, half-size compact pill */
+  .dock {
+    position: fixed;
+    right: 8px;
+    bottom: 8px;
+    z-index: 1;
     display: flex;
     flex-direction: column;
-    height: 100vh;
-    padding: 10px;
-    gap: 8px;
-  }
-
-  /* Current route strip */
-  .current {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-left: 3px solid var(--agy);
-    border-radius: 8px;
-    padding: 9px 10px;
-    display: flex;
-    flex-direction: column;
+    align-items: flex-end;
     gap: 4px;
+    max-width: calc(100vw - 16px);
   }
-  .current.colab { border-left-color: var(--colab); }
-  .current.local { border-left-color: var(--local); }
-  .current.antigravity { border-left-color: var(--agy); }
 
-  .cur-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-  }
-  .cur-where {
+  .pill {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 10.5px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--muted);
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: var(--pill-bg);
+    border: 1px solid var(--border);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+    cursor: pointer;
+    user-select: none;
+    max-width: 100%;
   }
+
   .dot {
-    width: 7px;
-    height: 7px;
+    width: 6px;
+    height: 6px;
     border-radius: 50%;
     background: var(--agy);
     flex-shrink: 0;
@@ -4507,122 +4555,86 @@ if __name__ == "__main__":
   .dot.local { background: var(--local); }
   .dot.antigravity { background: var(--agy); }
 
-  .cur-model {
+  .model {
     font-family: var(--font-mono);
-    font-size: 13px;
+    font-size: 11px;
     font-weight: 700;
     color: var(--text);
-    word-break: break-word;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 210px;
   }
 
-  .cur-actions {
+  .where {
+    font-size: 9.5px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--agy);
+    flex-shrink: 0;
+  }
+  .where.colab { color: var(--colab); }
+  .where.local { color: var(--local); }
+  .where.antigravity { color: var(--agy); }
+
+  .history {
+    display: none;
+    flex-direction: column;
+    gap: 2px;
+    padding: 5px 7px;
+    border-radius: 8px;
+    background: var(--pill-bg);
+    border: 1px solid var(--border);
+    max-width: 260px;
+  }
+  .history.open { display: flex; }
+
+  .h-row {
     display: flex;
     align-items: center;
+    gap: 5px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .h-model {
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 175px;
+  }
+  .h-actions {
+    display: flex;
+    justify-content: flex-end;
     gap: 6px;
+    padding-top: 3px;
+    border-top: 1px solid var(--border);
+    margin-top: 2px;
   }
   button {
     font-family: inherit;
-    font-size: 10.5px;
+    font-size: 9.5px;
     font-weight: 600;
     color: var(--muted);
     background: transparent;
     border: 1px solid var(--border);
-    border-radius: 5px;
-    padding: 2px 6px;
+    border-radius: 4px;
+    padding: 1px 5px;
     cursor: pointer;
   }
-  button:hover:not(:disabled) { color: var(--text); border-color: var(--text); }
   button.stop { color: var(--danger); border-color: var(--danger); }
-
-  /* Compact chronological route list */
-  .list-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 10px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--muted);
-    padding: 0 2px;
-  }
-
-  .feed {
-    flex: 1 1 auto;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
-
-  .row {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    padding: 5px 8px;
-    border-radius: 6px;
-    background: var(--card);
-    border: 1px solid var(--border);
-    min-width: 0;
-  }
-  .row-time {
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-    color: var(--muted);
-    flex-shrink: 0;
-  }
-  .row-route {
-    font-family: var(--font-mono);
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--text);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-  .row-tag {
-    font-size: 9.5px;
-    font-weight: 700;
-    text-transform: uppercase;
-    color: var(--muted);
-    flex-shrink: 0;
-  }
-  .row-tag.colab { color: var(--colab); }
-  .row-tag.local { color: var(--local); }
-  .row-tag.antigravity { color: var(--agy); }
-
-  .empty {
-    font-size: 11.5px;
-    color: var(--muted);
-    padding: 12px 6px;
-    text-align: center;
-  }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <section id="currentCard" class="current antigravity">
-    <div class="cur-top">
-      <span class="cur-where">
-        <span id="curDot" class="dot antigravity"></span>
-        <span id="curWhere">WAITING</span>
-      </span>
-      <div class="cur-actions">
-        <button id="btnStop" class="stop" style="display:none" title="Stop Colab VM">Stop Colab</button>
-        <button id="btnRefresh" title="Refresh">&#x21bb;</button>
-      </div>
-    </div>
-    <div id="curModel" class="cur-model">No requests yet</div>
-  </section>
-
-  <div class="list-head">
-    <span>Recent Routes</span>
-    <button id="btnClear" title="Clear log">Clear</button>
+<div class="dock">
+  <div id="historyBox" class="history" aria-live="polite"></div>
+  <div id="pill" class="pill" title="Click to toggle last 4 routes">
+    <span id="dot" class="dot antigravity"></span>
+    <span id="model" class="model">waiting…</span>
+    <span id="where" class="where antigravity">IDLE</span>
   </div>
-
-  <main id="feed" class="feed" aria-live="polite"></main>
 </div>
 
 <script>
@@ -4632,33 +4644,24 @@ if __name__ == "__main__":
   const state = {
     hostReady: false,
     inFlight: false,
+    open: false,
     nextId: 1,
     pending: new Map(),
+    lastSnap: null,
   };
 
   const els = {
-    currentCard: document.getElementById("currentCard"),
-    curDot: document.getElementById("curDot"),
-    curWhere: document.getElementById("curWhere"),
-    curModel: document.getElementById("curModel"),
-    btnStop: document.getElementById("btnStop"),
-    btnRefresh: document.getElementById("btnRefresh"),
-    btnClear: document.getElementById("btnClear"),
-    feed: document.getElementById("feed"),
+    pill: document.getElementById("pill"),
+    dot: document.getElementById("dot"),
+    model: document.getElementById("model"),
+    where: document.getElementById("where"),
+    historyBox: document.getElementById("historyBox"),
   };
 
   function applyHostContext(ctx) {
     if (!ctx || typeof ctx !== "object") return;
     if (ctx.theme === "light" || ctx.theme === "dark") {
       document.documentElement.setAttribute("data-theme", ctx.theme);
-    }
-    const vars = ctx.styles && ctx.styles.variables;
-    if (vars && typeof vars === "object") {
-      for (const [k, v] of Object.entries(vars)) {
-        if (typeof k === "string" && k.startsWith("--") && typeof v === "string") {
-          document.documentElement.style.setProperty(k, v);
-        }
-      }
     }
   }
   if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
@@ -4691,14 +4694,12 @@ if __name__ == "__main__":
 
   function extractSnapshot(res) {
     if (!res || typeof res !== "object") return null;
-    if (res.structuredContent && typeof res.structuredContent === "object") {
-      return res.structuredContent;
-    }
+    if (res.structuredContent && typeof res.structuredContent === "object") return res.structuredContent;
     if (Array.isArray(res.content)) {
-      for (const part of res.content) {
-        if (part && part.type === "text" && typeof part.text === "string") {
+      for (const p of res.content) {
+        if (p && p.type === "text" && typeof p.text === "string") {
           try {
-            const parsed = JSON.parse(part.text);
+            const parsed = JSON.parse(p.text);
             if (parsed && typeof parsed === "object") return parsed;
           } catch (_) {}
         }
@@ -4710,7 +4711,6 @@ if __name__ == "__main__":
   window.addEventListener("message", (event) => {
     const msg = event.data;
     if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
-
     if (Object.prototype.hasOwnProperty.call(msg, "id") && state.pending.has(msg.id)) {
       const entry = state.pending.get(msg.id);
       state.pending.delete(msg.id);
@@ -4719,7 +4719,6 @@ if __name__ == "__main__":
       else entry.resolve(msg.result);
       return;
     }
-
     if (msg.method === "ui/notifications/host-context-changed") {
       applyHostContext(msg.params);
     } else if (msg.method === "ui/notifications/tool-result") {
@@ -4730,75 +4729,68 @@ if __name__ == "__main__":
     }
   });
 
-  function fmtTime(iso) {
-    if (!iso) return "";
-    try {
-      return new Date(iso).toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    } catch (_) {
-      return String(iso).slice(11, 19);
-    }
+  function whereText(ev) {
+    if (!ev) return "IDLE";
+    if (ev.target === "colab") return ev.gpu ? String(ev.gpu).toUpperCase() : "COLAB";
+    if (ev.target === "local") return ev.port ? ":" + ev.port : "LOCAL";
+    return "AGY";
   }
 
-  function whereLabel(ev) {
-    if (!ev) return "WAITING";
-    if (ev.target === "colab") return ev.gpu ? "Colab " + String(ev.gpu).toUpperCase() : "Colab";
-    if (ev.target === "local") return ev.port ? "Local :" + ev.port : "Local";
-    return "Antigravity";
-  }
-
-  function displayRoute(ev) {
-    if (!ev) return "No requests yet";
-    const m = String(ev.model || "unknown").replace("/", " ");
-    return m;
+  function modelText(ev) {
+    if (!ev) return "waiting…";
+    return String(ev.model || "unknown").replace("/", " ");
   }
 
   function render(snap) {
     if (!snap) return;
+    state.lastSnap = snap;
     const active = snap.active;
     const tgt = (active && active.target) || "antigravity";
+    els.dot.className = "dot " + tgt;
+    els.model.textContent = modelText(active);
+    els.where.className = "where " + tgt;
+    els.where.textContent = whereText(active);
 
-    els.currentCard.className = "current " + tgt;
-    els.curDot.className = "dot " + tgt;
-    els.curWhere.textContent = active ? whereLabel(active) : "IDLE";
-    els.curModel.textContent = active ? displayRoute(active) : "Waiting for request…";
-
-    const cb = (snap.backends && snap.backends.colab) || {};
-    els.btnStop.style.display = cb.gpu ? "inline-block" : "none";
-
-    while (els.feed.firstChild) els.feed.removeChild(els.feed.firstChild);
-    const events = Array.isArray(snap.events) ? snap.events : [];
-    if (!events.length) {
-      const empty = document.createElement("div");
-      empty.className = "empty";
-      empty.textContent = "No routes logged yet.";
-      els.feed.appendChild(empty);
-      return;
-    }
-
+    while (els.historyBox.firstChild) els.historyBox.removeChild(els.historyBox.firstChild);
+    const events = Array.isArray(snap.events) ? snap.events.slice(0, 4) : [];
     for (const ev of events) {
-      const et = ev.target || "antigravity";
       const row = document.createElement("div");
-      row.className = "row";
-
-      const dot = document.createElement("span");
-      dot.className = "dot " + et;
-
-      const route = document.createElement("span");
-      route.className = "row-route";
-      route.textContent = displayRoute(ev);
-      route.title = whereLabel(ev) + " — " + (ev.model || "");
-
-      const tag = document.createElement("span");
-      tag.className = "row-tag " + et;
-      tag.textContent = whereLabel(ev);
-
-      const tm = document.createElement("span");
-      tm.className = "row-time";
-      tm.textContent = fmtTime(ev.ts);
-
-      row.append(dot, route, tag, tm);
-      els.feed.appendChild(row);
+      row.className = "h-row";
+      const d = document.createElement("span");
+      d.className = "dot " + (ev.target || "antigravity");
+      const m = document.createElement("span");
+      m.className = "h-model";
+      m.textContent = modelText(ev);
+      const w = document.createElement("span");
+      w.className = "where " + (ev.target || "antigravity");
+      w.textContent = whereText(ev);
+      row.append(d, m, w);
+      els.historyBox.appendChild(row);
     }
+
+    const actions = document.createElement("div");
+    actions.className = "h-actions";
+    const cb = (snap.backends && snap.backends.colab) || {};
+    if (cb.gpu) {
+      const btnStop = document.createElement("button");
+      btnStop.className = "stop";
+      btnStop.textContent = "Stop Colab";
+      btnStop.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        if (!state.hostReady) return;
+        await rpcRequest("tools/call", { name: "stop_colab_ollama", arguments: {} });
+        await refresh(false);
+      });
+      actions.appendChild(btnStop);
+    }
+    const btnClear = document.createElement("button");
+    btnClear.textContent = "Clear";
+    btnClear.addEventListener("click", (e) => {
+      e.stopPropagation();
+      refresh(true);
+    });
+    actions.appendChild(btnClear);
+    els.historyBox.appendChild(actions);
   }
 
   async function refresh(clear) {
@@ -4807,7 +4799,7 @@ if __name__ == "__main__":
     try {
       const res = await rpcRequest("tools/call", {
         name: "get_router_events",
-        arguments: { limit: 40, target_filter: "all", clear: Boolean(clear) },
+        arguments: { limit: 10, target_filter: "all", clear: Boolean(clear) },
       });
       const snap = extractSnapshot(res);
       if (snap) render(snap);
@@ -4817,23 +4809,15 @@ if __name__ == "__main__":
     }
   }
 
-  els.btnRefresh.addEventListener("click", () => refresh(false));
-  els.btnClear.addEventListener("click", () => refresh(true));
-  els.btnStop.addEventListener("click", async () => {
-    if (!state.hostReady) return;
-    els.btnStop.disabled = true;
-    try {
-      await rpcRequest("tools/call", { name: "stop_colab_ollama", arguments: {} });
-      await refresh(false);
-    } finally {
-      els.btnStop.disabled = false;
-    }
+  els.pill.addEventListener("click", () => {
+    state.open = !state.open;
+    els.historyBox.classList.toggle("open", state.open);
   });
 
   async function boot() {
     try {
       const initRes = await rpcRequest("ui/initialize", {
-        appInfo: { name: "antigravity-model-router", version: "1.1.0" },
+        appInfo: { name: "antigravity-model-router", version: "1.2.0" },
         appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
         protocolVersion: "2026-01-26",
       });
@@ -4856,7 +4840,393 @@ if __name__ == "__main__":
 ```
 <!-- END FILE: scripts/router_monitor_panel.html -->
 
-### 6.10 Generated Configuration Templates & Custom Skill
+### 6.10 Floating Lower-Right Desktop HUD Pill (`scripts/router_hud_overlay.py`)
+
+- **Repository Path:** `scripts/router_hud_overlay.py`
+- **Installed / Runtime Location:** `~/.gemini/router_hud_overlay.py` (`~/.local/bin/model-router-hud` + `~/.config/autostart/model-router-hud.desktop`)
+- **Size:** `375` lines (`12,665` bytes)
+
+<!-- BEGIN FILE: scripts/router_hud_overlay.py -->
+```python
+#!/usr/bin/env python3
+"""Ultra-compact lower-right floating HUD pill for Model Router telemetry.
+
+Displays only where the latest request was routed and which model is running
+(e.g., `colab-ollama qwen3-coder:30b`, `ollama-fast qwen3.5:4b`, `Gemini 4 Neon`).
+
+Designed for Ubuntu / Zorin OS (GTK3 native, zero focus-steal, taskbar-hidden)
+with automatic Tkinter fallback. Polls ~/.gemini/router_events.jsonl by mtime
+so idle CPU usage is ~0%. System notifications render above it, and clicking or
+right-clicking lets you temporarily tuck it away if an app popup sits underneath.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+EVENTS_FILE = Path.home() / ".gemini" / "router_events.jsonl"
+STATE_FILE = Path.home() / ".gemini" / "colab_ollama_state.json"
+PID_FILE = Path.home() / ".gemini" / "router_hud.pid"
+COLAB_GPU_BIN = Path.home() / ".local" / "bin" / "colab-gpu"
+
+TARGET_COLORS = {
+    "antigravity": "#6c8cff",
+    "colab": "#f5a524",
+    "local": "#22c58b",
+    "idle": "#6c768c",
+}
+
+
+def read_latest_route(
+    events_file: Path = EVENTS_FILE,
+    state_file: Path = STATE_FILE,
+) -> dict[str, Any]:
+    """Return a minimal dict describing the latest active route for the HUD pill."""
+    latest: dict[str, Any] | None = None
+    if events_file.is_file():
+        try:
+            for line in reversed(events_file.read_text(encoding="utf-8").splitlines()):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(ev, dict) and ev.get("status") != "stopped":
+                    latest = ev
+                    break
+        except OSError:
+            latest = None
+
+    colab_gpu: str | None = None
+    if state_file.is_file():
+        try:
+            raw = json.loads(state_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                sessions = raw.get("sessions") if isinstance(raw.get("sessions"), dict) else {"ollama-coder": raw}
+                for sess in sessions.values():
+                    if isinstance(sess, dict) and sess.get("gpu"):
+                        colab_gpu = str(sess["gpu"]).upper()
+                        break
+        except Exception:
+            pass
+
+    if not latest:
+        return {
+            "target": "idle",
+            "where": "IDLE",
+            "text": "waiting…",
+            "color": TARGET_COLORS["idle"],
+            "colab_gpu": colab_gpu,
+        }
+
+    target = str(latest.get("target") or "antigravity").lower()
+    if target not in TARGET_COLORS:
+        target = "antigravity"
+
+    model = str(latest.get("model") or "unknown").strip().replace("/", " ")
+    if target == "colab":
+        gpu = latest.get("gpu") or colab_gpu
+        where = f"COLAB {str(gpu).upper()}" if gpu else "COLAB"
+    elif target == "local":
+        port = latest.get("port")
+        where = f"LOCAL :{port}" if port else "LOCAL"
+    else:
+        where = "AGY"
+
+    return {
+        "target": target,
+        "where": where,
+        "text": model,
+        "color": TARGET_COLORS[target],
+        "colab_gpu": colab_gpu,
+        "ts": latest.get("ts"),
+    }
+
+
+def _stop_existing() -> bool:
+    if not PID_FILE.is_file():
+        return False
+    try:
+        pid = int(PID_FILE.read_text(encoding="utf-8").strip())
+        os.kill(pid, signal.SIGTERM)
+        PID_FILE.unlink(missing_ok=True)
+        return True
+    except Exception:
+        PID_FILE.unlink(missing_ok=True)
+        return False
+
+
+def _write_pid() -> None:
+    PID_FILE.parent.mkdir(parents=True, exist_ok=True)
+    PID_FILE.write_text(f"{os.getpid()}\n", encoding="utf-8")
+
+
+def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
+    import gi  # type: ignore[import-not-found]
+
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk, GLib, Gtk  # type: ignore[import-not-found]
+
+    css = b"""
+    window {
+      background-color: rgba(18, 21, 30, 0.90);
+      border-radius: 999px;
+      border: 1px solid rgba(130, 145, 175, 0.35);
+    }
+    .hud-box {
+      padding: 4px 10px;
+    }
+    .hud-model {
+      color: #edf1fa;
+      font-family: monospace;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .hud-where {
+      font-family: sans-serif;
+      font-size: 9.5px;
+      font-weight: 800;
+      letter-spacing: 0.4px;
+    }
+    """
+    provider = Gtk.CssProvider()
+    provider.load_from_data(css)
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    )
+
+    win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+    win.set_title("Model Router HUD")
+    win.set_decorated(False)
+    win.set_resizable(False)
+    win.set_skip_taskbar_hint(True)
+    win.set_skip_pager_hint(True)
+    win.set_accept_focus(False)
+    win.set_focus_on_map(False)
+    win.set_type_hint(Gdk.WindowTypeHint.UTILITY)
+    win.set_keep_above(keep_above)
+    win.stick()
+
+    screen = win.get_screen()
+    visual = screen.get_rgba_visual()
+    if visual is not None:
+        win.set_visual(visual)
+        win.set_app_paintable(True)
+
+    ebox = Gtk.EventBox()
+    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    box.get_style_context().add_class("hud-box")
+
+    dot_lbl = Gtk.Label()
+    model_lbl = Gtk.Label(label="waiting…")
+    model_lbl.get_style_context().add_class("hud-model")
+    model_lbl.set_max_width_chars(32)
+    model_lbl.set_ellipsize(3)  # PANGO_ELLIPSIZE_END
+
+    where_lbl = Gtk.Label(label="IDLE")
+    where_lbl.get_style_context().add_class("hud-where")
+
+    box.pack_start(dot_lbl, False, False, 0)
+    box.pack_start(model_lbl, True, True, 0)
+    box.pack_end(where_lbl, False, False, 0)
+    ebox.add(box)
+    win.add(ebox)
+
+    state_ctx = {"mtime": -1, "above": keep_above, "pinned": True}
+
+    def position_corner() -> None:
+        if not state_ctx["pinned"]:
+            return
+        display = Gdk.Display.get_default()
+        mon = display.get_primary_monitor() or display.get_monitor(0)
+        geo = mon.get_workarea() if mon else Gdk.Rectangle()
+        w, h = win.get_size()
+        x = max(geo.x, geo.x + geo.width - w - margin_x)
+        y = max(geo.y, geo.y + geo.height - h - margin_y)
+        win.move(x, y)
+
+    def refresh(force: bool = False) -> bool:
+        try:
+            mt = EVENTS_FILE.stat().st_mtime_ns if EVENTS_FILE.is_file() else 0
+            st_mt = STATE_FILE.stat().st_mtime_ns if STATE_FILE.is_file() else 0
+            sig = (mt, st_mt)
+        except OSError:
+            sig = (0, 0)
+        if not force and sig == state_ctx["mtime"]:
+            return True
+        state_ctx["mtime"] = sig
+        info = read_latest_route()
+        color = info["color"]
+        dot_lbl.set_markup(f'<span foreground="{color}">●</span>')
+        model_lbl.set_text(info["text"])
+        where_lbl.set_markup(f'<span foreground="{color}">{GLib.markup_escape_text(info["where"])}</span>')
+        GLib.idle_add(position_corner)
+        return True
+
+    def on_enter(_w, _e):
+        # Gently dim on hover so any popup or UI control behind it stays readable
+        win.set_opacity(0.35)
+        return False
+
+    def on_leave(_w, _e):
+        win.set_opacity(1.0)
+        return False
+
+    def on_click(_w, event):
+        if event.button == 1:
+            # Left-click lets user drag the pill if needed
+            state_ctx["pinned"] = False
+            win.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
+            return True
+        if event.button == 3:
+            menu = Gtk.Menu()
+
+            mi_hide = Gtk.MenuItem(label="Hide for 15s (let popups pass)")
+            def _hide_temp(_m):
+                win.hide()
+                GLib.timeout_add_seconds(15, lambda: (win.show_all(), position_corner(), False)[2])
+            mi_hide.connect("activate", _hide_temp)
+            menu.append(mi_hide)
+
+            mi_snap = Gtk.MenuItem(label="Snap to Lower-Right Corner")
+            def _snap(_m):
+                state_ctx["pinned"] = True
+                position_corner()
+            mi_snap.connect("activate", _snap)
+            menu.append(mi_snap)
+
+            mi_top = Gtk.CheckMenuItem(label="Float Above Windows")
+            mi_top.set_active(state_ctx["above"])
+            def _toggle_top(item):
+                state_ctx["above"] = item.get_active()
+                win.set_keep_above(state_ctx["above"])
+            mi_top.connect("toggled", _toggle_top)
+            menu.append(mi_top)
+
+            if COLAB_GPU_BIN.is_file():
+                mi_stop = Gtk.MenuItem(label="Stop Colab VM")
+                mi_stop.connect(
+                    "activate",
+                    lambda _m: subprocess.Popen([str(COLAB_GPU_BIN), "stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+                )
+                menu.append(mi_stop)
+
+            menu.append(Gtk.SeparatorMenuItem())
+            mi_quit = Gtk.MenuItem(label="Quit Model Router HUD")
+            mi_quit.connect("activate", lambda _m: Gtk.main_quit())
+            menu.append(mi_quit)
+
+            menu.show_all()
+            menu.popup_at_pointer(event)
+            return True
+        return False
+
+    ebox.add_events(
+        Gdk.EventMask.ENTER_NOTIFY_MASK
+        | Gdk.EventMask.LEAVE_NOTIFY_MASK
+        | Gdk.EventMask.BUTTON_PRESS_MASK
+    )
+    ebox.connect("enter-notify-event", on_enter)
+    ebox.connect("leave-notify-event", on_leave)
+    ebox.connect("button-press-event", on_click)
+    win.connect("destroy", Gtk.main_quit)
+
+    _write_pid()
+    win.show_all()
+    refresh(force=True)
+    GLib.timeout_add(1000, refresh)
+    try:
+        Gtk.main()
+    finally:
+        PID_FILE.unlink(missing_ok=True)
+    return 0
+
+
+def _run_tk(margin_x: int, margin_y: int, keep_above: bool) -> int:
+    import tkinter as tk
+
+    root = tk.Tk()
+    root.overrideredirect(True)
+    root.attributes("-topmost", keep_above)
+    root.configure(bg="#12151e")
+
+    frame = tk.Frame(root, bg="#12151e", highlightbackground="#394156", highlightthickness=1, padx=8, pady=3)
+    frame.pack()
+
+    dot = tk.Label(frame, text="●", bg="#12151e", fg="#6c768c", font=("Sans", 10, "bold"))
+    dot.pack(side="left", padx=(0, 5))
+    model_lbl = tk.Label(frame, text="waiting…", bg="#12151e", fg="#edf1fa", font=("Monospace", 9, "bold"))
+    model_lbl.pack(side="left")
+    where_lbl = tk.Label(frame, text="IDLE", bg="#12151e", fg="#6c768c", font=("Sans", 8, "bold"))
+    where_lbl.pack(side="left", padx=(6, 0))
+
+    def place():
+        root.update_idletasks()
+        w = root.winfo_reqwidth()
+        h = root.winfo_reqheight()
+        sw = root.winfo_screenwidth()
+        sh = root.winfo_screenheight()
+        root.geometry(f"+{max(0, sw - w - margin_x)}+{max(0, sh - h - margin_y)}")
+
+    def poll():
+        info = read_latest_route()
+        dot.configure(fg=info["color"])
+        model_lbl.configure(text=info["text"][:34])
+        where_lbl.configure(text=info["where"], fg=info["color"])
+        place()
+        root.after(1000, poll)
+
+    root.bind("<Button-3>", lambda _e: root.destroy())
+    _write_pid()
+    poll()
+    try:
+        root.mainloop()
+    finally:
+        PID_FILE.unlink(missing_ok=True)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Tiny lower-right Model Router HUD pill.")
+    parser.add_argument("--once", action="store_true", help="Print latest route JSON and exit.")
+    parser.add_argument("--stop", action="store_true", help="Stop any running HUD pill and exit.")
+    parser.add_argument("--margin-x", type=int, default=14, help="Pixels from right edge (default: 14).")
+    parser.add_argument("--margin-y", type=int, default=14, help="Pixels above taskbar/bottom edge (default: 14).")
+    parser.add_argument("--no-above", action="store_true", help="Do not float above normal windows.")
+    args = parser.parse_args(argv)
+
+    if args.once:
+        print(json.dumps(read_latest_route(), indent=2))
+        return 0
+    if args.stop:
+        stopped = _stop_existing()
+        print("Stopped Model Router HUD." if stopped else "Model Router HUD was not running.")
+        return 0
+
+    _stop_existing()
+    keep_above = not args.no_above
+    try:
+        return _run_gtk(args.margin_x, args.margin_y, keep_above)
+    except Exception:
+        return _run_tk(args.margin_x, args.margin_y, keep_above)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+<!-- END FILE: scripts/router_hud_overlay.py -->
+
+### 6.11 Generated Configuration Templates & Custom Skill
 
 > Replace `<USER>` with your Linux username (e.g., `tim` on `TinyOffice`). `scripts/setup_tinyoffice.sh` generates and merges all of these automatically with `0600` permissions on JSON configs and `.bak.orig` backups.
 

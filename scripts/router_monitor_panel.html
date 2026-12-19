@@ -6,10 +6,10 @@
 <title>Model Router</title>
 <style>
   :root {
-    --bg: #0f1117;
-    --card: #171a23;
-    --border: #282e3d;
-    --text: #e8ecf5;
+    --bg: transparent;
+    --pill-bg: rgba(20, 24, 34, 0.92);
+    --border: #2c3345;
+    --text: #eef2fa;
     --muted: #8a94aa;
     --agy: #6c8cff;
     --colab: #f5a524;
@@ -20,9 +20,8 @@
   }
 
   html[data-theme="light"] {
-    --bg: #f6f8fc;
-    --card: #ffffff;
-    --border: #dce2ee;
+    --pill-bg: rgba(255, 255, 255, 0.94);
+    --border: #d5dce9;
     --text: #161b26;
     --muted: #5c677d;
     --agy: #3b5bdb;
@@ -39,52 +38,41 @@
     background: var(--bg);
     color: var(--text);
     font-family: var(--font-sans);
-    font-size: 12.5px;
-    line-height: 1.35;
+    font-size: 11px;
+    line-height: 1.25;
+    overflow: hidden;
   }
 
-  .wrap {
+  /* Resident in lower-right corner, half-size compact pill */
+  .dock {
+    position: fixed;
+    right: 8px;
+    bottom: 8px;
+    z-index: 1;
     display: flex;
     flex-direction: column;
-    height: 100vh;
-    padding: 10px;
-    gap: 8px;
-  }
-
-  /* Current route strip */
-  .current {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-left: 3px solid var(--agy);
-    border-radius: 8px;
-    padding: 9px 10px;
-    display: flex;
-    flex-direction: column;
+    align-items: flex-end;
     gap: 4px;
+    max-width: calc(100vw - 16px);
   }
-  .current.colab { border-left-color: var(--colab); }
-  .current.local { border-left-color: var(--local); }
-  .current.antigravity { border-left-color: var(--agy); }
 
-  .cur-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-  }
-  .cur-where {
+  .pill {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 10.5px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--muted);
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: var(--pill-bg);
+    border: 1px solid var(--border);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+    cursor: pointer;
+    user-select: none;
+    max-width: 100%;
   }
+
   .dot {
-    width: 7px;
-    height: 7px;
+    width: 6px;
+    height: 6px;
     border-radius: 50%;
     background: var(--agy);
     flex-shrink: 0;
@@ -93,122 +81,86 @@
   .dot.local { background: var(--local); }
   .dot.antigravity { background: var(--agy); }
 
-  .cur-model {
+  .model {
     font-family: var(--font-mono);
-    font-size: 13px;
+    font-size: 11px;
     font-weight: 700;
     color: var(--text);
-    word-break: break-word;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 210px;
   }
 
-  .cur-actions {
+  .where {
+    font-size: 9.5px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--agy);
+    flex-shrink: 0;
+  }
+  .where.colab { color: var(--colab); }
+  .where.local { color: var(--local); }
+  .where.antigravity { color: var(--agy); }
+
+  .history {
+    display: none;
+    flex-direction: column;
+    gap: 2px;
+    padding: 5px 7px;
+    border-radius: 8px;
+    background: var(--pill-bg);
+    border: 1px solid var(--border);
+    max-width: 260px;
+  }
+  .history.open { display: flex; }
+
+  .h-row {
     display: flex;
     align-items: center;
+    gap: 5px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .h-model {
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 175px;
+  }
+  .h-actions {
+    display: flex;
+    justify-content: flex-end;
     gap: 6px;
+    padding-top: 3px;
+    border-top: 1px solid var(--border);
+    margin-top: 2px;
   }
   button {
     font-family: inherit;
-    font-size: 10.5px;
+    font-size: 9.5px;
     font-weight: 600;
     color: var(--muted);
     background: transparent;
     border: 1px solid var(--border);
-    border-radius: 5px;
-    padding: 2px 6px;
+    border-radius: 4px;
+    padding: 1px 5px;
     cursor: pointer;
   }
-  button:hover:not(:disabled) { color: var(--text); border-color: var(--text); }
   button.stop { color: var(--danger); border-color: var(--danger); }
-
-  /* Compact chronological route list */
-  .list-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 10px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--muted);
-    padding: 0 2px;
-  }
-
-  .feed {
-    flex: 1 1 auto;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
-
-  .row {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    padding: 5px 8px;
-    border-radius: 6px;
-    background: var(--card);
-    border: 1px solid var(--border);
-    min-width: 0;
-  }
-  .row-time {
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-    color: var(--muted);
-    flex-shrink: 0;
-  }
-  .row-route {
-    font-family: var(--font-mono);
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--text);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-  .row-tag {
-    font-size: 9.5px;
-    font-weight: 700;
-    text-transform: uppercase;
-    color: var(--muted);
-    flex-shrink: 0;
-  }
-  .row-tag.colab { color: var(--colab); }
-  .row-tag.local { color: var(--local); }
-  .row-tag.antigravity { color: var(--agy); }
-
-  .empty {
-    font-size: 11.5px;
-    color: var(--muted);
-    padding: 12px 6px;
-    text-align: center;
-  }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <section id="currentCard" class="current antigravity">
-    <div class="cur-top">
-      <span class="cur-where">
-        <span id="curDot" class="dot antigravity"></span>
-        <span id="curWhere">WAITING</span>
-      </span>
-      <div class="cur-actions">
-        <button id="btnStop" class="stop" style="display:none" title="Stop Colab VM">Stop Colab</button>
-        <button id="btnRefresh" title="Refresh">&#x21bb;</button>
-      </div>
-    </div>
-    <div id="curModel" class="cur-model">No requests yet</div>
-  </section>
-
-  <div class="list-head">
-    <span>Recent Routes</span>
-    <button id="btnClear" title="Clear log">Clear</button>
+<div class="dock">
+  <div id="historyBox" class="history" aria-live="polite"></div>
+  <div id="pill" class="pill" title="Click to toggle last 4 routes">
+    <span id="dot" class="dot antigravity"></span>
+    <span id="model" class="model">waiting…</span>
+    <span id="where" class="where antigravity">IDLE</span>
   </div>
-
-  <main id="feed" class="feed" aria-live="polite"></main>
 </div>
 
 <script>
@@ -218,33 +170,24 @@
   const state = {
     hostReady: false,
     inFlight: false,
+    open: false,
     nextId: 1,
     pending: new Map(),
+    lastSnap: null,
   };
 
   const els = {
-    currentCard: document.getElementById("currentCard"),
-    curDot: document.getElementById("curDot"),
-    curWhere: document.getElementById("curWhere"),
-    curModel: document.getElementById("curModel"),
-    btnStop: document.getElementById("btnStop"),
-    btnRefresh: document.getElementById("btnRefresh"),
-    btnClear: document.getElementById("btnClear"),
-    feed: document.getElementById("feed"),
+    pill: document.getElementById("pill"),
+    dot: document.getElementById("dot"),
+    model: document.getElementById("model"),
+    where: document.getElementById("where"),
+    historyBox: document.getElementById("historyBox"),
   };
 
   function applyHostContext(ctx) {
     if (!ctx || typeof ctx !== "object") return;
     if (ctx.theme === "light" || ctx.theme === "dark") {
       document.documentElement.setAttribute("data-theme", ctx.theme);
-    }
-    const vars = ctx.styles && ctx.styles.variables;
-    if (vars && typeof vars === "object") {
-      for (const [k, v] of Object.entries(vars)) {
-        if (typeof k === "string" && k.startsWith("--") && typeof v === "string") {
-          document.documentElement.style.setProperty(k, v);
-        }
-      }
     }
   }
   if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
@@ -277,14 +220,12 @@
 
   function extractSnapshot(res) {
     if (!res || typeof res !== "object") return null;
-    if (res.structuredContent && typeof res.structuredContent === "object") {
-      return res.structuredContent;
-    }
+    if (res.structuredContent && typeof res.structuredContent === "object") return res.structuredContent;
     if (Array.isArray(res.content)) {
-      for (const part of res.content) {
-        if (part && part.type === "text" && typeof part.text === "string") {
+      for (const p of res.content) {
+        if (p && p.type === "text" && typeof p.text === "string") {
           try {
-            const parsed = JSON.parse(part.text);
+            const parsed = JSON.parse(p.text);
             if (parsed && typeof parsed === "object") return parsed;
           } catch (_) {}
         }
@@ -296,7 +237,6 @@
   window.addEventListener("message", (event) => {
     const msg = event.data;
     if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
-
     if (Object.prototype.hasOwnProperty.call(msg, "id") && state.pending.has(msg.id)) {
       const entry = state.pending.get(msg.id);
       state.pending.delete(msg.id);
@@ -305,7 +245,6 @@
       else entry.resolve(msg.result);
       return;
     }
-
     if (msg.method === "ui/notifications/host-context-changed") {
       applyHostContext(msg.params);
     } else if (msg.method === "ui/notifications/tool-result") {
@@ -316,75 +255,68 @@
     }
   });
 
-  function fmtTime(iso) {
-    if (!iso) return "";
-    try {
-      return new Date(iso).toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    } catch (_) {
-      return String(iso).slice(11, 19);
-    }
+  function whereText(ev) {
+    if (!ev) return "IDLE";
+    if (ev.target === "colab") return ev.gpu ? String(ev.gpu).toUpperCase() : "COLAB";
+    if (ev.target === "local") return ev.port ? ":" + ev.port : "LOCAL";
+    return "AGY";
   }
 
-  function whereLabel(ev) {
-    if (!ev) return "WAITING";
-    if (ev.target === "colab") return ev.gpu ? "Colab " + String(ev.gpu).toUpperCase() : "Colab";
-    if (ev.target === "local") return ev.port ? "Local :" + ev.port : "Local";
-    return "Antigravity";
-  }
-
-  function displayRoute(ev) {
-    if (!ev) return "No requests yet";
-    const m = String(ev.model || "unknown").replace("/", " ");
-    return m;
+  function modelText(ev) {
+    if (!ev) return "waiting…";
+    return String(ev.model || "unknown").replace("/", " ");
   }
 
   function render(snap) {
     if (!snap) return;
+    state.lastSnap = snap;
     const active = snap.active;
     const tgt = (active && active.target) || "antigravity";
+    els.dot.className = "dot " + tgt;
+    els.model.textContent = modelText(active);
+    els.where.className = "where " + tgt;
+    els.where.textContent = whereText(active);
 
-    els.currentCard.className = "current " + tgt;
-    els.curDot.className = "dot " + tgt;
-    els.curWhere.textContent = active ? whereLabel(active) : "IDLE";
-    els.curModel.textContent = active ? displayRoute(active) : "Waiting for request…";
-
-    const cb = (snap.backends && snap.backends.colab) || {};
-    els.btnStop.style.display = cb.gpu ? "inline-block" : "none";
-
-    while (els.feed.firstChild) els.feed.removeChild(els.feed.firstChild);
-    const events = Array.isArray(snap.events) ? snap.events : [];
-    if (!events.length) {
-      const empty = document.createElement("div");
-      empty.className = "empty";
-      empty.textContent = "No routes logged yet.";
-      els.feed.appendChild(empty);
-      return;
-    }
-
+    while (els.historyBox.firstChild) els.historyBox.removeChild(els.historyBox.firstChild);
+    const events = Array.isArray(snap.events) ? snap.events.slice(0, 4) : [];
     for (const ev of events) {
-      const et = ev.target || "antigravity";
       const row = document.createElement("div");
-      row.className = "row";
-
-      const dot = document.createElement("span");
-      dot.className = "dot " + et;
-
-      const route = document.createElement("span");
-      route.className = "row-route";
-      route.textContent = displayRoute(ev);
-      route.title = whereLabel(ev) + " — " + (ev.model || "");
-
-      const tag = document.createElement("span");
-      tag.className = "row-tag " + et;
-      tag.textContent = whereLabel(ev);
-
-      const tm = document.createElement("span");
-      tm.className = "row-time";
-      tm.textContent = fmtTime(ev.ts);
-
-      row.append(dot, route, tag, tm);
-      els.feed.appendChild(row);
+      row.className = "h-row";
+      const d = document.createElement("span");
+      d.className = "dot " + (ev.target || "antigravity");
+      const m = document.createElement("span");
+      m.className = "h-model";
+      m.textContent = modelText(ev);
+      const w = document.createElement("span");
+      w.className = "where " + (ev.target || "antigravity");
+      w.textContent = whereText(ev);
+      row.append(d, m, w);
+      els.historyBox.appendChild(row);
     }
+
+    const actions = document.createElement("div");
+    actions.className = "h-actions";
+    const cb = (snap.backends && snap.backends.colab) || {};
+    if (cb.gpu) {
+      const btnStop = document.createElement("button");
+      btnStop.className = "stop";
+      btnStop.textContent = "Stop Colab";
+      btnStop.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        if (!state.hostReady) return;
+        await rpcRequest("tools/call", { name: "stop_colab_ollama", arguments: {} });
+        await refresh(false);
+      });
+      actions.appendChild(btnStop);
+    }
+    const btnClear = document.createElement("button");
+    btnClear.textContent = "Clear";
+    btnClear.addEventListener("click", (e) => {
+      e.stopPropagation();
+      refresh(true);
+    });
+    actions.appendChild(btnClear);
+    els.historyBox.appendChild(actions);
   }
 
   async function refresh(clear) {
@@ -393,7 +325,7 @@
     try {
       const res = await rpcRequest("tools/call", {
         name: "get_router_events",
-        arguments: { limit: 40, target_filter: "all", clear: Boolean(clear) },
+        arguments: { limit: 10, target_filter: "all", clear: Boolean(clear) },
       });
       const snap = extractSnapshot(res);
       if (snap) render(snap);
@@ -403,23 +335,15 @@
     }
   }
 
-  els.btnRefresh.addEventListener("click", () => refresh(false));
-  els.btnClear.addEventListener("click", () => refresh(true));
-  els.btnStop.addEventListener("click", async () => {
-    if (!state.hostReady) return;
-    els.btnStop.disabled = true;
-    try {
-      await rpcRequest("tools/call", { name: "stop_colab_ollama", arguments: {} });
-      await refresh(false);
-    } finally {
-      els.btnStop.disabled = false;
-    }
+  els.pill.addEventListener("click", () => {
+    state.open = !state.open;
+    els.historyBox.classList.toggle("open", state.open);
   });
 
   async function boot() {
     try {
       const initRes = await rpcRequest("ui/initialize", {
-        appInfo: { name: "antigravity-model-router", version: "1.1.0" },
+        appInfo: { name: "antigravity-model-router", version: "1.2.0" },
         appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
         protocolVersion: "2026-01-26",
       });

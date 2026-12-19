@@ -22,6 +22,9 @@ ROUTER_RULE_DST="$HOME_DIR/.gemini/config/rules/auto-model-router.md"
 PANEL_HTML_DST="$HOME_DIR/.gemini/router_monitor_panel.html"
 HOOK_SCRIPT_DST="$HOME_DIR/.gemini/router_telemetry_hook.py"
 ANTIGRAVITY_HOOKS_CFG="$HOME_DIR/.gemini/config/hooks.json"
+HUD_SCRIPT_DST="$HOME_DIR/.gemini/router_hud_overlay.py"
+HUD_BIN="$HOME_DIR/.local/bin/model-router-hud"
+HUD_AUTOSTART="$HOME_DIR/.config/autostart/model-router-hud.desktop"
 
 log()  { printf '\n\033[1;34m[setup]\033[0m %s\n' "$*"; }
 ok()   { printf '  \033[1;32m[OK]\033[0m %s\n' "$*"; }
@@ -251,6 +254,30 @@ if [[ -f "$SCRIPT_DIR/router_telemetry_hook.py" ]]; then
   chmod +x "$HOOK_SCRIPT_DST"
   "$MCP_PYTHON" -m py_compile "$HOOK_SCRIPT_DST"
   ok "Installed & verified Antigravity telemetry hook -> $HOOK_SCRIPT_DST"
+fi
+
+if [[ -f "$SCRIPT_DIR/router_hud_overlay.py" ]]; then
+  cp "$SCRIPT_DIR/router_hud_overlay.py" "$HUD_SCRIPT_DST"
+  chmod +x "$HUD_SCRIPT_DST"
+  "$MCP_PYTHON" -m py_compile "$HUD_SCRIPT_DST"
+  SYS_PY="/usr/bin/python3"
+  [[ -x "$SYS_PY" ]] || SYS_PY="$(command -v python3)"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'exec %q %q "$@"\n' "$SYS_PY" "$HUD_SCRIPT_DST"
+  } > "$HUD_BIN"
+  chmod +x "$HUD_BIN"
+  mkdir -p "$(dirname "$HUD_AUTOSTART")"
+  cat > "$HUD_AUTOSTART" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Model Router HUD
+Comment=Tiny lower-right pill showing Antigravity / Colab / Local model routing
+Exec=$HUD_BIN
+Terminal=false
+X-GNOME-Autostart-enabled=true
+EOF
+  ok "Installed lower-right HUD pill -> $HUD_BIN (+ autostart $HUD_AUTOSTART)"
 fi
 
 # Copy colab_gpu_cli.py beside bridge so /tmp clones can be deleted safely,

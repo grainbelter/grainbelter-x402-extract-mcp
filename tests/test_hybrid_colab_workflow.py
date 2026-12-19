@@ -766,3 +766,36 @@ def test_router_panel_html_csp_and_protocol_hygiene() -> None:
     assert "https://" not in html
     assert "http://" not in html
     assert "innerHTML" not in html
+
+
+def test_router_hud_overlay_read_latest_route_and_cli_once(tmp_path: Path) -> None:
+    hud_path = REPO_ROOT / "scripts" / "router_hud_overlay.py"
+    spec = importlib.util.spec_from_file_location("router_hud_overlay_test", str(hud_path))
+    assert spec and spec.loader
+    hud = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hud)
+
+    ev_file = tmp_path / "router_events.jsonl"
+    st_file = tmp_path / "colab_ollama_state.json"
+
+    # Empty state returns idle
+    idle = hud.read_latest_route(ev_file, st_file)
+    assert idle["target"] == "idle"
+    assert idle["where"] == "IDLE"
+
+    # Skips 'stopped' markers and formats provider/model cleanly
+    ev_file.write_text(
+        json.dumps({"target": "colab", "gpu": "L4", "model": "colab-ollama/qwen3-coder:30b", "status": "ok"}) + "\n"
+        + json.dumps({"target": "colab", "gpu": "L4", "model": "Colab L4 VM stopped", "status": "stopped"}) + "\n",
+        encoding="utf-8",
+    )
+    info = hud.read_latest_route(ev_file, st_file)
+    assert info["target"] == "colab"
+    assert info["where"] == "COLAB L4"
+    assert info["text"] == "colab-ollama qwen3-coder:30b"
+
+    # CLI --once exits cleanly with JSON output
+    res = subprocess.run([sys.executable, str(hud_path), "--once"], capture_output=True, text=True, check=False)
+    assert res.returncode == 0
+    parsed = json.loads(res.stdout)
+    assert "where" in parsed and "text" in parsed
