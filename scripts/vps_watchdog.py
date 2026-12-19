@@ -151,7 +151,11 @@ def _probe_rest_and_discovery(client: httpx.Client, public_base_url: str) -> tup
     base = public_base_url.rstrip("/")
     issues: list[str] = []
     try:
-        r_402 = client.post(f"{base}/api/v1/validate_json_schema", json={})
+        r_402 = client.post(
+            f"{base}/api/v1/validate_json_schema",
+            json={},
+            headers={"User-Agent": "x402-watchdog/1.0"},
+        )
         if r_402.status_code != 402:
             issues.append(f"rest_402={r_402.status_code}")
         else:

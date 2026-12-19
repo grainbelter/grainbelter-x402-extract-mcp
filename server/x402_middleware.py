@@ -1082,6 +1082,11 @@ class X402PaymentMiddleware:
         if not target_name:
             return
         try:
+            headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+            user_agent = headers.get("user-agent", "").lower()
+            if "x402-watchdog" in user_agent:
+                return
+
             subnet_key = self._extract_subnet_key(scope)
             now_mono = time.monotonic()
             dedup_key = (subnet_key, channel, target_name.strip())
@@ -1099,7 +1104,6 @@ class X402PaymentMiddleware:
             while len(self._seen_demand_probes) > self._demand_dedup_max_entries:
                 self._seen_demand_probes.popitem(last=False)
 
-            headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
             caller_hint = (
                 headers.get("x-x402-payer")
                 or headers.get("x-a2a-caller-id")

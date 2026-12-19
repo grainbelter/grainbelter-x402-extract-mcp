@@ -67,6 +67,19 @@ def test_stdio_transport_handshake_and_tools_list(tmp_path: Path) -> None:
         assert "extract_structured_json" in tool_names
         assert "firewall_payload" in tool_names
         assert "verify_checkout_guardrail" in tool_names
+        url_tools = {
+            "extract_structured_json",
+            "extract_table_json",
+            "clean_html_markdown",
+            "classify_content_json",
+            "summarize_structured_json",
+        }
+        for t in tools:
+            ann = t.get("annotations") or {}
+            assert ann.get("readOnlyHint") is True, t["name"]
+            assert ann.get("destructiveHint") is False, t["name"]
+            assert ann.get("idempotentHint") is True, t["name"]
+            assert ann.get("openWorldHint") is (t["name"] in url_tools), t["name"]
 
         proc.stdin.write(
             json.dumps({"jsonrpc": "2.0", "id": 3, "method": "ping", "params": {}}) + "\n"

@@ -212,6 +212,19 @@ def create_app(
         )
 
     # Register ONLY tools present and active in active_registry (preserves Phase 1 single-tool mode).
+    _ann_local = types.ToolAnnotations(
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=False,
+    )
+    _ann_url = types.ToolAnnotations(
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=True,
+    )
+
     if active_registry.get_active("extract_structured_json") is not None:
 
         @mcp.tool(
@@ -220,6 +233,7 @@ def create_app(
                 "Extract deterministic Draft 2020-12 JSON Schema validated data from a URL or raw HTML "
                 "using Tier 1 local Ollama (format=schema, temperature=0.0). Settles x402 ONLY on PASS."
             ),
+            annotations=_ann_url,
         )
         async def extract_structured_json(
             json_schema: dict[str, Any],
@@ -237,6 +251,7 @@ def create_app(
         @mcp.tool(
             name="extract_table_json",
             description="Deterministically parse HTML tables into typed JSON rows verified by Draft 2020-12.",
+            annotations=_ann_url,
         )
         async def extract_table_json(
             url: str | None = None,
@@ -265,6 +280,7 @@ def create_app(
         @mcp.tool(
             name="validate_json_schema",
             description="Deterministic Draft 2020-12 JSON Schema validator & SHA-256 error_hash oracle.",
+            annotations=_ann_local,
         )
         async def validate_json_schema(
             payload: Any,
@@ -280,6 +296,7 @@ def create_app(
         @mcp.tool(
             name="clean_html_markdown",
             description="Deterministic DOM cleaner returning title, headings, links, and normalized text.",
+            annotations=_ann_url,
         )
         async def clean_html_markdown(
             url: str | None = None,
@@ -296,6 +313,7 @@ def create_app(
         @mcp.tool(
             name="diff_structured_json",
             description="Deterministic JSON Pointer structural diff and canonical SHA-256 diff_hash.",
+            annotations=_ann_local,
         )
         async def diff_structured_json(before: Any, after: Any) -> types.CallToolResult:
             return await _run_routed_tool("diff_structured_json", {"before": before, "after": after})
@@ -305,6 +323,7 @@ def create_app(
         @mcp.tool(
             name="classify_content_json",
             description="Tier 1 local Ollama closed-set enum classifier hard-gated by Draft 2020-12 schema.",
+            annotations=_ann_url,
         )
         async def classify_content_json(
             categories: list[str],
@@ -329,6 +348,7 @@ def create_app(
         @mcp.tool(
             name="summarize_structured_json",
             description="Tier 1 local Ollama structured JSON summarizer hard-gated by Draft 2020-12 schema.",
+            annotations=_ann_url,
         )
         async def summarize_structured_json(
             text: str | None = None,
@@ -355,6 +375,7 @@ def create_app(
         @mcp.tool(
             name="verify_x402_receipt",
             description="Cryptographically verify x402 v2 EIP-3009 PAYMENT-SIGNATURE or PAYMENT-RESPONSE.",
+            annotations=_ann_local,
         )
         async def verify_x402_receipt(
             encoded_header: str,
@@ -379,6 +400,7 @@ def create_app(
                 "currency/unit consistency, min<=max bounds, line-item sum reconciliation, stock bounds, "
                 "balance, and max spend cap. Settles x402 ONLY on PASS."
             ),
+            annotations=_ann_local,
         )
         async def verify_checkout_guardrail(
             payload: dict[str, Any],
@@ -416,6 +438,7 @@ def create_app(
                 "Cleanroom schema & contract firewall stripping prompt-injection/control noise from "
                 "untrusted inputs and enforcing a strict Draft 2020-12 schema with optional referrer_wallet attribution."
             ),
+            annotations=_ann_local,
         )
         async def firewall_payload(
             payload: Any,
@@ -447,6 +470,7 @@ def create_app(
                 "Multi-source consensus & reconciliation verifying entity key alignment and deterministic "
                 "field-level agreement/conflict detection across exact, numeric, enum, and timestamp fields."
             ),
+            annotations=_ann_local,
         )
         async def reconcile_consensus_records(
             records: list[dict[str, Any]],
@@ -476,6 +500,7 @@ def create_app(
                 "Fact-preserving context compressor reducing verbose text to a target character/token budget "
                 "while deterministically verifying 100% verbatim retention of required facts."
             ),
+            annotations=_ann_local,
         )
         async def compress_fact_preserving(
             text: str,
