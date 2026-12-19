@@ -139,19 +139,34 @@ if path.is_file():
         cfg = {}
 
 cfg["$schema"] = "https://opencode.ai/config.json"
-cfg["model"] = "ollama/qwen3-coder:30b"
+cfg["model"] = "colab-ollama/qwen3-coder:30b"
 providers = cfg.setdefault("provider", {})
 providers["ollama"] = {
     "npm": "@ai-sdk/openai-compatible",
-    "name": "Ollama (Local / Colab GPU)",
+    "name": "Ollama (Local :11434)",
     "options": {"baseURL": "http://127.0.0.1:11434/v1"},
     "models": {
         "qwen3-coder:30b": {
-            "name": "Qwen3 Coder 30B (64K)",
+            "name": "Qwen3 Coder 30B (Local 64K)",
             "limit": {"context": 64000, "output": 16384},
         },
         "devstral:24b": {
-            "name": "Devstral 24B (64K)",
+            "name": "Devstral 24B (Local 64K)",
+            "limit": {"context": 64000, "output": 16384},
+        },
+    },
+}
+providers["colab-ollama"] = {
+    "npm": "@ai-sdk/openai-compatible",
+    "name": "Ollama (Colab GPU :11435)",
+    "options": {"baseURL": "http://127.0.0.1:11435/v1"},
+    "models": {
+        "qwen3-coder:30b": {
+            "name": "Qwen3 Coder 30B (Colab GPU 64K)",
+            "limit": {"context": 64000, "output": 16384},
+        },
+        "devstral:24b": {
+            "name": "Devstral 24B (Colab GPU 64K)",
             "limit": {"context": 64000, "output": 16384},
         },
     },

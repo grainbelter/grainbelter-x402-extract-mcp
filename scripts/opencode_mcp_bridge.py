@@ -5,12 +5,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
 import subprocess
 import time
-import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -19,15 +19,23 @@ from fastmcp import FastMCP
 
 DEFAULT_MODEL = "ollama/qwen3-coder:30b"
 FALLBACK_MODEL = "ollama/devstral:24b"
+COLAB_PROVIDER_PREFIX = "colab-ollama/"
+LOCAL_PROVIDER_PREFIX = "ollama/"
 RUN_TIMEOUT_SECONDS = 600
 
 SUPPORTED_GPUS = ("T4", "L4", "A100", "G4", "H100")
 HIGH_MEM_GPUS = ("T4", "A100")
 VALID_AUTH_MODES = ("oauth2", "adc")
 DEFAULT_COLAB_SESSION = "ollama-coder"
+
+# Dedicated local port for the Colab SSH tunnel so it never collides with
+# a local Ollama daemon already listening on 127.0.0.1:11434.
 OLLAMA_HOST = "127.0.0.1"
-OLLAMA_PORT = 11434
+LOCAL_OLLAMA_PORT = 11434
+COLAB_REMOTE_OLLAMA_PORT = 11434
+COLAB_TUNNEL_PORT = int(os.environ.get("COLAB_OLLAMA_PORT", "11435"))
 OLLAMA_CONTEXT_LENGTH = "64000"
+
 STATE_FILE = Path.home() / ".gemini" / "colab_ollama_state.json"
 TUNNEL_LOG_FILE = Path.home() / ".gemini" / "colab_ollama_tunnel.log"
 
@@ -142,8 +150,8 @@ def _stop_tunnel_pid(pid: int | None) -> bool:
         return False
 
 
-def _query_local_ollama_tags(timeout: float = 2.0) -> tuple[bool, list[str], str | None]:
-    url = f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/api/tags"
+def _query_ollama_tags(port: int, timeout: float = 2.0) -> tuple[bool, list[str], str | None]:
+    url = f"http://{OLLAMA_HOST}:{port}/api/tags"
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
@@ -151,6 +159,22 @@ def _query_local_ollama_tags(timeout: float = 2.0) -> tuple[bool, list[str], str
         return True, models, None
     except Exception as exc:
         return False, [], str(exc)
+
+
+def _query_colab_ollama_tags(timeout: float = 2.0) -> tuple[bool, list[str], str | None]:
+    return _query_ollama_tags(COLAB_TUNNEL_PORT, timeout=timeout)
+
+
+def _query_local_ollama_tags(timeout: float = 2.0) -> tuple[bool, list[str], str | None]:
+    return _query_ollama_tags(LOCAL_OLLAMA_PORT, timeout=timeout)
+
+
+def _parse_hardware_from_status(status_text: str) -> str | None:
+    """Extract GPU/hardware tier (e.g. 'L4', 'A100', 'T4', 'CPU') from `colab status` output."""
+    match = re.search(r"Hardware:\s*([A-Za-z0-9_-]+)", status_text)
+    if match:
+        return match.group(1).upper()
+    return None
 
 
 def _run_colab(
@@ -192,6 +216,19 @@ def _run_colab(
         return 124, stdout, f"{stderr}\n[colab] Timed out after {timeout}s.".strip()
 
 
+def _detect_live_session(
+    colab_bin: str,
+    session: str,
+    auth_mode: str,
+) -> tuple[bool, str | None, str]:
+    """Query live `colab status -s <session>` to detect whether it exists and its GPU tier."""
+    rc, out, err = _run_colab(colab_bin, ["status", "-s", session], auth_mode=auth_mode, timeout=30)
+    combined = f"{out}\n{err}".strip()
+    if rc != 0:
+        return False, None, combined
+    return True, _parse_hardware_from_status(combined), combined
+
+
 def _bootstrap_ollama_on_colab(
     colab_bin: str,
     session: str,
@@ -214,12 +251,12 @@ if not shutil.which("ollama"):
     )
 
 def api_tags():
-    with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=2) as r:
+    with urllib.request.urlopen("http://127.0.0.1:{COLAB_REMOTE_OLLAMA_PORT}/api/tags", timeout=2) as r:
         return json.loads(r.read().decode("utf-8"))
 
 env = os.environ.copy()
 env["OLLAMA_CONTEXT_LENGTH"] = "{OLLAMA_CONTEXT_LENGTH}"
-env["OLLAMA_HOST"] = "127.0.0.1:11434"
+env["OLLAMA_HOST"] = "127.0.0.1:{COLAB_REMOTE_OLLAMA_PORT}"
 env["OLLAMA_MODELS"] = models_dir
 
 already_up = False
@@ -279,7 +316,7 @@ def _start_ssh_tunnel(
     session: str,
     auth_mode: str,
 ) -> tuple[int | None, str | None]:
-    """Start background OpenSSH local forward 127.0.0.1:11434 -> Colab VM:11434."""
+    """Start background OpenSSH local forward 127.0.0.1:<COLAB_TUNNEL_PORT> -> Colab VM:11434."""
     ssh_bin = shutil.which("ssh")
     if not ssh_bin:
         return None, "OpenSSH client ('ssh') not found on PATH."
@@ -306,7 +343,7 @@ def _start_ssh_tunnel(
         ssh_bin,
         "-N",
         "-L",
-        f"{OLLAMA_HOST}:{OLLAMA_PORT}:127.0.0.1:{OLLAMA_PORT}",
+        f"{OLLAMA_HOST}:{COLAB_TUNNEL_PORT}:127.0.0.1:{COLAB_REMOTE_OLLAMA_PORT}",
         "-o",
         "ExitOnForwardFailure=yes",
         "-o",
@@ -339,7 +376,7 @@ def _start_ssh_tunnel(
             log_fh.close()
             err_tail = TUNNEL_LOG_FILE.read_text(encoding="utf-8", errors="replace")[-1500:]
             return None, f"SSH tunnel exited early (code {proc.returncode}): {err_tail}"
-        ok, _, _ = _query_local_ollama_tags(timeout=1.5)
+        ok, _, _ = _query_colab_ollama_tags(timeout=1.5)
         if ok:
             return proc.pid, None
         time.sleep(1)
@@ -347,7 +384,10 @@ def _start_ssh_tunnel(
     _stop_tunnel_pid(proc.pid)
     log_fh.close()
     err_tail = TUNNEL_LOG_FILE.read_text(encoding="utf-8", errors="replace")[-1500:]
-    return None, f"Timed out waiting for tunneled Ollama at {OLLAMA_HOST}:{OLLAMA_PORT}. Log: {err_tail}"
+    return (
+        None,
+        f"Timed out waiting for tunneled Colab Ollama at {OLLAMA_HOST}:{COLAB_TUNNEL_PORT}. Log: {err_tail}",
+    )
 
 
 def _ensure_colab_ollama_impl(
@@ -372,14 +412,15 @@ def _ensure_colab_ollama_impl(
 
     models_to_pull = ["qwen3-coder:30b"] if pull_models is None else pull_models
     state = _load_state()
+    endpoint = f"http://{OLLAMA_HOST}:{COLAB_TUNNEL_PORT}/v1"
 
-    # Fast path: reuse existing session + live tunnel if GPU matches.
+    # Fast path: reuse existing session + live tunnel if GPU matches and requested models are ready.
     if (
         state.get("session") == session
         and state.get("gpu") == normalized_gpu
         and _is_pid_alive(state.get("tunnel_pid"))
     ):
-        reachable, available, _ = _query_local_ollama_tags(timeout=2.0)
+        reachable, available, _ = _query_colab_ollama_tags(timeout=2.0)
         if reachable:
             missing = [
                 m
@@ -393,24 +434,30 @@ def _ensure_colab_ollama_impl(
                     "switched_from": None,
                     "session": session,
                     "gpu": normalized_gpu,
-                    "endpoint": f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/v1",
+                    "port": COLAB_TUNNEL_PORT,
+                    "endpoint": endpoint,
                     "tunnel_pid": state.get("tunnel_pid"),
                     "available_models": available,
                 }
 
-    # Tear down existing tunnel / mismatched GPU session first to avoid double-billing.
-    switched_from = None
+    # Always inspect LIVE Colab session status so we never leave an orphaned GPU running
+    # or trigger double-billing / allocation refusal when STATE_FILE is empty or stale.
     if state.get("tunnel_pid"):
         _stop_tunnel_pid(state.get("tunnel_pid"))
 
+    live_exists, live_gpu, _ = _detect_live_session(colab_bin, session, auth_mode=auth_mode)
+    effective_old_gpu = live_gpu or (state.get("gpu") if state.get("session") == session else None)
+    switched_from = None
     need_new_vm = True
-    if state.get("session") == session and state.get("gpu") == normalized_gpu:
-        rc, _, _ = _run_colab(colab_bin, ["status", "-s", session], auth_mode=auth_mode, timeout=30)
-        if rc == 0:
+
+    if live_exists:
+        if effective_old_gpu == normalized_gpu:
             need_new_vm = False
-    elif state.get("session") == session and state.get("gpu") and state.get("gpu") != normalized_gpu:
-        switched_from = state.get("gpu")
-        _run_colab(colab_bin, ["stop", "-s", session], auth_mode=auth_mode, timeout=60)
+        else:
+            switched_from = effective_old_gpu or "UNKNOWN"
+            _run_colab(colab_bin, ["stop", "-s", session], auth_mode=auth_mode, timeout=60)
+            # Brief pause so Colab releases the freed GPU assignment before re-allocating.
+            time.sleep(3)
 
     if need_new_vm:
         new_args = ["new", "-s", session, "--gpu", normalized_gpu]
@@ -423,9 +470,10 @@ def _ensure_colab_ollama_impl(
                 "stage": "colab_new",
                 "exit_code": rc,
                 "gpu": normalized_gpu,
+                "switched_from": switched_from,
                 "stdout": out,
                 "stderr": err,
-                "hint": "Verify CLI auth with 'colab whoami' (or pass auth_mode='adc' after gcloud ADC login).",
+                "hint": "Check active assignments with 'colab sessions' or retry if Colab capacity is momentarily busy.",
             }
 
     rc, boot_out, boot_err = _bootstrap_ollama_on_colab(
@@ -456,16 +504,18 @@ def _ensure_colab_ollama_impl(
             "stage": "ssh_tunnel",
             "session": session,
             "gpu": normalized_gpu,
+            "port": COLAB_TUNNEL_PORT,
             "error": tunnel_err,
         }
 
-    _, available, _ = _query_local_ollama_tags(timeout=3.0)
+    _, available, _ = _query_colab_ollama_tags(timeout=3.0)
     new_state = {
         "session": session,
         "gpu": normalized_gpu,
         "auth_mode": auth_mode,
         "tunnel_pid": tunnel_pid,
-        "endpoint": f"http://{OLLAMA_HOST}:{OLLAMA_PORT}/v1",
+        "port": COLAB_TUNNEL_PORT,
+        "endpoint": endpoint,
         "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     _save_state(new_state)
@@ -476,12 +526,22 @@ def _ensure_colab_ollama_impl(
         "switched_from": switched_from,
         "session": session,
         "gpu": normalized_gpu,
-        "endpoint": new_state["endpoint"],
+        "port": COLAB_TUNNEL_PORT,
+        "endpoint": endpoint,
         "tunnel_pid": tunnel_pid,
         "bootstrap_output": boot_out.strip(),
         "available_models": available,
         "reminder": f"Remember to call stop_colab_ollama('{session}') when done to halt Compute Unit billing.",
     }
+
+
+def _route_model_for_colab(model: str) -> str:
+    """When delegating with gpu=..., route 'ollama/<m>' to 'colab-ollama/<m>' (port 11435)."""
+    if model.startswith(COLAB_PROVIDER_PREFIX):
+        return model
+    if model.startswith(LOCAL_PROVIDER_PREFIX):
+        return COLAB_PROVIDER_PREFIX + model.removeprefix(LOCAL_PROVIDER_PREFIX)
+    return f"{COLAB_PROVIDER_PREFIX}{model}"
 
 
 def _run_opencode(
@@ -528,10 +588,10 @@ def ensure_colab_ollama(
     high_mem: bool = False,
     auth_mode: str = "oauth2",
 ) -> str:
-    """Provision or switch the Colab GPU Ollama backend (e.g., 'L4' <-> 'A100') and tunnel 127.0.0.1:11434.
+    """Provision or switch the Colab GPU Ollama backend ('L4' <-> 'A100') and tunnel 127.0.0.1:11435.
 
-    Reuses the active runtime if it already matches `gpu`. If switching tiers (e.g. L4 -> A100),
-    automatically stops the old session first so you never double-bill two GPUs.
+    Inspects live Colab session state so switching tiers (e.g. L4 -> A100) always stops the
+    mismatched GPU first and never double-bills or collides with local Ollama on port 11434.
     """
     result = _ensure_colab_ollama_impl(
         gpu=gpu,
@@ -548,9 +608,10 @@ def colab_ollama_status(
     session: str = DEFAULT_COLAB_SESSION,
     auth_mode: str = "oauth2",
 ) -> str:
-    """Inspect local Ollama tunnel reachability, active GPU tier, Colab session status, and CU usage."""
+    """Inspect Colab tunnel (127.0.0.1:11435), local Ollama (127.0.0.1:11434), Colab session, and CU usage."""
     state = _load_state()
-    reachable, models, api_err = _query_local_ollama_tags(timeout=2.0)
+    colab_reachable, colab_models, colab_err = _query_colab_ollama_tags(timeout=2.0)
+    local_reachable, local_models, _ = _query_local_ollama_tags(timeout=1.5)
     tunnel_alive = _is_pid_alive(state.get("tunnel_pid"))
 
     colab_info: dict[str, Any] = {}
@@ -558,9 +619,11 @@ def colab_ollama_status(
         colab_bin = _resolve_colab_binary()
         rc_s, out_s, err_s = _run_colab(colab_bin, ["status", "-s", session], auth_mode=auth_mode, timeout=20)
         rc_u, out_u, err_u = _run_colab(colab_bin, ["usage"], auth_mode=auth_mode, timeout=20)
+        status_str = (out_s or err_s).strip()
         colab_info = {
             "status_exit_code": rc_s,
-            "status": (out_s or err_s).strip(),
+            "live_gpu": _parse_hardware_from_status(status_str) if rc_s == 0 else None,
+            "status": status_str,
             "usage_exit_code": rc_u,
             "usage": (out_u or err_u).strip(),
         }
@@ -571,9 +634,13 @@ def colab_ollama_status(
         {
             "tracked_state": state,
             "tunnel_alive": tunnel_alive,
-            "ollama_reachable": reachable,
-            "ollama_models": models,
-            "ollama_error": api_err,
+            "colab_ollama_port": COLAB_TUNNEL_PORT,
+            "colab_ollama_reachable": colab_reachable,
+            "colab_ollama_models": colab_models,
+            "colab_ollama_error": colab_err,
+            "local_ollama_port": LOCAL_OLLAMA_PORT,
+            "local_ollama_reachable": local_reachable,
+            "local_ollama_models": local_models,
             "colab": colab_info,
         },
         indent=2,
@@ -585,7 +652,7 @@ def stop_colab_ollama(
     session: str = DEFAULT_COLAB_SESSION,
     auth_mode: str = "oauth2",
 ) -> str:
-    """Stop the local SSH tunnel and terminate the Colab GPU session to halt Compute Unit billing."""
+    """Stop the local SSH tunnel (port 11435) and terminate the Colab GPU session to halt CU billing."""
     state = _load_state()
     tunnel_stopped = _stop_tunnel_pid(state.get("tunnel_pid"))
     try:
@@ -626,9 +693,9 @@ def delegate_to_opencode(
 ) -> str:
     """Delegate a scoped coding task to OpenCode (Ollama) in workspace_dir.
 
-    Optionally pass `gpu` ('L4' or 'A100') to automatically ensure/switch the Colab GPU
-    Ollama backend on 127.0.0.1:11434 before executing. Falls back once to
-    ollama/devstral:24b if the primary call exits non-zero or times out.
+    Pass `gpu` ('L4' or 'A100') to automatically ensure/switch the Colab GPU Ollama backend
+    on 127.0.0.1:11435 (routing to the 'colab-ollama' provider). Falls back once to
+    devstral:24b if the primary call exits non-zero or times out.
     """
     workspace_path = Path(workspace_dir).expanduser().resolve()
     if not workspace_path.exists() or not workspace_path.is_dir():
@@ -643,9 +710,13 @@ def delegate_to_opencode(
             indent=2,
         )
 
+    effective_model = model
+    fallback_model = FALLBACK_MODEL
     colab_setup: dict[str, Any] | None = None
     if gpu:
-        pull_target = model.removeprefix("ollama/")
+        effective_model = _route_model_for_colab(model)
+        fallback_model = _route_model_for_colab(FALLBACK_MODEL)
+        pull_target = effective_model.removeprefix(COLAB_PROVIDER_PREFIX)
         colab_setup = _ensure_colab_ollama_impl(
             gpu=gpu,
             pull_models=[pull_target],
@@ -684,10 +755,10 @@ def delegate_to_opencode(
         f"{task}"
     )
 
-    attempted_models = [model]
+    attempted_models = [effective_model]
     exit_code, stdout, stderr, timed_out = _run_opencode(
         opencode_bin=opencode_bin,
-        model=model,
+        model=effective_model,
         prompt=prompt,
         workspace_path=workspace_path,
     )
@@ -696,7 +767,7 @@ def delegate_to_opencode(
         return json.dumps(
             {
                 "exit_code": exit_code,
-                "model_succeeded": model,
+                "model_succeeded": effective_model,
                 "attempted_models": attempted_models,
                 "fallback_used": False,
                 "colab_setup": colab_setup,
@@ -707,24 +778,24 @@ def delegate_to_opencode(
         )
 
     primary_failure = {
-        "model": model,
+        "model": effective_model,
         "exit_code": exit_code,
         "timed_out": timed_out,
         "stderr": stderr,
     }
 
-    if model != FALLBACK_MODEL:
-        attempted_models.append(FALLBACK_MODEL)
+    if effective_model != fallback_model:
+        attempted_models.append(fallback_model)
         fb_code, fb_stdout, fb_stderr, fb_timed_out = _run_opencode(
             opencode_bin=opencode_bin,
-            model=FALLBACK_MODEL,
+            model=fallback_model,
             prompt=prompt,
             workspace_path=workspace_path,
         )
         return json.dumps(
             {
                 "exit_code": fb_code,
-                "model_succeeded": FALLBACK_MODEL if fb_code == 0 else None,
+                "model_succeeded": fallback_model if fb_code == 0 else None,
                 "attempted_models": attempted_models,
                 "fallback_used": True,
                 "primary_failure": primary_failure,

@@ -41,10 +41,18 @@ def _print_json(data: Any) -> None:
 def _print_banner() -> None:
     mod = _load_bridge()
     state = mod._load_state()
-    reachable, models, _ = mod._query_local_ollama_tags(timeout=1.5)
+    colab_up, colab_models, _ = mod._query_colab_ollama_tags(timeout=1.5)
+    local_up, local_models, _ = mod._query_local_ollama_tags(timeout=1.0)
     gpu = state.get("gpu", "None (Idle)")
     tunnel = "UP" if mod._is_pid_alive(state.get("tunnel_pid")) else "DOWN"
-    ollama_state = f"ONLINE ({', '.join(models) if models else 'no models pulled yet'})" if reachable else "OFFLINE"
+    colab_state = (
+        f"ONLINE ({', '.join(colab_models) if colab_models else 'ready, no models pulled'})"
+        if colab_up
+        else "OFFLINE"
+    )
+    local_state = (
+        f"ONLINE ({len(local_models)} local model(s))" if local_up else "OFFLINE"
+    )
 
     print(
         "\n"
@@ -52,19 +60,20 @@ def _print_banner() -> None:
         "  Colab GPU Terminal — Antigravity + OpenCode + Ollama 64K (L4/A100)\n"
         "=====================================================================\n"
         f"  Active Colab GPU : {gpu}\n"
-        f"  SSH Tunnel       : {tunnel} (127.0.0.1:11434)\n"
-        f"  Ollama API       : {ollama_state}\n"
+        f"  Colab Tunnel     : {tunnel} (127.0.0.1:{mod.COLAB_TUNNEL_PORT})\n"
+        f"  Colab Ollama API : {colab_state}\n"
+        f"  Local Ollama API : {local_state} (127.0.0.1:{mod.LOCAL_OLLAMA_PORT})\n"
         "---------------------------------------------------------------------\n"
         "  Quick Commands:\n"
         "    colab-gpu auth     -> Sign in to Google Colab (one-time OAuth)\n"
         "    colab-gpu l4       -> Start/reuse L4 (24 GB, ~1.54-1.94 CU/hr)\n"
         "    colab-gpu a100     -> Switch to A100 (40 GB, stops L4 first!)\n"
         "    colab-gpu t4       -> Start T4 (16 GB, ~1.07-1.19 CU/hr)\n"
-        "    colab-gpu status   -> Show GPU, Ollama models & CU balance\n"
+        "    colab-gpu status   -> Show GPU, Colab & local models, CU balance\n"
         "    colab-gpu drive    -> Mount Google Drive to cache Ollama models\n"
         "    colab-gpu ssh      -> Open live shell inside Colab GPU VM\n"
         "    colab-gpu stop     -> Stop tunnel & Colab VM (halt CU billing!)\n"
-        "    opencode           -> Launch OpenCode against 64K Ollama\n"
+        "    opencode           -> Launch OpenCode (colab-ollama / ollama)\n"
         "=====================================================================\n"
     )
 
