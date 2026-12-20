@@ -1,8 +1,8 @@
 # Hybrid Antigravity + OpenCode + Colab GPU (`L4` ↔ `A100`) — Complete Rebuild, Architecture & Troubleshooting Reference
 
-- **Generated:** `2026-12-20 04:18:14Z`
+- **Generated:** `2026-12-20 04:23:43Z`
 - **Source Repository:** `grainbelter/grainbelter-x402-extract-mcp`
-- **Git Branch / Base Commit:** `feat/hybrid-antigravity-colab-workflow` (`e211932`)
+- **Git Branch / Base Commit:** `feat/hybrid-antigravity-colab-workflow` (`561e703`)
 - **Quality Gate:** Triad Start Collaboration Round 2 — **88/100 GO** (`27/27` pytest tests passing, live stdio MCP JSON-RPC verified `6/6` tools on `opencode-local-coder` + `ColabMCP 2.14.5`)
 - **Primary Workstation Target:** `tim@TinyOffice` (Ubuntu / Zorin OS desktop, CPU-only host, Google AI Ultra plan with Colab Compute Units)
 - **Canonical Cloud Mirrors:**
@@ -334,14 +334,14 @@ colab-gpu l4 --models && colab-gpu status && colab-gpu stop
 
 ## 6. Complete Verbatim Source Code & Configuration Templates
 
-Every file below is embedded **100% verbatim** from commit `e211932` on branch `feat/hybrid-antigravity-colab-workflow` (zero lines omitted). HTML markers (`<!-- BEGIN FILE: ... -->` / `<!-- END FILE: ... -->`) wrap the 10 repository files so they can also be extracted programmatically using the script in Section 3.
+Every file below is embedded **100% verbatim** from commit `561e703` on branch `feat/hybrid-antigravity-colab-workflow` (zero lines omitted). HTML markers (`<!-- BEGIN FILE: ... -->` / `<!-- END FILE: ... -->`) wrap the 10 repository files so they can also be extracted programmatically using the script in Section 3.
 
 
 ### 6.1 Installer Script (`scripts/setup_tinyoffice.sh`)
 
 - **Repository Path:** `scripts/setup_tinyoffice.sh`
 - **Installed / Runtime Location:** Run directly from repo/tarball (`bash scripts/setup_tinyoffice.sh`)
-- **Size:** `656` lines (`26,663` bytes)
+- **Size:** `656` lines (`26,697` bytes)
 
 <!-- BEGIN FILE: scripts/setup_tinyoffice.sh -->
 ```bash
@@ -691,7 +691,7 @@ EOF
     warn "OpenCode Desktop is missing system libraries: $MISSING_LIBS"
     warn "  Install them with: sudo apt-get install -y libnss3 libgbm1 libxkbcommon0 libasound2 libatk-bridge2.0-0 libcups2"
   fi
-  if ! ls /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json >/dev/null 2>&1; then
+  if ! compgen -G "/usr/share/vulkan/icd.d/*.json" >/dev/null && ! compgen -G "/etc/vulkan/icd.d/*.json" >/dev/null; then
     warn "No Vulkan driver found; OpenCode Desktop needs one (Offline Mode falls back to the web UI)."
     warn "  Install with: sudo apt-get install -y mesa-vulkan-drivers"
   fi

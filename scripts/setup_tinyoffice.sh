@@ -344,7 +344,7 @@ EOF
     warn "OpenCode Desktop is missing system libraries: $MISSING_LIBS"
     warn "  Install them with: sudo apt-get install -y libnss3 libgbm1 libxkbcommon0 libasound2 libatk-bridge2.0-0 libcups2"
   fi
-  if ! ls /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json >/dev/null 2>&1; then
+  if ! compgen -G "/usr/share/vulkan/icd.d/*.json" >/dev/null && ! compgen -G "/etc/vulkan/icd.d/*.json" >/dev/null; then
     warn "No Vulkan driver found; OpenCode Desktop needs one (Offline Mode falls back to the web UI)."
     warn "  Install with: sudo apt-get install -y mesa-vulkan-drivers"
   fi
