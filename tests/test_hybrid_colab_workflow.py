@@ -837,3 +837,79 @@ def test_setup_installs_offline_mode_toggle() -> None:
     assert "offline_mode.py" in text
     rule = ROUTER_RULE_PATH.read_text(encoding="utf-8")
     assert "Offline Mode" in rule and "agy-offline" in rule
+
+
+def test_offline_resolve_ui_prefers_desktop_then_web_then_tui(tmp_path: Path) -> None:
+    off = _load_offline()
+    desktop = tmp_path / "opencode-desktop"
+    only_xdg = lambda n: "/usr/bin/xdg-open" if n == "xdg-open" else None  # noqa: E731
+    assert off.resolve_ui("auto", which=only_xdg, desktop_bin=desktop) == "web"
+    assert off.resolve_ui("auto", which=lambda n: None, desktop_bin=desktop) == "tui"
+    desktop.write_text("#!/bin/sh\n")
+    assert off.resolve_ui("auto", which=lambda n: None, desktop_bin=desktop) == "gui"
+    assert off.resolve_ui("tui", which=lambda n: None, desktop_bin=desktop) == "tui"
+    assert off.resolve_ui("web", which=lambda n: None, desktop_bin=desktop) == "web"
+
+
+def test_offline_default_model_set_and_restore(tmp_path: Path) -> None:
+    off = _load_offline()
+    cfg = tmp_path / "opencode.json"
+    cfg.write_text(json.dumps({"model": "colab-ollama/qwen3-coder:30b", "provider": {"x": {"a": 1}}}))
+    changed, prev = off.set_default_model("ollama-fast/qwen3.5:4b", cfg)
+    assert changed and prev == "colab-ollama/qwen3-coder:30b"
+    data = json.loads(cfg.read_text())
+    assert data["model"] == "ollama-fast/qwen3.5:4b" and data["provider"] == {"x": {"a": 1}}
+    assert oct(cfg.stat().st_mode & 0o777) == "0o600"
+
+    state = {"model": "ollama-fast/qwen3.5:4b", "prev_model": prev}
+    assert off.restore_default_model(state, cfg) is True
+    assert json.loads(cfg.read_text())["model"] == "colab-ollama/qwen3-coder:30b"
+
+    # user picked another default meanwhile -> leave it alone
+    off.set_default_model("ollama-fast/qwen3.5:4b", cfg)
+    cfg.write_text(json.dumps({"model": "user/choice"}))
+    assert off.restore_default_model(state, cfg) is False
+    assert json.loads(cfg.read_text())["model"] == "user/choice"
+
+    # invalid / missing config is never rewritten
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    assert off.set_default_model("m/x", bad) == (False, None) and bad.read_text() == "{not json"
+    assert off.set_default_model("m/x", tmp_path / "missing.json") == (False, None)
+
+
+def test_offline_gui_dry_run_plans_desktop_and_kickoff(tmp_path: Path, monkeypatch) -> None:
+    off = _load_offline()
+    state_f, events_f, cfg = tmp_path / "s.json", tmp_path / "e.jsonl", tmp_path / "opencode.json"
+    cfg.write_text(json.dumps({"model": "colab-ollama/qwen3-coder:30b"}))
+    real_save, real_append = off.save_state, off.append_router_event
+    monkeypatch.setattr(off, "load_state", lambda path=state_f: json.loads(path.read_text()) if path.is_file() else {})
+    monkeypatch.setattr(off, "save_state", lambda st, path=state_f: real_save(st, path))
+    monkeypatch.setattr(off, "append_router_event", lambda ev, path=events_f: real_append(ev, path))
+    monkeypatch.setattr(off, "OPENCODE_CONFIG_FILE", cfg)
+    monkeypatch.setattr(off, "find_opencode", lambda: "/x/opencode")
+    monkeypatch.setattr(off, "pick_route", lambda: {
+        "target": "colab", "provider": "colab-ollama", "port": 11436, "gpu": "L4",
+        "model": "colab-ollama/qwen3-coder:30b", "model_name": "qwen3-coder:30b",
+        "base_url": "http://127.0.0.1:11436/v1"})
+
+    import contextlib, io
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert off.main(["on", str(tmp_path), "--ui", "gui", "--dry-run"]) == 0
+    plan = json.loads(buf.getvalue())
+    assert plan["ui"] == "gui"
+    assert plan["kickoff"][:4] == ["/x/opencode", "run", "-m", "colab-ollama/qwen3-coder:30b"]
+    assert plan["kickoff"][4:6] == ["--title", f"Offline Mode · {tmp_path.name}"]
+    assert "AGENTS.md" in plan["kickoff"][-1]
+    assert json.loads(state_f.read_text())["ui"] == "gui"
+    # dry-run never edits the user's OpenCode config
+    assert json.loads(cfg.read_text())["model"] == "colab-ollama/qwen3-coder:30b"
+
+
+def test_setup_installs_opencode_desktop_gui() -> None:
+    text = SETUP_SH_PATH.read_text(encoding="utf-8")
+    assert "releases/latest/download/$OC_DESKTOP_ASSET" in text
+    assert "--appimage-extract" in text
+    assert 'OPENCODE_DESKTOP_BIN="$HOME_DIR/.local/bin/opencode-desktop"' in text
+    assert "mesa-vulkan-drivers" in text

@@ -11,7 +11,7 @@ mtime (~0% idle CPU, 0 LLM tokens).
 
 Offline Mode toggle (right-click menu or double-click): when Antigravity quota and
 AI credits are exhausted, opens a Local/Colab OpenCode agent on the current project
-via offline_mode.py and shows `OFFLINE <model>` in red.
+via offline_mode.py (OpenCode Desktop GUI by default) and shows `OFFLINE <model>` in red.
 """
 
 from __future__ import annotations
@@ -308,7 +308,7 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
             mi_off.connect("toggled", lambda item: run_offline("on" if item.get_active() else "off"))
             menu.append(mi_off)
             if offline_on:
-                mi_open = Gtk.MenuItem(label="Open Offline Terminal")
+                mi_open = Gtk.MenuItem(label="Open Offline Workspace (OpenCode)")
                 mi_open.connect("activate", lambda _m: run_offline("launch"))
                 menu.append(mi_open)
             menu.append(Gtk.SeparatorMenuItem())

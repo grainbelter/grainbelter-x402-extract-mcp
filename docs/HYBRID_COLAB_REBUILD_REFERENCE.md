@@ -1,8 +1,8 @@
 # Hybrid Antigravity + OpenCode + Colab GPU (`L4` ↔ `A100`) — Complete Rebuild, Architecture & Troubleshooting Reference
 
-- **Generated:** `2026-12-20 03:57:34Z`
+- **Generated:** `2026-12-20 04:18:14Z`
 - **Source Repository:** `grainbelter/grainbelter-x402-extract-mcp`
-- **Git Branch / Base Commit:** `feat/hybrid-antigravity-colab-workflow` (`ea9d8bc`)
+- **Git Branch / Base Commit:** `feat/hybrid-antigravity-colab-workflow` (`e211932`)
 - **Quality Gate:** Triad Start Collaboration Round 2 — **88/100 GO** (`27/27` pytest tests passing, live stdio MCP JSON-RPC verified `6/6` tools on `opencode-local-coder` + `ColabMCP 2.14.5`)
 - **Primary Workstation Target:** `tim@TinyOffice` (Ubuntu / Zorin OS desktop, CPU-only host, Google AI Ultra plan with Colab Compute Units)
 - **Canonical Cloud Mirrors:**
@@ -113,7 +113,11 @@ flowchart TD
 | `~/.local/share/applications/colab-gpu-terminal.desktop` | Pinnable GNOME/Zorin desktop entry (`Colab GPU Terminal`) | `0755` |
 | `~/.gemini/offline_mode.py` + `~/.local/bin/agy-offline` | Offline Mode toggle: continue Antigravity projects on Colab/local Ollama (OpenCode) when Antigravity quota + AI credits are exhausted | `0755` |
 | `~/.local/share/applications/agy-offline.desktop` (+ copy on Desktop) | `Antigravity Offline Mode` toggle icon (`agy-offline toggle`) | `0755` |
-| `~/.gemini/offline_mode.json` | Offline Mode state (enabled, model, target, port, workdir) read by the widget | `0600` (atomic writes) |
+| `~/.gemini/offline_mode.json` | Offline Mode state (enabled, model, target, port, ui, workdir, prev_model) read by the widget | `0600` (atomic writes) |
+| `~/.local/opt/opencode-desktop/` + `~/.local/bin/opencode-desktop` | **OpenCode Desktop** GUI (official AppImage extracted without sudo/FUSE; launcher prepends `~/.opencode/bin` to `PATH`). Re-download with `OPENCODE_DESKTOP_UPDATE=1 bash scripts/setup_tinyoffice.sh` | `0755` |
+| `~/.local/share/applications/ai.opencode.desktop.desktop` | App Menu entry *OpenCode* (`StartupWMClass=ai.opencode.desktop`) | `0644` |
+| `~/.config/opencode/opencode.json` (`"model"` key) | OpenCode default model, set by `agy-offline on` (GUI/web) and restored by `agy-offline off` only if unchanged | `0600` (atomic writes) |
+| `~/.gemini/offline_kickoff.log` / `~/.gemini/opencode_desktop.log` | Logs of the pre-seeded `Offline Mode · <project>` session and the Desktop app | user |
 | `/etc/systemd/system/ollama.service.d/override.conf` | Systemd drop-in enforcing `OLLAMA_CONTEXT_LENGTH=64000` (fallback: `~/.config/autostart/ollama.desktop`) | `0644` |
 
 ---
@@ -320,21 +324,24 @@ colab-gpu l4 --models && colab-gpu status && colab-gpu stop
 | 11 | `opencode: command not found` inside non-interactive SSH or MCP calls | Ubuntu's `~/.bashrc` exits early for non-interactive shells. | `setup_tinyoffice.sh` appends `PATH` + `OLLAMA_CONTEXT_LENGTH=64000` to **both** `~/.bashrc` and `~/.profile`, and `opencode_mcp_bridge.py` explicitly searches `~/.opencode/bin` and `~/.local/bin` via `_resolve_opencode_binary()`. |
 | 12 | `Colab GPU Terminal` taskbar icon failed to launch after `/tmp/tinyoffice-setup` was deleted | Early versions pointed the launcher to the `/tmp` clone directory. | Fixed in `setup_tinyoffice.sh`: copies `colab_gpu_cli.py` into `~/.gemini/colab_gpu_cli.py` and guards `/tmp/*` / `/var/tmp/*` `WORKDIR` back to `$HOME`. |
 | 13 | Headless host keyring errors on `colab` OAuth2 | `setup_tinyoffice.sh` intentionally does **not** install `keyrings.alt` (`PlaintextKeyring`) to avoid silently writing plaintext OAuth tokens to disk. | On desktop Linux, unlock GNOME Keyring / SecretService. On headless servers, use `--auth=adc` (`gcloud auth application-default login` + `export COLAB_GPU_AUTH=adc`). |
-| 14 | Antigravity App stops with *"Error: individual quota reached — please upgrade / top up"* | Plan quota (and AI credits, if overages are enabled) exhausted. The App chat cannot be pointed at Ollama/Colab: App BYOK accepts **Gemini API keys only**, and CLI `customModelsConfig` only works with `modelProvider: gemini` + `GEMINI_API_KEY`. | First enable **Settings → Models → Enable AI credit overages** to spend AI credits. When those are also gone, double-click the lower-right widget (or right-click → *Offline Mode (Local/Colab)*, desktop icon *Antigravity Offline Mode*, or `agy-offline on [--colab l4]`). It opens OpenCode on the project with the best reachable model (Colab `:11436` → `:11435` → `:11434`); widget shows `OFFLINE <model>`. Run `agy-offline off` once quota resets. |
-| 15 | Offline Mode TUI ignores the auto-picked model | `OPENCODE_CONFIG_CONTENT` is ignored by OpenCode's shared background service. | `offline_mode.py` launches `opencode --standalone` (private server) so the inline `{"model": ...}` override is honored (verified with `opencode debug config --standalone`). |
+| 14 | Antigravity App stops with *"Error: individual quota reached — please upgrade / top up"* | Plan quota (and AI credits, if overages are enabled) exhausted. The App chat cannot be pointed at Ollama/Colab: App BYOK accepts **Gemini API keys only**, and CLI `customModelsConfig` only works with `modelProvider: gemini` + `GEMINI_API_KEY`. | First enable **Settings → Models → Enable AI credit overages** to spend AI credits. When those are also gone, double-click the lower-right widget (or right-click → *Offline Mode (Local/Colab)*, desktop icon *Antigravity Offline Mode*, or `agy-offline on [--colab l4]`). It opens the OpenCode Desktop GUI (web UI / terminal fallback) on the project with the best reachable model (Colab `:11436` → `:11435` → `:11434`); widget shows `OFFLINE <model>`. Run `agy-offline off` once quota resets. |
+| 15 | Offline Mode TUI ignores the auto-picked model | `OPENCODE_CONFIG_CONTENT` is ignored by OpenCode's shared background service. | `offline_mode.py` launches `opencode --standalone` (private server) so the inline `{"model": ...}` override is honored (verified with `opencode debug config --standalone`). GUI/web modes instead set `"model"` in `~/.config/opencode/opencode.json` and run `opencode reload`. |
+| 16 | OpenCode Desktop window never appears; `~/.gemini/opencode_desktop.log` shows *no GPU adapter* | The Desktop GUI renders through Vulkan and no Vulkan driver (ICD) is installed. | `sudo apt-get install -y mesa-vulkan-drivers` (integrated Intel/AMD graphics or software lavapipe). Meanwhile `agy-offline` detects the non-zero exit within 5 s and opens the OpenCode **web UI** in the browser (one-time `opencode pair` link, never printed); force with `agy-offline on --ui web` or `--ui tui`. |
+| 17 | `opencode run` / MCP delegation suddenly opens a window or fails after installing OpenCode Desktop | The Desktop **`.deb`** installs the GUI as `/usr/bin/opencode`, shadowing the CLI. | Do not install the `.deb`; `setup_tinyoffice.sh` uses the extracted AppImage. If already installed: find its package with `dpkg -S /usr/bin/opencode` and `sudo apt-get remove <that package>` (or ensure `~/.opencode/bin` precedes `/usr/bin` in `PATH`). `offline_mode.py` always prefers `~/.opencode/bin/opencode`. |
+| 18 | Offline session not visible in OpenCode Desktop | The GUI has no deep link to open a folder; the session is pre-seeded by a detached `opencode run --title "Offline Mode · <project>"` in the project directory. | Check `~/.gemini/offline_kickoff.log` (model reachable?). Otherwise use **Open project** in the GUI and pick the folder; the default model is already set. |
 
 ---
 
 ## 6. Complete Verbatim Source Code & Configuration Templates
 
-Every file below is embedded **100% verbatim** from commit `ea9d8bc` on branch `feat/hybrid-antigravity-colab-workflow` (zero lines omitted). HTML markers (`<!-- BEGIN FILE: ... -->` / `<!-- END FILE: ... -->`) wrap the 10 repository files so they can also be extracted programmatically using the script in Section 3.
+Every file below is embedded **100% verbatim** from commit `e211932` on branch `feat/hybrid-antigravity-colab-workflow` (zero lines omitted). HTML markers (`<!-- BEGIN FILE: ... -->` / `<!-- END FILE: ... -->`) wrap the 10 repository files so they can also be extracted programmatically using the script in Section 3.
 
 
 ### 6.1 Installer Script (`scripts/setup_tinyoffice.sh`)
 
 - **Repository Path:** `scripts/setup_tinyoffice.sh`
 - **Installed / Runtime Location:** Run directly from repo/tarball (`bash scripts/setup_tinyoffice.sh`)
-- **Size:** `583` lines (`22,866` bytes)
+- **Size:** `656` lines (`26,663` bytes)
 
 <!-- BEGIN FILE: scripts/setup_tinyoffice.sh -->
 ```bash
@@ -621,6 +628,74 @@ EOF
     disown || true
     ok "Started always-on Model Router widget in lower-right corner (above date/time)"
   fi
+fi
+
+# OpenCode Desktop: familiar GUI (sessions sidebar, chat, diffs, file tree, built-in
+# browser) used by Offline Mode. Official AppImage, extracted once into ~/.local/opt so it
+# needs no sudo or FUSE and never shadows the `opencode` CLI used by the MCP bridge.
+OPENCODE_DESKTOP_DIR="$HOME_DIR/.local/opt/opencode-desktop"
+OPENCODE_DESKTOP_BIN="$HOME_DIR/.local/bin/opencode-desktop"
+OPENCODE_DESKTOP_ENTRY="$HOME_DIR/.local/share/applications/ai.opencode.desktop.desktop"
+case "$(uname -m)" in
+  x86_64|amd64) OC_DESKTOP_ASSET="opencode-desktop-linux-x86_64.AppImage" ;;
+  aarch64|arm64) OC_DESKTOP_ASSET="opencode-desktop-linux-arm64.AppImage" ;;
+  *) OC_DESKTOP_ASSET="" ;;
+esac
+if [[ -z "$OC_DESKTOP_ASSET" ]]; then
+  warn "OpenCode Desktop has no build for $(uname -m); Offline Mode will use the web UI / terminal."
+elif [[ -x "$OPENCODE_DESKTOP_DIR/AppRun" && "${OPENCODE_DESKTOP_UPDATE:-0}" != "1" ]]; then
+  ok "OpenCode Desktop already installed ($OPENCODE_DESKTOP_DIR; set OPENCODE_DESKTOP_UPDATE=1 to refresh)"
+else
+  OC_TMP="$(mktemp -d)"
+  log "Downloading OpenCode Desktop GUI ($OC_DESKTOP_ASSET, ~190 MB)..."
+  if curl -fsSL --retry 3 -o "$OC_TMP/oc.AppImage" \
+       "https://github.com/anomalyco/opencode/releases/latest/download/$OC_DESKTOP_ASSET"; then
+    chmod +x "$OC_TMP/oc.AppImage"
+    if (cd "$OC_TMP" && ./oc.AppImage --appimage-extract >/dev/null 2>&1); then
+      rm -rf "$OPENCODE_DESKTOP_DIR"
+      mkdir -p "$(dirname "$OPENCODE_DESKTOP_DIR")"
+      mv "$OC_TMP/squashfs-root" "$OPENCODE_DESKTOP_DIR"
+      ok "Installed OpenCode Desktop GUI -> $OPENCODE_DESKTOP_DIR"
+    else
+      warn "Could not extract OpenCode Desktop AppImage; Offline Mode will use the web UI / terminal."
+    fi
+  else
+    warn "Could not download OpenCode Desktop; Offline Mode will use the web UI / terminal."
+  fi
+  rm -rf "$OC_TMP"
+fi
+if [[ -x "$OPENCODE_DESKTOP_DIR/AppRun" ]]; then
+  mkdir -p "$(dirname "$OPENCODE_DESKTOP_BIN")"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'export PATH=%q:%q:"$PATH"\n' "$HOME_DIR/.opencode/bin" "$HOME_DIR/.local/bin"
+    printf 'exec %q "$@"\n' "$OPENCODE_DESKTOP_DIR/AppRun"
+  } > "$OPENCODE_DESKTOP_BIN"
+  chmod +x "$OPENCODE_DESKTOP_BIN"
+  mkdir -p "$(dirname "$OPENCODE_DESKTOP_ENTRY")"
+  cat > "$OPENCODE_DESKTOP_ENTRY" <<EOF
+[Desktop Entry]
+Type=Application
+Name=OpenCode
+GenericName=OpenCode Desktop (Local/Colab coding agent)
+Comment=GUI coding agent with sessions, diffs and file tree — used by Antigravity Offline Mode
+Exec=$OPENCODE_DESKTOP_BIN
+Icon=$OPENCODE_DESKTOP_DIR/opencode.png
+StartupWMClass=ai.opencode.desktop
+Categories=Development;
+Terminal=false
+EOF
+  chmod +x "$OPENCODE_DESKTOP_ENTRY"
+  MISSING_LIBS="$(ldd "$OPENCODE_DESKTOP_DIR/usr/bin/opencode" 2>/dev/null | awk '/not found/{print $1}' | tr '\n' ' ')"
+  if [[ -n "$MISSING_LIBS" ]]; then
+    warn "OpenCode Desktop is missing system libraries: $MISSING_LIBS"
+    warn "  Install them with: sudo apt-get install -y libnss3 libgbm1 libxkbcommon0 libasound2 libatk-bridge2.0-0 libcups2"
+  fi
+  if ! ls /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json >/dev/null 2>&1; then
+    warn "No Vulkan driver found; OpenCode Desktop needs one (Offline Mode falls back to the web UI)."
+    warn "  Install with: sudo apt-get install -y mesa-vulkan-drivers"
+  fi
+  ok "OpenCode Desktop launcher -> $OPENCODE_DESKTOP_BIN (App Menu: 'OpenCode')"
 fi
 
 # Offline Mode: continue Antigravity projects on Local/Colab models when Antigravity
@@ -918,8 +993,13 @@ Next Steps on $(hostname):
   7. When Antigravity says "individual quota reached / upgrade or top up":
        Double-click the lower-right widget (or right-click -> Offline Mode, the desktop
        icon 'Antigravity Offline Mode', or run: agy-offline on [--colab l4])
-       -> opens OpenCode on your project with Colab GPU / local Ollama; widget shows OFFLINE.
+       -> opens the OpenCode Desktop app (App Menu: 'OpenCode') with Colab GPU / local Ollama;
+          open session 'Offline Mode · <project>' in its sidebar; widget shows OFFLINE.
        Toggle again (agy-offline off) once Antigravity quota resets.
+  8. If the OpenCode Desktop window never appears (log: ~/.gemini/opencode_desktop.log):
+       sudo apt-get install -y mesa-vulkan-drivers   # Vulkan driver the GUI needs
+       (Offline Mode automatically falls back to the OpenCode web UI in your browser;
+        agy-offline on --ui web | --ui tui forces browser / terminal.)
 EOF
 ```
 <!-- END FILE: scripts/setup_tinyoffice.sh -->
@@ -3211,7 +3291,7 @@ if __name__ == "__main__":
 
 - **Repository Path:** `scripts/auto-model-router.md`
 - **Installed / Runtime Location:** `~/.gemini/config/rules/auto-model-router.md`
-- **Size:** `34` lines (`4,885` bytes)
+- **Size:** `34` lines (`5,214` bytes)
 
 <!-- BEGIN FILE: scripts/auto-model-router.md -->
 ```markdown
@@ -3247,7 +3327,7 @@ You are paired with the `opencode-local-coder` MCP server (`get_usage_and_budget
    - **Non-interactive safety:** Never run `colab repl`, bare `colab ssh`, `colab auth`, or `colab drivemount` from an automated agent; check `colab usage` periodically during long sprints.
 5. **Offline Mode (Antigravity quota + AI credits exhausted):**
    - When the App shows "individual quota reached — upgrade / top up", Antigravity itself can no longer respond or route (App BYOK accepts Gemini API keys only, so the App chat cannot switch to Ollama/Colab).
-   - The user continues via the desktop **Offline Mode** toggle (double-click the lower-right widget, right-click → *Offline Mode (Local/Colab)*, the *Antigravity Offline Mode* desktop icon, or `agy-offline on [--colab l4|a100] [--sdk]`). It auto-picks Colab `qwen3-coder:30b` (:11436) → `ollama-fast/qwen3.5:4b` (:11435) → local CPU (:11434), opens OpenCode on the project (reads `AGENTS.md`/`HANDOFF.md`), and the widget shows `OFFLINE <model>`.
+   - The user continues via the desktop **Offline Mode** toggle (double-click the lower-right widget, right-click → *Offline Mode (Local/Colab)*, the *Antigravity Offline Mode* desktop icon, or `agy-offline on [--colab l4|a100] [--sdk]`). It auto-picks Colab `qwen3-coder:30b` (:11436) → `ollama-fast/qwen3.5:4b` (:11435) → local CPU (:11434), opens the **OpenCode Desktop GUI** (Antigravity-like sessions sidebar, chat composer, model picker, diffs; falls back to the OpenCode web UI in the browser, then the terminal via `--ui web|tui`) with that model set as the OpenCode default and a pre-seeded session `Offline Mode · <project>` that reads `AGENTS.md`/`HANDOFF.md`, and the widget shows `OFFLINE <model>`. `agy-offline off` restores the previous OpenCode default model.
    - When Antigravity resumes after Offline Mode was used, read `HANDOFF.md` and `git log` first to pick up work done offline, review it, then `agy-offline off`.
 ```
 <!-- END FILE: scripts/auto-model-router.md -->
@@ -3313,16 +3393,16 @@ Install on Linux (Ubuntu / Zorin OS) via `scripts/setup_tinyoffice.sh` (requires
 
 - **Repository Path:** `HANDOFF.md`
 - **Installed / Runtime Location:** Repository root (`HANDOFF.md`)
-- **Size:** `35` lines (`4,017` bytes)
+- **Size:** `36` lines (`4,873` bytes)
 
 <!-- BEGIN FILE: HANDOFF.md -->
 ```markdown
 # Tandem Session Handoff (`HANDOFF.md`)
 
-- **Last Updated By:** Antigravity (Offline Mode desktop toggle)
+- **Last Updated By:** Antigravity (Offline Mode → OpenCode Desktop GUI)
 - **Active Branch:** `feat/hybrid-antigravity-colab-workflow`
 - **Colab GPU Backend:** Idle (`L4` default / `A100` on-demand on `:11436`; run `stop_colab_ollama` when done)
-- **Last Passing Check:** `~/.gemini/mcp-venv/bin/python -m pytest tests/test_hybrid_colab_workflow.py -q` (`34 passed`), `bash -n scripts/setup_tinyoffice.sh`, `python3 -m py_compile scripts/*.py`, `agy-offline on --dry-run` against a fake `:11435` Ollama, rebuild reference `10/10` files verbatim
+- **Last Passing Check:** `~/.gemini/mcp-venv/bin/python -m pytest tests/test_hybrid_colab_workflow.py -q` (`38 passed`), `bash -n scripts/setup_tinyoffice.sh`, `python3 -m py_compile scripts/*.py`, `agy-offline on --ui gui --dry-run` against a fake `:11435` Ollama, rebuild reference `10/10` files verbatim
 
 ---
 
@@ -3334,9 +3414,10 @@ Install on Linux (Ubuntu / Zorin OS) via `scripts/setup_tinyoffice.sh` (requires
   - `scripts/setup_tinyoffice.sh` — Idempotent Linux (Ubuntu/Zorin OS) installer with injection-safe `colab-gpu-terminal` launcher, `/tmp` `WORKDIR` guard, `.bak.orig` preservation, strict JSON merge (never wipes on `JSONDecodeError`), `0600` config permissions, no silent `keyrings.alt` plaintext keyring downgrade, `~/.gemini/colab_gpu_cli.py` copy, accurate `systemctl restart`, and safe `gsettings` `@as []` parsing.
   - `scripts/auto-model-router.md` — Global `always_on` rule covering all 6 MCP tools, `NORMAL` fallback when `agy` CLI is absent, `auto_stop_colab` semantics, and NotebookLM cost/safety guardrails.
   - `AGENTS.md` — Reconciled contract matching code defaults, ports (`:11434`, `:11435`, `:11436`), and all 6 MCP tools.
-  - `tests/test_hybrid_colab_workflow.py` — Committed `pytest` suite (`34` tests, including live stdio MCP JSON-RPC handshake and Offline Mode).
-  - `scripts/offline_mode.py` (`agy-offline`) — **Offline Mode** toggle for when Antigravity quota + AI credits are exhausted: auto-picks Colab `:11436` → `ollama-fast` `:11435` → local CPU `:11434`, opens OpenCode (`--standalone` + `OPENCODE_CONFIG_CONTENT` model override) on the project, logs a `status: offline` router event; optional `--sdk` Antigravity SDK `LocalOpenAIAgentConfig` REPL.
-  - `scripts/router_hud_overlay.py` — lower-right widget shows `OFFLINE <model>` in red; double-click or right-click → *Offline Mode (Local/Colab)* toggles it.
+  - `tests/test_hybrid_colab_workflow.py` — Committed `pytest` suite (`38` tests, including live stdio MCP JSON-RPC handshake and Offline Mode).
+  - `scripts/offline_mode.py` (`agy-offline`) — **Offline Mode** toggle for when Antigravity quota + AI credits are exhausted: auto-picks Colab `:11436` → `ollama-fast` `:11435` → local CPU `:11434`, opens the **OpenCode Desktop GUI** by default (`--ui auto|gui|web|tui`; GUI → web UI via `opencode pair` + `xdg-open` → terminal fallback), sets the route model as OpenCode's default in `~/.config/opencode/opencode.json` (restored by `agy-offline off` only if unchanged), pre-seeds session `Offline Mode · <project>` via a detached `opencode run` (log `~/.gemini/offline_kickoff.log`); terminal mode keeps `--standalone` + `OPENCODE_CONFIG_CONTENT`; logs a `status: offline` router event; optional `--sdk` Antigravity SDK `LocalOpenAIAgentConfig` REPL.
+  - `scripts/router_hud_overlay.py` — lower-right widget shows `OFFLINE <model>` in red; double-click or right-click → *Offline Mode (Local/Colab)* toggles it (menu: *Open Offline Workspace (OpenCode)*).
+  - `scripts/setup_tinyoffice.sh` also installs **OpenCode Desktop** (official AppImage, extracted to `~/.local/opt/opencode-desktop`, launcher `~/.local/bin/opencode-desktop`, App Menu entry *OpenCode*; no sudo/FUSE; never the `.deb`, which replaces `/usr/bin/opencode` with the GUI). The GUI needs a Vulkan driver (`mesa-vulkan-drivers`); verified rendering offscreen with software Vulkan on the devbox, not yet on TinyOffice.
 
 ---
 
@@ -3358,8 +3439,8 @@ _No tasks currently pending._ To queue a new task for OpenCode, add `### Task #N
 ### 6.7 Automated Verification Suite (`tests/test_hybrid_colab_workflow.py`)
 
 - **Repository Path:** `tests/test_hybrid_colab_workflow.py`
-- **Installed / Runtime Location:** Repository test suite (`pytest -v tests/test_hybrid_colab_workflow.py` — 34 tests)
-- **Size:** `839` lines (`36,656` bytes)
+- **Installed / Runtime Location:** Repository test suite (`pytest -v tests/test_hybrid_colab_workflow.py` — 38 tests)
+- **Size:** `915` lines (`40,793` bytes)
 
 <!-- BEGIN FILE: tests/test_hybrid_colab_workflow.py -->
 ```python
@@ -4202,6 +4283,82 @@ def test_setup_installs_offline_mode_toggle() -> None:
     assert "offline_mode.py" in text
     rule = ROUTER_RULE_PATH.read_text(encoding="utf-8")
     assert "Offline Mode" in rule and "agy-offline" in rule
+
+
+def test_offline_resolve_ui_prefers_desktop_then_web_then_tui(tmp_path: Path) -> None:
+    off = _load_offline()
+    desktop = tmp_path / "opencode-desktop"
+    only_xdg = lambda n: "/usr/bin/xdg-open" if n == "xdg-open" else None  # noqa: E731
+    assert off.resolve_ui("auto", which=only_xdg, desktop_bin=desktop) == "web"
+    assert off.resolve_ui("auto", which=lambda n: None, desktop_bin=desktop) == "tui"
+    desktop.write_text("#!/bin/sh\n")
+    assert off.resolve_ui("auto", which=lambda n: None, desktop_bin=desktop) == "gui"
+    assert off.resolve_ui("tui", which=lambda n: None, desktop_bin=desktop) == "tui"
+    assert off.resolve_ui("web", which=lambda n: None, desktop_bin=desktop) == "web"
+
+
+def test_offline_default_model_set_and_restore(tmp_path: Path) -> None:
+    off = _load_offline()
+    cfg = tmp_path / "opencode.json"
+    cfg.write_text(json.dumps({"model": "colab-ollama/qwen3-coder:30b", "provider": {"x": {"a": 1}}}))
+    changed, prev = off.set_default_model("ollama-fast/qwen3.5:4b", cfg)
+    assert changed and prev == "colab-ollama/qwen3-coder:30b"
+    data = json.loads(cfg.read_text())
+    assert data["model"] == "ollama-fast/qwen3.5:4b" and data["provider"] == {"x": {"a": 1}}
+    assert oct(cfg.stat().st_mode & 0o777) == "0o600"
+
+    state = {"model": "ollama-fast/qwen3.5:4b", "prev_model": prev}
+    assert off.restore_default_model(state, cfg) is True
+    assert json.loads(cfg.read_text())["model"] == "colab-ollama/qwen3-coder:30b"
+
+    # user picked another default meanwhile -> leave it alone
+    off.set_default_model("ollama-fast/qwen3.5:4b", cfg)
+    cfg.write_text(json.dumps({"model": "user/choice"}))
+    assert off.restore_default_model(state, cfg) is False
+    assert json.loads(cfg.read_text())["model"] == "user/choice"
+
+    # invalid / missing config is never rewritten
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    assert off.set_default_model("m/x", bad) == (False, None) and bad.read_text() == "{not json"
+    assert off.set_default_model("m/x", tmp_path / "missing.json") == (False, None)
+
+
+def test_offline_gui_dry_run_plans_desktop_and_kickoff(tmp_path: Path, monkeypatch) -> None:
+    off = _load_offline()
+    state_f, events_f, cfg = tmp_path / "s.json", tmp_path / "e.jsonl", tmp_path / "opencode.json"
+    cfg.write_text(json.dumps({"model": "colab-ollama/qwen3-coder:30b"}))
+    real_save, real_append = off.save_state, off.append_router_event
+    monkeypatch.setattr(off, "load_state", lambda path=state_f: json.loads(path.read_text()) if path.is_file() else {})
+    monkeypatch.setattr(off, "save_state", lambda st, path=state_f: real_save(st, path))
+    monkeypatch.setattr(off, "append_router_event", lambda ev, path=events_f: real_append(ev, path))
+    monkeypatch.setattr(off, "OPENCODE_CONFIG_FILE", cfg)
+    monkeypatch.setattr(off, "find_opencode", lambda: "/x/opencode")
+    monkeypatch.setattr(off, "pick_route", lambda: {
+        "target": "colab", "provider": "colab-ollama", "port": 11436, "gpu": "L4",
+        "model": "colab-ollama/qwen3-coder:30b", "model_name": "qwen3-coder:30b",
+        "base_url": "http://127.0.0.1:11436/v1"})
+
+    import contextlib, io
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert off.main(["on", str(tmp_path), "--ui", "gui", "--dry-run"]) == 0
+    plan = json.loads(buf.getvalue())
+    assert plan["ui"] == "gui"
+    assert plan["kickoff"][:4] == ["/x/opencode", "run", "-m", "colab-ollama/qwen3-coder:30b"]
+    assert plan["kickoff"][4:6] == ["--title", f"Offline Mode · {tmp_path.name}"]
+    assert "AGENTS.md" in plan["kickoff"][-1]
+    assert json.loads(state_f.read_text())["ui"] == "gui"
+    # dry-run never edits the user's OpenCode config
+    assert json.loads(cfg.read_text())["model"] == "colab-ollama/qwen3-coder:30b"
+
+
+def test_setup_installs_opencode_desktop_gui() -> None:
+    text = SETUP_SH_PATH.read_text(encoding="utf-8")
+    assert "releases/latest/download/$OC_DESKTOP_ASSET" in text
+    assert "--appimage-extract" in text
+    assert 'OPENCODE_DESKTOP_BIN="$HOME_DIR/.local/bin/opencode-desktop"' in text
+    assert "mesa-vulkan-drivers" in text
 ```
 <!-- END FILE: tests/test_hybrid_colab_workflow.py -->
 
@@ -4420,7 +4577,7 @@ if __name__ == "__main__":
 
 - **Repository Path:** `scripts/router_hud_overlay.py`
 - **Installed / Runtime Location:** `~/.gemini/router_hud_overlay.py` (`~/.local/bin/model-router-hud` + `~/.config/autostart/model-router-hud.desktop`)
-- **Size:** `460` lines (`16,315` bytes)
+- **Size:** `460` lines (`16,361` bytes)
 
 <!-- BEGIN FILE: scripts/router_hud_overlay.py -->
 ```python
@@ -4437,7 +4594,7 @@ mtime (~0% idle CPU, 0 LLM tokens).
 
 Offline Mode toggle (right-click menu or double-click): when Antigravity quota and
 AI credits are exhausted, opens a Local/Colab OpenCode agent on the current project
-via offline_mode.py and shows `OFFLINE <model>` in red.
+via offline_mode.py (OpenCode Desktop GUI by default) and shows `OFFLINE <model>` in red.
 """
 
 from __future__ import annotations
@@ -4734,7 +4891,7 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
             mi_off.connect("toggled", lambda item: run_offline("on" if item.get_active() else "off"))
             menu.append(mi_off)
             if offline_on:
-                mi_open = Gtk.MenuItem(label="Open Offline Terminal")
+                mi_open = Gtk.MenuItem(label="Open Offline Workspace (OpenCode)")
                 mi_open.connect("activate", lambda _m: run_offline("launch"))
                 menu.append(mi_open)
             menu.append(Gtk.SeparatorMenuItem())
@@ -4891,7 +5048,7 @@ if __name__ == "__main__":
 
 - **Repository Path:** `scripts/offline_mode.py`
 - **Installed / Runtime Location:** `~/.gemini/offline_mode.py` (`~/.local/bin/agy-offline` + `~/.local/share/applications/agy-offline.desktop`)
-- **Size:** `440` lines (`16,633` bytes)
+- **Size:** `600` lines (`24,318` bytes)
 
 <!-- BEGIN FILE: scripts/offline_mode.py -->
 ```python
@@ -4907,19 +5064,24 @@ is the sanctioned fallback: it flips an "Offline Mode" toggle that
        Colab GPU  colab-ollama/qwen3-coder:30b  (:11436, L4 / A100)
        Local fast ollama-fast/qwen3.5:4b        (:11435)
        Local CPU  ollama/huihui_ai/qwen3.5-abliterated:9b (:11434)
-  2. opens a terminal running OpenCode (or the Antigravity Python SDK with
-     `--sdk`) on your current Antigravity project — AGENTS.md / HANDOFF.md are
-     read natively so the project context carries over, and
+  2. opens OpenCode on your current Antigravity project in a familiar GUI:
+       gui  OpenCode Desktop (sessions sidebar, chat, diffs, file tree, browser) [default]
+       web  OpenCode web UI in your browser (if Desktop is not installed)
+       tui  terminal (or the Antigravity Python SDK REPL with `--sdk`)
+     The auto-picked model becomes OpenCode's default while Offline Mode is on
+     (restored on `off`), and a session "Offline Mode · <project>" is pre-seeded
+     that reads AGENTS.md / HANDOFF.md so the project context carries over, and
   3. shows "OFFLINE <model>" on the lower-right Model Router widget.
 
 It never touches Antigravity auth, quota, or credentials, and reads no secrets.
 
 Usage:
   agy-offline toggle            # on <-> off (what the widget / desktop icon call)
-  agy-offline on [WORKDIR]      # enable + launch terminal agent
+  agy-offline on [WORKDIR]      # enable + open OpenCode Desktop on the project
+  agy-offline on --ui web       # browser UI instead (--ui tui = terminal)
   agy-offline on --colab l4     # start Colab L4 first (colab-gpu l4), then launch
   agy-offline on --sdk          # Antigravity SDK REPL instead of OpenCode
-  agy-offline launch            # re-open the terminal agent (stays enabled)
+  agy-offline launch            # re-open the GUI/agent (stays enabled)
   agy-offline off               # disable (widget returns to normal routing)
   agy-offline status            # JSON status (enabled, model, reachable backends)
 """
@@ -4930,6 +5092,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -4946,6 +5109,12 @@ ROUTER_EVENTS_FILE = GEMINI_DIR / "router_events.jsonl"
 COLAB_STATE_FILE = GEMINI_DIR / "colab_ollama_state.json"
 COLAB_GPU_BIN = HOME / ".local" / "bin" / "colab-gpu"
 MAX_EVENTS = 300  # same cap as router_telemetry_hook.py
+OPENCODE_CONFIG_FILE = HOME / ".config" / "opencode" / "opencode.json"
+DESKTOP_BIN = HOME / ".local" / "bin" / "opencode-desktop"  # OpenCode Desktop GUI launcher
+KICKOFF_LOG = GEMINI_DIR / "offline_kickoff.log"
+DESKTOP_LOG = GEMINI_DIR / "opencode_desktop.log"
+DESKTOP_STARTUP_GRACE_S = 5
+UI_CHOICES = ("auto", "gui", "web", "tui")
 
 OFFLINE_COLOR = "#e5484d"
 TERMINAL_TITLE = "Antigravity Offline (Local/Colab)"
@@ -5100,11 +5269,11 @@ def resolve_workdir(arg: str | None, state: dict[str, Any]) -> Path:
 
 # --------------------------------------------------------------------------- commands
 def find_opencode() -> str | None:
-    found = shutil.which("opencode")
-    if found:
-        return found
-    fallback = HOME / ".opencode" / "bin" / "opencode"
-    return str(fallback) if fallback.is_file() else None
+    """OpenCode CLI (prefer ~/.opencode/bin: the Desktop .deb also ships a GUI-only /usr/bin/opencode)."""
+    preferred = HOME / ".opencode" / "bin" / "opencode"
+    if preferred.is_file() and os.access(preferred, os.X_OK):
+        return str(preferred)
+    return shutil.which("opencode")
 
 
 def build_agent_argv(
@@ -5195,6 +5364,82 @@ def start_colab(tier: str) -> None:
     subprocess.run([str(COLAB_GPU_BIN), tier], check=False)
 
 
+def resolve_ui(requested: str = "auto", which: Callable[[str], str | None] = shutil.which,
+               desktop_bin: Path | None = None) -> str:
+    """auto -> OpenCode Desktop GUI if installed, else web UI (browser), else terminal TUI."""
+    if requested in ("gui", "web", "tui"):
+        return requested
+    desktop = desktop_bin or DESKTOP_BIN
+    if desktop.is_file() or which("opencode-desktop"):
+        return "gui"
+    if which("xdg-open"):
+        return "web"
+    return "tui"
+
+
+def set_default_model(model: str, config_file: Path | None = None) -> tuple[bool, str | None]:
+    """Set "model" in the user's opencode.json (shared by Desktop / web / TUI).
+
+    Returns (changed, previous_model). Never rewrites a missing or invalid config.
+    """
+    cfg_path = config_file or OPENCODE_CONFIG_FILE
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception:
+        return False, None
+    if not isinstance(cfg, dict):
+        return False, None
+    prev = cfg.get("model") if isinstance(cfg.get("model"), str) else None
+    if prev == model:
+        return False, prev
+    cfg["model"] = model
+    _atomic_write(cfg_path, json.dumps(cfg, indent=2) + "\n")
+    return True, prev
+
+
+def restore_default_model(state: dict[str, Any], config_file: Path | None = None) -> bool:
+    """Undo set_default_model() if the user has not picked another default meanwhile."""
+    if "prev_model" not in state:
+        return False
+    cfg_path = config_file or OPENCODE_CONFIG_FILE
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if not isinstance(cfg, dict) or cfg.get("model") != state.get("model"):
+        return False
+    prev = state.get("prev_model")
+    if prev:
+        cfg["model"] = prev
+    else:
+        cfg.pop("model", None)
+    _atomic_write(cfg_path, json.dumps(cfg, indent=2) + "\n")
+    return True
+
+
+def build_kickoff_argv(oc: str, route: dict[str, Any], workdir: Path, prompt: str = DEFAULT_PROMPT) -> list[str]:
+    """`opencode run` on the shared background service -> session appears in the Desktop/web sidebar."""
+    return [oc, "run", "-m", str(route["model"]), "--title", f"Offline Mode · {workdir.name}", prompt]
+
+
+def _reload_opencode(oc: str) -> None:
+    try:
+        subprocess.run([oc, "reload"], cwd=str(HOME), timeout=30,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    except Exception:
+        pass
+
+
+def pair_url(oc: str) -> str | None:
+    """One-time sign-in link for the local OpenCode web UI (never logged or printed)."""
+    try:
+        res = subprocess.run([oc, "pair"], capture_output=True, text=True, timeout=60, check=False)
+    except Exception:
+        return None
+    match = re.search(r"https?://(?:127\.0\.0\.1|localhost)[^\s\"'<>]+", res.stdout + "\n" + res.stderr)
+    return match.group(0) if match else None
+
+
 def cmd_launch(args: argparse.Namespace) -> int:
     state = load_state()
     if getattr(args, "colab", None):
@@ -5210,13 +5455,11 @@ def cmd_launch(args: argparse.Namespace) -> int:
         return 2
     workdir = resolve_workdir(getattr(args, "workdir", None), state)
     use_sdk = bool(getattr(args, "sdk", False))
-    agent_argv = build_agent_argv(
-        route,
-        workdir,
-        prompt=getattr(args, "prompt", None) or DEFAULT_PROMPT,
-        use_sdk=use_sdk,
-        resume=bool(getattr(args, "resume", False)),
-    )
+    resume = bool(getattr(args, "resume", False))
+    prompt = getattr(args, "prompt", None) or DEFAULT_PROMPT
+    ui = "tui" if use_sdk else resolve_ui(getattr(args, "ui", None) or "auto")
+    dry_run = bool(getattr(args, "dry_run", False))
+    was_enabled = bool(state.get("enabled"))
     state.update(
         {
             "enabled": True,
@@ -5225,44 +5468,115 @@ def cmd_launch(args: argparse.Namespace) -> int:
             "port": route["port"],
             "gpu": route.get("gpu"),
             "harness": "antigravity-sdk" if use_sdk else "opencode",
+            "ui": ui,
             "workdir": str(workdir),
             "ts": time.time(),
         }
     )
-    save_state(state)
-    append_router_event(
-        {
-            "ts": _now_iso(),
-            "target": route["target"],
-            "model": route["model"],
-            "port": route["port"],
-            "gpu": route.get("gpu"),
-            "status": "offline",
-            "source": "agy-offline",
-        }
-    )
-    term_argv = build_terminal_argv(agent_argv, workdir)
-    if getattr(args, "dry_run", False):
-        print(json.dumps({"route": route, "workdir": str(workdir), "argv": term_argv}, indent=2))
-        return 0
+    event = {
+        "ts": _now_iso(),
+        "target": route["target"],
+        "model": route["model"],
+        "port": route["port"],
+        "gpu": route.get("gpu"),
+        "status": "offline",
+        "source": "agy-offline",
+    }
     env = dict(os.environ, AGY_OFFLINE_MODEL=route["model"])
-    env["PATH"] = f"{HOME}/.local/bin:{HOME}/.opencode/bin:" + env.get("PATH", "")
-    if term_argv and term_argv[0] == "bash":  # no GUI terminal: run inline
-        return subprocess.call(term_argv, env=env, cwd=str(workdir))
-    subprocess.Popen(term_argv, env=env, cwd=str(workdir), start_new_session=True,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    _notify("Offline Mode ON", f"{route['model']} in {workdir}")
-    print(f"[agy-offline] ON -> {route['model']} ({route['target']}) in {workdir}")
+    env["PATH"] = f"{HOME}/.opencode/bin:{HOME}/.local/bin:" + env.get("PATH", "")
+
+    if ui == "tui":
+        agent_argv = build_agent_argv(route, workdir, prompt=prompt, use_sdk=use_sdk, resume=resume)
+        term_argv = build_terminal_argv(agent_argv, workdir)
+        save_state(state)
+        append_router_event(event)
+        if dry_run:
+            print(json.dumps({"route": route, "ui": ui, "workdir": str(workdir), "argv": term_argv}, indent=2))
+            return 0
+        if term_argv and term_argv[0] == "bash":  # no GUI terminal: run inline
+            return subprocess.call(term_argv, env=env, cwd=str(workdir))
+        subprocess.Popen(term_argv, env=env, cwd=str(workdir), start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _notify("Offline Mode ON", f"{route['model']} in {workdir}")
+        print(f"[agy-offline] ON -> {route['model']} ({route['target']}) in {workdir} [terminal]")
+        return 0
+
+    # GUI (OpenCode Desktop) or web UI: both use OpenCode's shared background service,
+    # which reads the default model from ~/.config/opencode/opencode.json.
+    oc = find_opencode()
+    if not oc and not dry_run:
+        raise FileNotFoundError("opencode CLI not found (expected ~/.opencode/bin/opencode)")
+    oc = oc or "opencode"
+    kickoff = None if resume or getattr(args, "no_kickoff", False) else build_kickoff_argv(oc, route, workdir, prompt)
+    if dry_run:
+        save_state(state)
+        append_router_event(event)
+        print(json.dumps({"route": route, "ui": ui, "workdir": str(workdir), "kickoff": kickoff,
+                          "desktop": str(DESKTOP_BIN)}, indent=2))
+        return 0
+
+    changed, prev = set_default_model(route["model"])
+    if changed and not (was_enabled and "prev_model" in state):
+        state["prev_model"] = prev  # original default, restored by `agy-offline off`
+    save_state(state)
+    append_router_event(event)
+    _reload_opencode(oc)
+    if kickoff:
+        KICKOFF_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with open(KICKOFF_LOG, "ab") as log:
+            subprocess.Popen(kickoff, env=env, cwd=str(workdir), start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+
+    desktop = str(DESKTOP_BIN) if DESKTOP_BIN.is_file() else (shutil.which("opencode-desktop") or "")
+    if ui == "gui" and not desktop:
+        print("[agy-offline] OpenCode Desktop not installed (re-run setup_tinyoffice.sh); using web UI.",
+              file=sys.stderr)
+        ui = "web"
+    if ui == "gui":
+        DESKTOP_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with open(DESKTOP_LOG, "ab") as dlog:
+            proc = subprocess.Popen([desktop], env=env, cwd=str(workdir), start_new_session=True,
+                                    stdin=subprocess.DEVNULL, stdout=dlog, stderr=dlog)
+        try:
+            rc = proc.wait(timeout=DESKTOP_STARTUP_GRACE_S)
+        except subprocess.TimeoutExpired:
+            rc = None  # still running -> GUI is up
+        if rc not in (None, 0):
+            # e.g. no Vulkan driver ("no GPU adapter"): fall back to the browser UI
+            print(f"[agy-offline] OpenCode Desktop exited ({rc}); see {DESKTOP_LOG}. Using web UI.",
+                  file=sys.stderr)
+            ui = "web"
+        else:
+            where = "OpenCode Desktop"
+    if ui != "gui":
+        url = pair_url(oc)
+        if not url:
+            print("[agy-offline] Could not get a web UI link from `opencode pair`; falling back to terminal.",
+                  file=sys.stderr)
+            args.ui = "tui"
+            return cmd_launch(args)
+        subprocess.Popen(["xdg-open", url], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        where = "OpenCode web UI"
+    hint = f"Open session 'Offline Mode · {workdir.name}' in the sidebar" if kickoff else "Pick your project"
+    _notify(f"Offline Mode ON — {where}", f"{route['model']}\n{hint}")
+    print(f"[agy-offline] ON -> {route['model']} ({route['target']}) in {where}; {hint}.")
     return 0
 
 
 def cmd_off(_args: argparse.Namespace) -> int:
     state = load_state()
+    restored = restore_default_model(state)
+    state.pop("prev_model", None)
     state["enabled"] = False
     state["ts"] = time.time()
     save_state(state)
+    if restored:
+        oc = find_opencode()
+        if oc:
+            _reload_opencode(oc)
     _notify("Offline Mode OFF", "Widget back to normal Antigravity routing")
-    print("[agy-offline] OFF")
+    print("[agy-offline] OFF" + (" (OpenCode default model restored)" if restored else ""))
     return 0
 
 
@@ -5309,6 +5623,9 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--sdk", action="store_true", help="Use Antigravity Python SDK REPL instead of OpenCode")
         p.add_argument("--resume", action="store_true", help="Continue the last OpenCode session")
         p.add_argument("--prompt", help="Custom first prompt for the agent")
+        p.add_argument("--ui", choices=UI_CHOICES, default="auto",
+                       help="gui = OpenCode Desktop (default if installed), web = browser, tui = terminal")
+        p.add_argument("--no-kickoff", action="store_true", help="Do not pre-seed the 'Offline Mode' session")
         p.add_argument("--dry-run", action="store_true", help="Print route + command without launching")
 
     for name in ("on", "toggle", "launch"):

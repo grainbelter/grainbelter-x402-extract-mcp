@@ -283,6 +283,74 @@ EOF
   fi
 fi
 
+# OpenCode Desktop: familiar GUI (sessions sidebar, chat, diffs, file tree, built-in
+# browser) used by Offline Mode. Official AppImage, extracted once into ~/.local/opt so it
+# needs no sudo or FUSE and never shadows the `opencode` CLI used by the MCP bridge.
+OPENCODE_DESKTOP_DIR="$HOME_DIR/.local/opt/opencode-desktop"
+OPENCODE_DESKTOP_BIN="$HOME_DIR/.local/bin/opencode-desktop"
+OPENCODE_DESKTOP_ENTRY="$HOME_DIR/.local/share/applications/ai.opencode.desktop.desktop"
+case "$(uname -m)" in
+  x86_64|amd64) OC_DESKTOP_ASSET="opencode-desktop-linux-x86_64.AppImage" ;;
+  aarch64|arm64) OC_DESKTOP_ASSET="opencode-desktop-linux-arm64.AppImage" ;;
+  *) OC_DESKTOP_ASSET="" ;;
+esac
+if [[ -z "$OC_DESKTOP_ASSET" ]]; then
+  warn "OpenCode Desktop has no build for $(uname -m); Offline Mode will use the web UI / terminal."
+elif [[ -x "$OPENCODE_DESKTOP_DIR/AppRun" && "${OPENCODE_DESKTOP_UPDATE:-0}" != "1" ]]; then
+  ok "OpenCode Desktop already installed ($OPENCODE_DESKTOP_DIR; set OPENCODE_DESKTOP_UPDATE=1 to refresh)"
+else
+  OC_TMP="$(mktemp -d)"
+  log "Downloading OpenCode Desktop GUI ($OC_DESKTOP_ASSET, ~190 MB)..."
+  if curl -fsSL --retry 3 -o "$OC_TMP/oc.AppImage" \
+       "https://github.com/anomalyco/opencode/releases/latest/download/$OC_DESKTOP_ASSET"; then
+    chmod +x "$OC_TMP/oc.AppImage"
+    if (cd "$OC_TMP" && ./oc.AppImage --appimage-extract >/dev/null 2>&1); then
+      rm -rf "$OPENCODE_DESKTOP_DIR"
+      mkdir -p "$(dirname "$OPENCODE_DESKTOP_DIR")"
+      mv "$OC_TMP/squashfs-root" "$OPENCODE_DESKTOP_DIR"
+      ok "Installed OpenCode Desktop GUI -> $OPENCODE_DESKTOP_DIR"
+    else
+      warn "Could not extract OpenCode Desktop AppImage; Offline Mode will use the web UI / terminal."
+    fi
+  else
+    warn "Could not download OpenCode Desktop; Offline Mode will use the web UI / terminal."
+  fi
+  rm -rf "$OC_TMP"
+fi
+if [[ -x "$OPENCODE_DESKTOP_DIR/AppRun" ]]; then
+  mkdir -p "$(dirname "$OPENCODE_DESKTOP_BIN")"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'export PATH=%q:%q:"$PATH"\n' "$HOME_DIR/.opencode/bin" "$HOME_DIR/.local/bin"
+    printf 'exec %q "$@"\n' "$OPENCODE_DESKTOP_DIR/AppRun"
+  } > "$OPENCODE_DESKTOP_BIN"
+  chmod +x "$OPENCODE_DESKTOP_BIN"
+  mkdir -p "$(dirname "$OPENCODE_DESKTOP_ENTRY")"
+  cat > "$OPENCODE_DESKTOP_ENTRY" <<EOF
+[Desktop Entry]
+Type=Application
+Name=OpenCode
+GenericName=OpenCode Desktop (Local/Colab coding agent)
+Comment=GUI coding agent with sessions, diffs and file tree — used by Antigravity Offline Mode
+Exec=$OPENCODE_DESKTOP_BIN
+Icon=$OPENCODE_DESKTOP_DIR/opencode.png
+StartupWMClass=ai.opencode.desktop
+Categories=Development;
+Terminal=false
+EOF
+  chmod +x "$OPENCODE_DESKTOP_ENTRY"
+  MISSING_LIBS="$(ldd "$OPENCODE_DESKTOP_DIR/usr/bin/opencode" 2>/dev/null | awk '/not found/{print $1}' | tr '\n' ' ')"
+  if [[ -n "$MISSING_LIBS" ]]; then
+    warn "OpenCode Desktop is missing system libraries: $MISSING_LIBS"
+    warn "  Install them with: sudo apt-get install -y libnss3 libgbm1 libxkbcommon0 libasound2 libatk-bridge2.0-0 libcups2"
+  fi
+  if ! ls /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json >/dev/null 2>&1; then
+    warn "No Vulkan driver found; OpenCode Desktop needs one (Offline Mode falls back to the web UI)."
+    warn "  Install with: sudo apt-get install -y mesa-vulkan-drivers"
+  fi
+  ok "OpenCode Desktop launcher -> $OPENCODE_DESKTOP_BIN (App Menu: 'OpenCode')"
+fi
+
 # Offline Mode: continue Antigravity projects on Local/Colab models when Antigravity
 # quota + AI credits are exhausted (toggle from widget, desktop icon, or `agy-offline`).
 if [[ -f "$SCRIPT_DIR/offline_mode.py" ]]; then
@@ -578,6 +646,11 @@ Next Steps on $(hostname):
   7. When Antigravity says "individual quota reached / upgrade or top up":
        Double-click the lower-right widget (or right-click -> Offline Mode, the desktop
        icon 'Antigravity Offline Mode', or run: agy-offline on [--colab l4])
-       -> opens OpenCode on your project with Colab GPU / local Ollama; widget shows OFFLINE.
+       -> opens the OpenCode Desktop app (App Menu: 'OpenCode') with Colab GPU / local Ollama;
+          open session 'Offline Mode · <project>' in its sidebar; widget shows OFFLINE.
        Toggle again (agy-offline off) once Antigravity quota resets.
+  8. If the OpenCode Desktop window never appears (log: ~/.gemini/opencode_desktop.log):
+       sudo apt-get install -y mesa-vulkan-drivers   # Vulkan driver the GUI needs
+       (Offline Mode automatically falls back to the OpenCode web UI in your browser;
+        agy-offline on --ui web | --ui tui forces browser / terminal.)
 EOF
