@@ -24,6 +24,9 @@ ANTIGRAVITY_HOOKS_CFG="$HOME_DIR/.gemini/config/hooks.json"
 HUD_SCRIPT_DST="$HOME_DIR/.gemini/router_hud_overlay.py"
 HUD_BIN="$HOME_DIR/.local/bin/model-router-hud"
 HUD_AUTOSTART="$HOME_DIR/.config/autostart/model-router-hud.desktop"
+OFFLINE_SCRIPT_DST="$HOME_DIR/.gemini/offline_mode.py"
+OFFLINE_BIN="$HOME_DIR/.local/bin/agy-offline"
+OFFLINE_DESKTOP="$HOME_DIR/.local/share/applications/agy-offline.desktop"
 
 log()  { printf '\n\033[1;34m[setup]\033[0m %s\n' "$*"; }
 ok()   { printf '  \033[1;32m[OK]\033[0m %s\n' "$*"; }
@@ -280,6 +283,54 @@ EOF
   fi
 fi
 
+# Offline Mode: continue Antigravity projects on Local/Colab models when Antigravity
+# quota + AI credits are exhausted (toggle from widget, desktop icon, or `agy-offline`).
+if [[ -f "$SCRIPT_DIR/offline_mode.py" ]]; then
+  cp "$SCRIPT_DIR/offline_mode.py" "$OFFLINE_SCRIPT_DST"
+  chmod +x "$OFFLINE_SCRIPT_DST"
+  "$MCP_PYTHON" -m py_compile "$OFFLINE_SCRIPT_DST"
+  OFFLINE_WORKDIR="$REPO_ROOT"
+  if [[ "$OFFLINE_WORKDIR" == /tmp/* || "$OFFLINE_WORKDIR" == /var/tmp/* ]]; then
+    OFFLINE_WORKDIR="$HOME_DIR/grainbelter-x402-extract-mcp"
+  fi
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'export PATH=%q:%q:"$PATH"\n' "$HOME_DIR/.local/bin" "$HOME_DIR/.opencode/bin"
+    printf 'export AGY_OFFLINE_WORKDIR="${AGY_OFFLINE_WORKDIR:-%s}"\n' "$OFFLINE_WORKDIR"
+    printf 'exec %q %q "$@"\n' "$MCP_PYTHON" "$OFFLINE_SCRIPT_DST"
+  } > "$OFFLINE_BIN"
+  chmod +x "$OFFLINE_BIN"
+  # Optional Antigravity SDK harness (agy-offline on --sdk); OpenCode is the default.
+  if "$UV_BIN" pip install --python "$MCP_PYTHON" -q google-antigravity >/dev/null 2>&1; then
+    ok "Installed optional Antigravity SDK (google-antigravity) for 'agy-offline on --sdk'"
+  else
+    warn "Optional google-antigravity SDK not installed; 'agy-offline' will use OpenCode (default)."
+  fi
+  mkdir -p "$(dirname "$OFFLINE_DESKTOP")"
+  cat > "$OFFLINE_DESKTOP" <<EOF
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Antigravity Offline Mode
+GenericName=Continue Antigravity projects on Local/Colab
+Comment=Toggle Offline Mode: when Antigravity quota/credits run out, keep working on your project with Colab GPU or local Ollama (OpenCode)
+Exec=$OFFLINE_BIN toggle
+Icon=network-offline
+Terminal=false
+Categories=Development;
+StartupNotify=false
+EOF
+  chmod +x "$OFFLINE_DESKTOP"
+  DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
+  if [[ -n "$DESKTOP_DIR" && -d "$DESKTOP_DIR" && "$DESKTOP_DIR" != "$HOME_DIR" ]]; then
+    cp "$OFFLINE_DESKTOP" "$DESKTOP_DIR/agy-offline.desktop"
+    chmod +x "$DESKTOP_DIR/agy-offline.desktop"
+    gio set "$DESKTOP_DIR/agy-offline.desktop" metadata::trusted true >/dev/null 2>&1 || true
+    ok "Placed 'Antigravity Offline Mode' toggle icon on desktop: $DESKTOP_DIR/agy-offline.desktop"
+  fi
+  ok "Installed Offline Mode toggle -> $OFFLINE_BIN (+ $OFFLINE_DESKTOP)"
+fi
+
 # Copy colab_gpu_cli.py beside bridge so /tmp clones can be deleted safely,
 # and wrap with bash `exec` so spaces in $MCP_PYTHON never break shebangs.
 cp "$SCRIPT_DIR/colab_gpu_cli.py" "$HOME_DIR/.gemini/colab_gpu_cli.py"
@@ -524,4 +575,9 @@ Next Steps on $(hostname):
        colab-gpu drive    # optional: mount Drive per VM, then re-run 'colab-gpu l4' to cache weights
        colab-gpu a100     # switch to A100 (40 GB VRAM, stops L4 automatically)
        colab-gpu stop     # stop VM when finished to halt CU billing!
+  7. When Antigravity says "individual quota reached / upgrade or top up":
+       Double-click the lower-right widget (or right-click -> Offline Mode, the desktop
+       icon 'Antigravity Offline Mode', or run: agy-offline on [--colab l4])
+       -> opens OpenCode on your project with Colab GPU / local Ollama; widget shows OFFLINE.
+       Toggle again (agy-offline off) once Antigravity quota resets.
 EOF

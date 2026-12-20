@@ -1,8 +1,8 @@
 # Hybrid Antigravity + OpenCode + Colab GPU (`L4` ↔ `A100`) — Complete Rebuild, Architecture & Troubleshooting Reference
 
-- **Generated:** `2026-12-19 20:25:16Z`
+- **Generated:** `2026-12-20 03:57:34Z`
 - **Source Repository:** `grainbelter/grainbelter-x402-extract-mcp`
-- **Git Branch / Base Commit:** `feat/hybrid-antigravity-colab-workflow` (`f8835d9`)
+- **Git Branch / Base Commit:** `feat/hybrid-antigravity-colab-workflow` (`ea9d8bc`)
 - **Quality Gate:** Triad Start Collaboration Round 2 — **88/100 GO** (`27/27` pytest tests passing, live stdio MCP JSON-RPC verified `6/6` tools on `opencode-local-coder` + `ColabMCP 2.14.5`)
 - **Primary Workstation Target:** `tim@TinyOffice` (Ubuntu / Zorin OS desktop, CPU-only host, Google AI Ultra plan with Colab Compute Units)
 - **Canonical Cloud Mirrors:**
@@ -111,6 +111,9 @@ flowchart TD
 | `~/.local/bin/colab-gpu` | Executable CLI wrapper invoking `~/.gemini/mcp-venv/bin/python ~/.gemini/colab_gpu_cli.py` | `0755` |
 | `~/.local/bin/colab-gpu-terminal` | Injection-safe taskbar terminal launcher | `0755` |
 | `~/.local/share/applications/colab-gpu-terminal.desktop` | Pinnable GNOME/Zorin desktop entry (`Colab GPU Terminal`) | `0755` |
+| `~/.gemini/offline_mode.py` + `~/.local/bin/agy-offline` | Offline Mode toggle: continue Antigravity projects on Colab/local Ollama (OpenCode) when Antigravity quota + AI credits are exhausted | `0755` |
+| `~/.local/share/applications/agy-offline.desktop` (+ copy on Desktop) | `Antigravity Offline Mode` toggle icon (`agy-offline toggle`) | `0755` |
+| `~/.gemini/offline_mode.json` | Offline Mode state (enabled, model, target, port, workdir) read by the widget | `0600` (atomic writes) |
 | `/etc/systemd/system/ollama.service.d/override.conf` | Systemd drop-in enforcing `OLLAMA_CONTEXT_LENGTH=64000` (fallback: `~/.config/autostart/ollama.desktop`) | `0644` |
 
 ---
@@ -141,7 +144,7 @@ source ~/.bashrc
 
 ### Option C — Zero-Dependency Rebuild Using ONLY This Reference File
 
-If neither GitHub nor the tarball is available, save this Markdown file as `HYBRID_COLAB_REBUILD_REFERENCE.md` in an empty folder and run this built-in extractor to recreate all 7 repository files byte-for-byte, then run `scripts/setup_tinyoffice.sh`:
+If neither GitHub nor the tarball is available, save this Markdown file as `HYBRID_COLAB_REBUILD_REFERENCE.md` in an empty folder and run this built-in extractor to recreate all 10 repository files byte-for-byte, then run `scripts/setup_tinyoffice.sh`:
 
 ```bash
 python3 - <<'PY'
@@ -317,19 +320,21 @@ colab-gpu l4 --models && colab-gpu status && colab-gpu stop
 | 11 | `opencode: command not found` inside non-interactive SSH or MCP calls | Ubuntu's `~/.bashrc` exits early for non-interactive shells. | `setup_tinyoffice.sh` appends `PATH` + `OLLAMA_CONTEXT_LENGTH=64000` to **both** `~/.bashrc` and `~/.profile`, and `opencode_mcp_bridge.py` explicitly searches `~/.opencode/bin` and `~/.local/bin` via `_resolve_opencode_binary()`. |
 | 12 | `Colab GPU Terminal` taskbar icon failed to launch after `/tmp/tinyoffice-setup` was deleted | Early versions pointed the launcher to the `/tmp` clone directory. | Fixed in `setup_tinyoffice.sh`: copies `colab_gpu_cli.py` into `~/.gemini/colab_gpu_cli.py` and guards `/tmp/*` / `/var/tmp/*` `WORKDIR` back to `$HOME`. |
 | 13 | Headless host keyring errors on `colab` OAuth2 | `setup_tinyoffice.sh` intentionally does **not** install `keyrings.alt` (`PlaintextKeyring`) to avoid silently writing plaintext OAuth tokens to disk. | On desktop Linux, unlock GNOME Keyring / SecretService. On headless servers, use `--auth=adc` (`gcloud auth application-default login` + `export COLAB_GPU_AUTH=adc`). |
+| 14 | Antigravity App stops with *"Error: individual quota reached — please upgrade / top up"* | Plan quota (and AI credits, if overages are enabled) exhausted. The App chat cannot be pointed at Ollama/Colab: App BYOK accepts **Gemini API keys only**, and CLI `customModelsConfig` only works with `modelProvider: gemini` + `GEMINI_API_KEY`. | First enable **Settings → Models → Enable AI credit overages** to spend AI credits. When those are also gone, double-click the lower-right widget (or right-click → *Offline Mode (Local/Colab)*, desktop icon *Antigravity Offline Mode*, or `agy-offline on [--colab l4]`). It opens OpenCode on the project with the best reachable model (Colab `:11436` → `:11435` → `:11434`); widget shows `OFFLINE <model>`. Run `agy-offline off` once quota resets. |
+| 15 | Offline Mode TUI ignores the auto-picked model | `OPENCODE_CONFIG_CONTENT` is ignored by OpenCode's shared background service. | `offline_mode.py` launches `opencode --standalone` (private server) so the inline `{"model": ...}` override is honored (verified with `opencode debug config --standalone`). |
 
 ---
 
 ## 6. Complete Verbatim Source Code & Configuration Templates
 
-Every file below is embedded **100% verbatim** from commit `f8835d9` on branch `feat/hybrid-antigravity-colab-workflow` (zero lines omitted). HTML markers (`<!-- BEGIN FILE: ... -->` / `<!-- END FILE: ... -->`) wrap the 7 repository files so they can also be extracted programmatically using the script in Section 3.
+Every file below is embedded **100% verbatim** from commit `ea9d8bc` on branch `feat/hybrid-antigravity-colab-workflow` (zero lines omitted). HTML markers (`<!-- BEGIN FILE: ... -->` / `<!-- END FILE: ... -->`) wrap the 10 repository files so they can also be extracted programmatically using the script in Section 3.
 
 
 ### 6.1 Installer Script (`scripts/setup_tinyoffice.sh`)
 
 - **Repository Path:** `scripts/setup_tinyoffice.sh`
 - **Installed / Runtime Location:** Run directly from repo/tarball (`bash scripts/setup_tinyoffice.sh`)
-- **Size:** `527` lines (`20,004` bytes)
+- **Size:** `583` lines (`22,866` bytes)
 
 <!-- BEGIN FILE: scripts/setup_tinyoffice.sh -->
 ```bash
@@ -359,6 +364,9 @@ ANTIGRAVITY_HOOKS_CFG="$HOME_DIR/.gemini/config/hooks.json"
 HUD_SCRIPT_DST="$HOME_DIR/.gemini/router_hud_overlay.py"
 HUD_BIN="$HOME_DIR/.local/bin/model-router-hud"
 HUD_AUTOSTART="$HOME_DIR/.config/autostart/model-router-hud.desktop"
+OFFLINE_SCRIPT_DST="$HOME_DIR/.gemini/offline_mode.py"
+OFFLINE_BIN="$HOME_DIR/.local/bin/agy-offline"
+OFFLINE_DESKTOP="$HOME_DIR/.local/share/applications/agy-offline.desktop"
 
 log()  { printf '\n\033[1;34m[setup]\033[0m %s\n' "$*"; }
 ok()   { printf '  \033[1;32m[OK]\033[0m %s\n' "$*"; }
@@ -615,6 +623,54 @@ EOF
   fi
 fi
 
+# Offline Mode: continue Antigravity projects on Local/Colab models when Antigravity
+# quota + AI credits are exhausted (toggle from widget, desktop icon, or `agy-offline`).
+if [[ -f "$SCRIPT_DIR/offline_mode.py" ]]; then
+  cp "$SCRIPT_DIR/offline_mode.py" "$OFFLINE_SCRIPT_DST"
+  chmod +x "$OFFLINE_SCRIPT_DST"
+  "$MCP_PYTHON" -m py_compile "$OFFLINE_SCRIPT_DST"
+  OFFLINE_WORKDIR="$REPO_ROOT"
+  if [[ "$OFFLINE_WORKDIR" == /tmp/* || "$OFFLINE_WORKDIR" == /var/tmp/* ]]; then
+    OFFLINE_WORKDIR="$HOME_DIR/grainbelter-x402-extract-mcp"
+  fi
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'export PATH=%q:%q:"$PATH"\n' "$HOME_DIR/.local/bin" "$HOME_DIR/.opencode/bin"
+    printf 'export AGY_OFFLINE_WORKDIR="${AGY_OFFLINE_WORKDIR:-%s}"\n' "$OFFLINE_WORKDIR"
+    printf 'exec %q %q "$@"\n' "$MCP_PYTHON" "$OFFLINE_SCRIPT_DST"
+  } > "$OFFLINE_BIN"
+  chmod +x "$OFFLINE_BIN"
+  # Optional Antigravity SDK harness (agy-offline on --sdk); OpenCode is the default.
+  if "$UV_BIN" pip install --python "$MCP_PYTHON" -q google-antigravity >/dev/null 2>&1; then
+    ok "Installed optional Antigravity SDK (google-antigravity) for 'agy-offline on --sdk'"
+  else
+    warn "Optional google-antigravity SDK not installed; 'agy-offline' will use OpenCode (default)."
+  fi
+  mkdir -p "$(dirname "$OFFLINE_DESKTOP")"
+  cat > "$OFFLINE_DESKTOP" <<EOF
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Antigravity Offline Mode
+GenericName=Continue Antigravity projects on Local/Colab
+Comment=Toggle Offline Mode: when Antigravity quota/credits run out, keep working on your project with Colab GPU or local Ollama (OpenCode)
+Exec=$OFFLINE_BIN toggle
+Icon=network-offline
+Terminal=false
+Categories=Development;
+StartupNotify=false
+EOF
+  chmod +x "$OFFLINE_DESKTOP"
+  DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
+  if [[ -n "$DESKTOP_DIR" && -d "$DESKTOP_DIR" && "$DESKTOP_DIR" != "$HOME_DIR" ]]; then
+    cp "$OFFLINE_DESKTOP" "$DESKTOP_DIR/agy-offline.desktop"
+    chmod +x "$DESKTOP_DIR/agy-offline.desktop"
+    gio set "$DESKTOP_DIR/agy-offline.desktop" metadata::trusted true >/dev/null 2>&1 || true
+    ok "Placed 'Antigravity Offline Mode' toggle icon on desktop: $DESKTOP_DIR/agy-offline.desktop"
+  fi
+  ok "Installed Offline Mode toggle -> $OFFLINE_BIN (+ $OFFLINE_DESKTOP)"
+fi
+
 # Copy colab_gpu_cli.py beside bridge so /tmp clones can be deleted safely,
 # and wrap with bash `exec` so spaces in $MCP_PYTHON never break shebangs.
 cp "$SCRIPT_DIR/colab_gpu_cli.py" "$HOME_DIR/.gemini/colab_gpu_cli.py"
@@ -859,6 +915,11 @@ Next Steps on $(hostname):
        colab-gpu drive    # optional: mount Drive per VM, then re-run 'colab-gpu l4' to cache weights
        colab-gpu a100     # switch to A100 (40 GB VRAM, stops L4 automatically)
        colab-gpu stop     # stop VM when finished to halt CU billing!
+  7. When Antigravity says "individual quota reached / upgrade or top up":
+       Double-click the lower-right widget (or right-click -> Offline Mode, the desktop
+       icon 'Antigravity Offline Mode', or run: agy-offline on [--colab l4])
+       -> opens OpenCode on your project with Colab GPU / local Ollama; widget shows OFFLINE.
+       Toggle again (agy-offline off) once Antigravity quota resets.
 EOF
 ```
 <!-- END FILE: scripts/setup_tinyoffice.sh -->
@@ -3150,7 +3211,7 @@ if __name__ == "__main__":
 
 - **Repository Path:** `scripts/auto-model-router.md`
 - **Installed / Runtime Location:** `~/.gemini/config/rules/auto-model-router.md`
-- **Size:** `30` lines (`3,994` bytes)
+- **Size:** `34` lines (`4,885` bytes)
 
 <!-- BEGIN FILE: scripts/auto-model-router.md -->
 ```markdown
@@ -3184,6 +3245,10 @@ You are paired with the `opencode-local-coder` MCP server (`get_usage_and_budget
    - **Strict GPU validation:** Only pass valid tiers (`T4`, `L4`, `A100`, `G4`, `H100`) — unrecognized values silently fall back to `A100` in `colab`.
    - **No blind `--high-mem`:** Only use `--high-mem` on `T4`/`A100` when memory strictly requires it (+19% CU burn).
    - **Non-interactive safety:** Never run `colab repl`, bare `colab ssh`, `colab auth`, or `colab drivemount` from an automated agent; check `colab usage` periodically during long sprints.
+5. **Offline Mode (Antigravity quota + AI credits exhausted):**
+   - When the App shows "individual quota reached — upgrade / top up", Antigravity itself can no longer respond or route (App BYOK accepts Gemini API keys only, so the App chat cannot switch to Ollama/Colab).
+   - The user continues via the desktop **Offline Mode** toggle (double-click the lower-right widget, right-click → *Offline Mode (Local/Colab)*, the *Antigravity Offline Mode* desktop icon, or `agy-offline on [--colab l4|a100] [--sdk]`). It auto-picks Colab `qwen3-coder:30b` (:11436) → `ollama-fast/qwen3.5:4b` (:11435) → local CPU (:11434), opens OpenCode on the project (reads `AGENTS.md`/`HANDOFF.md`), and the widget shows `OFFLINE <model>`.
+   - When Antigravity resumes after Offline Mode was used, read `HANDOFF.md` and `git log` first to pick up work done offline, review it, then `agy-offline off`.
 ```
 <!-- END FILE: scripts/auto-model-router.md -->
 
@@ -3248,16 +3313,16 @@ Install on Linux (Ubuntu / Zorin OS) via `scripts/setup_tinyoffice.sh` (requires
 
 - **Repository Path:** `HANDOFF.md`
 - **Installed / Runtime Location:** Repository root (`HANDOFF.md`)
-- **Size:** `32` lines (`3,238` bytes)
+- **Size:** `35` lines (`4,017` bytes)
 
 <!-- BEGIN FILE: HANDOFF.md -->
 ```markdown
 # Tandem Session Handoff (`HANDOFF.md`)
 
-- **Last Updated By:** Antigravity + Triad Start Collaboration (Round 1 Audit -> Hardening)
+- **Last Updated By:** Antigravity (Offline Mode desktop toggle)
 - **Active Branch:** `feat/hybrid-antigravity-colab-workflow`
 - **Colab GPU Backend:** Idle (`L4` default / `A100` on-demand on `:11436`; run `stop_colab_ollama` when done)
-- **Last Passing Check:** `/opt/pipx/bin/pytest -v tests/test_hybrid_colab_workflow.py` (`27 passed in 3.06s`), `bash -n scripts/setup_tinyoffice.sh`, `py_compile`, live stdio MCP JSON-RPC (`6/6` tools)
+- **Last Passing Check:** `~/.gemini/mcp-venv/bin/python -m pytest tests/test_hybrid_colab_workflow.py -q` (`34 passed`), `bash -n scripts/setup_tinyoffice.sh`, `python3 -m py_compile scripts/*.py`, `agy-offline on --dry-run` against a fake `:11435` Ollama, rebuild reference `10/10` files verbatim
 
 ---
 
@@ -3269,7 +3334,9 @@ Install on Linux (Ubuntu / Zorin OS) via `scripts/setup_tinyoffice.sh` (requires
   - `scripts/setup_tinyoffice.sh` — Idempotent Linux (Ubuntu/Zorin OS) installer with injection-safe `colab-gpu-terminal` launcher, `/tmp` `WORKDIR` guard, `.bak.orig` preservation, strict JSON merge (never wipes on `JSONDecodeError`), `0600` config permissions, no silent `keyrings.alt` plaintext keyring downgrade, `~/.gemini/colab_gpu_cli.py` copy, accurate `systemctl restart`, and safe `gsettings` `@as []` parsing.
   - `scripts/auto-model-router.md` — Global `always_on` rule covering all 6 MCP tools, `NORMAL` fallback when `agy` CLI is absent, `auto_stop_colab` semantics, and NotebookLM cost/safety guardrails.
   - `AGENTS.md` — Reconciled contract matching code defaults, ports (`:11434`, `:11435`, `:11436`), and all 6 MCP tools.
-  - `tests/test_hybrid_colab_workflow.py` — Committed `pytest` suite (`27` tests, including live stdio MCP JSON-RPC handshake).
+  - `tests/test_hybrid_colab_workflow.py` — Committed `pytest` suite (`34` tests, including live stdio MCP JSON-RPC handshake and Offline Mode).
+  - `scripts/offline_mode.py` (`agy-offline`) — **Offline Mode** toggle for when Antigravity quota + AI credits are exhausted: auto-picks Colab `:11436` → `ollama-fast` `:11435` → local CPU `:11434`, opens OpenCode (`--standalone` + `OPENCODE_CONFIG_CONTENT` model override) on the project, logs a `status: offline` router event; optional `--sdk` Antigravity SDK `LocalOpenAIAgentConfig` REPL.
+  - `scripts/router_hud_overlay.py` — lower-right widget shows `OFFLINE <model>` in red; double-click or right-click → *Offline Mode (Local/Colab)* toggles it.
 
 ---
 
@@ -3283,6 +3350,7 @@ _No tasks currently pending._ To queue a new task for OpenCode, add `### Task #N
 
 - Complete Triad Round 2 adversarial re-score and export `[TRIAD-STATE] Hybrid Antigravity-OpenCode-Colab Router` to Google Drive `AI-Notebooks/`.
 - Commit and push `feat/hybrid-antigravity-colab-workflow`, update `TinyOffice-Colab-Hybrid-Setup` on Google Drive, and sync `TinyOffice` via `setup_tinyoffice.sh`.
+- After any Offline Mode session: read `HANDOFF.md` + `git log` to review work done by OpenCode offline, then `agy-offline off`.
 - Future watchlist: pin exact commit SHAs for `google-colab-cli` / `colab-mcp` / `fastmcp`, and add optional macOS installer script if macOS workstations are added.
 ```
 <!-- END FILE: HANDOFF.md -->
@@ -3290,8 +3358,8 @@ _No tasks currently pending._ To queue a new task for OpenCode, add `### Task #N
 ### 6.7 Automated Verification Suite (`tests/test_hybrid_colab_workflow.py`)
 
 - **Repository Path:** `tests/test_hybrid_colab_workflow.py`
-- **Installed / Runtime Location:** Repository test suite (`pytest -v tests/test_hybrid_colab_workflow.py` — 31 tests)
-- **Size:** `736` lines (`31,211` bytes)
+- **Installed / Runtime Location:** Repository test suite (`pytest -v tests/test_hybrid_colab_workflow.py` — 34 tests)
+- **Size:** `839` lines (`36,656` bytes)
 
 <!-- BEGIN FILE: tests/test_hybrid_colab_workflow.py -->
 ```python
@@ -3317,6 +3385,7 @@ SETUP_SH_PATH = REPO_ROOT / "scripts" / "setup_tinyoffice.sh"
 ROUTER_RULE_PATH = REPO_ROOT / "scripts" / "auto-model-router.md"
 HOOK_PATH = REPO_ROOT / "scripts" / "router_telemetry_hook.py"
 HUD_PATH = REPO_ROOT / "scripts" / "router_hud_overlay.py"
+OFFLINE_PATH = REPO_ROOT / "scripts" / "offline_mode.py"
 
 
 def _install_fastmcp_stub_if_missing() -> None:
@@ -4001,7 +4070,7 @@ def test_router_hud_overlay_read_latest_route_and_cli_once(tmp_path: Path) -> No
     st_file = tmp_path / "colab_ollama_state.json"
 
     # Empty state returns idle
-    idle = hud.read_latest_route(ev_file, st_file)
+    idle = hud.read_latest_route(ev_file, st_file, tmp_path / "offline_mode.json")
     assert idle["target"] == "idle"
     assert idle["where"] == "IDLE"
 
@@ -4011,7 +4080,7 @@ def test_router_hud_overlay_read_latest_route_and_cli_once(tmp_path: Path) -> No
         + json.dumps({"target": "colab", "gpu": "L4", "model": "Colab L4 VM stopped", "status": "stopped"}) + "\n",
         encoding="utf-8",
     )
-    info = hud.read_latest_route(ev_file, st_file)
+    info = hud.read_latest_route(ev_file, st_file, tmp_path / "offline_mode.json")
     assert info["target"] == "colab"
     assert info["where"] == "L4"
     assert info["text"] == "colab-ollama qwen3-coder:30b"
@@ -4021,7 +4090,7 @@ def test_router_hud_overlay_read_latest_route_and_cli_once(tmp_path: Path) -> No
         json.dumps({"target": "local", "port": 11435, "model": "ollama-fast/qwen3.5:4b", "status": "ok"}) + "\n",
         encoding="utf-8",
     )
-    local_info = hud.read_latest_route(ev_file, st_file)
+    local_info = hud.read_latest_route(ev_file, st_file, tmp_path / "offline_mode.json")
     assert local_info["target"] == "local"
     assert local_info["where"] == ":11435"
     assert local_info["text"] == "ollama-fast qwen3.5:4b"
@@ -4031,6 +4100,108 @@ def test_router_hud_overlay_read_latest_route_and_cli_once(tmp_path: Path) -> No
     assert res.returncode == 0
     parsed = json.loads(res.stdout)
     assert "where" in parsed and "text" in parsed
+
+
+def _load_offline():
+    spec = importlib.util.spec_from_file_location("offline_mode_test", str(OFFLINE_PATH))
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_offline_pick_route_prefers_colab_then_fast_then_cpu() -> None:
+    off = _load_offline()
+    served = {
+        11436: {"qwen3-coder:30b"},
+        11435: {"qwen3.5:4b"},
+        11434: {"huihui_ai/qwen3.5-abliterated:9b"},
+    }
+    route = off.pick_route(lambda port: served.get(port))
+    assert route["target"] == "colab"
+    assert route["model"] == "colab-ollama/qwen3-coder:30b"
+    assert route["base_url"] == "http://127.0.0.1:11436/v1"
+
+    served.pop(11436)
+    route = off.pick_route(lambda port: served.get(port))
+    assert route["model"] == "ollama-fast/qwen3.5:4b" and route["port"] == 11435
+
+    served.pop(11435)
+    route = off.pick_route(lambda port: served.get(port))
+    assert route["model"] == "ollama/huihui_ai/qwen3.5-abliterated:9b" and route["target"] == "local"
+
+    # Colab up but model not pulled yet -> devstral fallback; nothing reachable -> None
+    assert off.pick_route(lambda p: {"devstral:24b"} if p == 11436 else None)["model"] == "colab-ollama/devstral:24b"
+    assert off.pick_route(lambda p: None) is None
+
+
+def test_offline_agent_and_terminal_commands(tmp_path: Path) -> None:
+    off = _load_offline()
+    route = {"model": "colab-ollama/qwen3-coder:30b", "model_name": "qwen3-coder:30b",
+             "base_url": "http://127.0.0.1:11436/v1"}
+    argv = off.build_agent_argv(route, tmp_path, opencode_bin="/x/opencode")
+    assert argv[0] == "env"
+    assert json.loads(argv[1].split("=", 1)[1]) == {"model": "colab-ollama/qwen3-coder:30b"}
+    assert argv[2:4] == ["/x/opencode", "--standalone"]
+    assert "--prompt" in argv and argv[-1] == str(tmp_path)
+    assert "AGENTS.md" in argv[argv.index("--prompt") + 1]
+
+    resumed = off.build_agent_argv(route, tmp_path, resume=True, opencode_bin="/x/opencode")
+    assert "--continue" in resumed and "--prompt" not in resumed
+
+    sdk = off.build_agent_argv(route, tmp_path, use_sdk=True)
+    assert "sdk-repl" in sdk and "qwen3-coder:30b" in sdk and "http://127.0.0.1:11436/v1" in sdk
+
+    term = off.build_terminal_argv(argv, tmp_path, which=lambda n: "/usr/bin/" + n if n == "gnome-terminal" else None)
+    assert term[0] == "gnome-terminal" and "--" in term and term[-len(argv):] == argv
+    inline = off.build_terminal_argv(argv, tmp_path, which=lambda n: None)
+    assert inline[0] == "bash" and inline[-len(argv):] == argv
+
+
+def test_offline_toggle_state_events_and_widget(tmp_path: Path, monkeypatch) -> None:
+    off = _load_offline()
+    state_f = tmp_path / "offline_mode.json"
+    events_f = tmp_path / "router_events.jsonl"
+    monkeypatch.setattr(off, "OFFLINE_STATE_FILE", state_f)
+    monkeypatch.setattr(off, "ROUTER_EVENTS_FILE", events_f)
+    monkeypatch.setattr(off, "_notify", lambda *a, **k: None)
+    monkeypatch.setattr(off, "probe_ollama", lambda port, timeout=1.5: {"qwen3.5:4b"} if port == 11435 else None)
+    # default args captured at def time -> rebind helpers to temp paths
+    monkeypatch.setattr(off, "load_state", lambda path=state_f: json.loads(path.read_text()) if path.is_file() else {})
+    real_save, real_append = off.save_state, off.append_router_event
+    monkeypatch.setattr(off, "save_state", lambda st, path=state_f: real_save(st, path))
+    monkeypatch.setattr(off, "append_router_event", lambda ev, path=events_f: real_append(ev, path))
+    monkeypatch.setattr(off, "pick_route", lambda: {
+        "target": "local", "provider": "ollama-fast", "port": 11435, "model": "ollama-fast/qwen3.5:4b",
+        "model_name": "qwen3.5:4b", "base_url": "http://127.0.0.1:11435/v1"})
+
+    assert off.main(["toggle", str(tmp_path), "--dry-run"]) == 0
+    st = json.loads(state_f.read_text())
+    assert st["enabled"] is True and st["model"] == "ollama-fast/qwen3.5:4b" and st["workdir"] == str(tmp_path)
+    assert oct(state_f.stat().st_mode & 0o777) == "0o600"
+    ev = json.loads(events_f.read_text().strip().splitlines()[-1])
+    assert ev["status"] == "offline" and ev["target"] == "local" and ev["model"] == "ollama-fast/qwen3.5:4b"
+
+    spec = importlib.util.spec_from_file_location("router_hud_overlay_offline_test", str(HUD_PATH))
+    hud = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hud)
+    info = hud.read_latest_route(events_f, tmp_path / "none.json", state_f)
+    assert info["where"] == "OFFLINE" and info["text"] == "ollama-fast qwen3.5:4b" and info["color"] == "#e5484d"
+    assert hud.offline_command("toggle")[-1] == "toggle"
+
+    assert off.main(["toggle"]) == 0  # second toggle -> off
+    assert json.loads(state_f.read_text())["enabled"] is False
+    info = hud.read_latest_route(events_f, tmp_path / "none.json", state_f)
+    assert info["target"] == "local" and info["where"] == ":11435"
+
+
+def test_setup_installs_offline_mode_toggle() -> None:
+    text = SETUP_SH_PATH.read_text(encoding="utf-8")
+    assert 'OFFLINE_BIN="$HOME_DIR/.local/bin/agy-offline"' in text
+    assert "Exec=$OFFLINE_BIN toggle" in text
+    assert "offline_mode.py" in text
+    rule = ROUTER_RULE_PATH.read_text(encoding="utf-8")
+    assert "Offline Mode" in rule and "agy-offline" in rule
 ```
 <!-- END FILE: tests/test_hybrid_colab_workflow.py -->
 
@@ -4249,7 +4420,7 @@ if __name__ == "__main__":
 
 - **Repository Path:** `scripts/router_hud_overlay.py`
 - **Installed / Runtime Location:** `~/.gemini/router_hud_overlay.py` (`~/.local/bin/model-router-hud` + `~/.config/autostart/model-router-hud.desktop`)
-- **Size:** `391` lines (`13,389` bytes)
+- **Size:** `460` lines (`16,315` bytes)
 
 <!-- BEGIN FILE: scripts/router_hud_overlay.py -->
 ```python
@@ -4263,6 +4434,10 @@ Designed for Ubuntu / Zorin OS (native GTK3, borderless, zero focus-steal,
 taskbar-hidden, SIGHUP-safe) with automatic Tkinter fallback. System notification
 popups display cleanly over top of it. Polls ~/.gemini/router_events.jsonl by
 mtime (~0% idle CPU, 0 LLM tokens).
+
+Offline Mode toggle (right-click menu or double-click): when Antigravity quota and
+AI credits are exhausted, opens a Local/Colab OpenCode agent on the current project
+via offline_mode.py and shows `OFFLINE <model>` in red.
 """
 
 from __future__ import annotations
@@ -4280,18 +4455,53 @@ EVENTS_FILE = Path.home() / ".gemini" / "router_events.jsonl"
 STATE_FILE = Path.home() / ".gemini" / "colab_ollama_state.json"
 PID_FILE = Path.home() / ".gemini" / "router_hud.pid"
 COLAB_GPU_BIN = Path.home() / ".local" / "bin" / "colab-gpu"
+OFFLINE_STATE_FILE = Path.home() / ".gemini" / "offline_mode.json"
+OFFLINE_BIN = Path.home() / ".local" / "bin" / "agy-offline"
+OFFLINE_SCRIPT = Path(__file__).resolve().with_name("offline_mode.py")
 
 TARGET_COLORS = {
     "antigravity": "#6c8cff",
     "colab": "#f5a524",
     "local": "#22c58b",
     "idle": "#6c768c",
+    "offline": "#e5484d",
 }
+
+
+def read_offline_state(offline_file: Path = OFFLINE_STATE_FILE) -> dict[str, Any]:
+    """Return the Offline Mode state written by offline_mode.py ({} if absent/invalid)."""
+    try:
+        raw = json.loads(offline_file.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def offline_command(action: str) -> list[str]:
+    """argv for offline_mode.py on|off|toggle|launch (installed bin preferred)."""
+    if action not in ("on", "off", "toggle", "launch"):
+        raise ValueError(action)
+    if OFFLINE_BIN.is_file():
+        return [str(OFFLINE_BIN), action]
+    return [sys.executable, str(OFFLINE_SCRIPT), action]
+
+
+def run_offline(action: str) -> None:
+    try:
+        subprocess.Popen(
+            offline_command(action),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        pass
 
 
 def read_latest_route(
     events_file: Path = EVENTS_FILE,
     state_file: Path = STATE_FILE,
+    offline_file: Path = OFFLINE_STATE_FILE,
 ) -> dict[str, Any]:
     """Return a minimal dict describing the latest active route for the corner widget."""
     latest: dict[str, Any] | None = None
@@ -4324,6 +4534,17 @@ def read_latest_route(
         except Exception:
             pass
 
+    offline = read_offline_state(offline_file)
+    if offline.get("enabled"):
+        return {
+            "target": "offline",
+            "where": "OFFLINE",
+            "text": str(offline.get("model") or "local/colab").strip().replace("/", " "),
+            "color": TARGET_COLORS["offline"],
+            "colab_gpu": colab_gpu,
+            "offline": True,
+        }
+
     if not latest:
         return {
             "target": "idle",
@@ -4334,7 +4555,7 @@ def read_latest_route(
         }
 
     target = str(latest.get("target") or "antigravity").lower()
-    if target not in TARGET_COLORS:
+    if target not in TARGET_COLORS or target == "offline":
         target = "antigravity"
 
     model = str(latest.get("model") or "unknown").strip().replace("/", " ")
@@ -4469,9 +4690,10 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
         try:
             mt = EVENTS_FILE.stat().st_mtime_ns if EVENTS_FILE.is_file() else 0
             st_mt = STATE_FILE.stat().st_mtime_ns if STATE_FILE.is_file() else 0
-            sig = (mt, st_mt)
+            off_mt = OFFLINE_STATE_FILE.stat().st_mtime_ns if OFFLINE_STATE_FILE.is_file() else 0
+            sig = (mt, st_mt, off_mt)
         except OSError:
-            sig = (0, 0)
+            sig = (0, 0, 0)
         if not force and sig == state_ctx["sig"]:
             return True
         state_ctx["sig"] = sig
@@ -4493,12 +4715,29 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
         return False
 
     def on_click(_w, event):
+        if event.button == 1 and event.type == Gdk.EventType._2BUTTON_PRESS:
+            # Double-click = Offline Mode toggle (Local/Colab when Antigravity quota is out)
+            run_offline("toggle")
+            state_ctx["pinned"] = True
+            GLib.idle_add(position_above_clock)
+            return True
         if event.button == 1:
             state_ctx["pinned"] = False
             win.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
             return True
         if event.button == 3:
             menu = Gtk.Menu()
+
+            offline_on = bool(read_offline_state().get("enabled"))
+            mi_off = Gtk.CheckMenuItem(label="Offline Mode (Local/Colab)")
+            mi_off.set_active(offline_on)
+            mi_off.connect("toggled", lambda item: run_offline("on" if item.get_active() else "off"))
+            menu.append(mi_off)
+            if offline_on:
+                mi_open = Gtk.MenuItem(label="Open Offline Terminal")
+                mi_open.connect("activate", lambda _m: run_offline("launch"))
+                menu.append(mi_open)
+            menu.append(Gtk.SeparatorMenuItem())
 
             mi_hide = Gtk.MenuItem(label="Hide for 15s")
             def _hide_temp(_m):
@@ -4604,6 +4843,7 @@ def _run_tk(margin_x: int, margin_y: int, keep_above: bool) -> int:
         root.after(1000, poll)
 
     root.bind("<Button-3>", lambda _e: root.destroy())
+    root.bind("<Double-Button-1>", lambda _e: run_offline("toggle"))
     _write_pid()
     poll()
     try:
@@ -4647,7 +4887,458 @@ if __name__ == "__main__":
 ```
 <!-- END FILE: scripts/router_hud_overlay.py -->
 
-### 6.10 Generated Configuration Templates & Custom Skill
+### 6.10 Offline Mode Toggle — Continue on Local/Colab When Antigravity Quota Is Exhausted (`scripts/offline_mode.py`)
+
+- **Repository Path:** `scripts/offline_mode.py`
+- **Installed / Runtime Location:** `~/.gemini/offline_mode.py` (`~/.local/bin/agy-offline` + `~/.local/share/applications/agy-offline.desktop`)
+- **Size:** `440` lines (`16,633` bytes)
+
+<!-- BEGIN FILE: scripts/offline_mode.py -->
+```python
+#!/usr/bin/env python3
+"""Antigravity Offline Mode — keep working on Antigravity projects with Local / Colab models.
+
+When the Antigravity App reports "individual quota reached … upgrade / top up"
+(cloud quota and AI credits exhausted), the App chat itself cannot be pointed at
+local Ollama or Colab models (App BYOK accepts Gemini API keys only). This tool
+is the sanctioned fallback: it flips an "Offline Mode" toggle that
+
+  1. auto-picks the best reachable backend
+       Colab GPU  colab-ollama/qwen3-coder:30b  (:11436, L4 / A100)
+       Local fast ollama-fast/qwen3.5:4b        (:11435)
+       Local CPU  ollama/huihui_ai/qwen3.5-abliterated:9b (:11434)
+  2. opens a terminal running OpenCode (or the Antigravity Python SDK with
+     `--sdk`) on your current Antigravity project — AGENTS.md / HANDOFF.md are
+     read natively so the project context carries over, and
+  3. shows "OFFLINE <model>" on the lower-right Model Router widget.
+
+It never touches Antigravity auth, quota, or credentials, and reads no secrets.
+
+Usage:
+  agy-offline toggle            # on <-> off (what the widget / desktop icon call)
+  agy-offline on [WORKDIR]      # enable + launch terminal agent
+  agy-offline on --colab l4     # start Colab L4 first (colab-gpu l4), then launch
+  agy-offline on --sdk          # Antigravity SDK REPL instead of OpenCode
+  agy-offline launch            # re-open the terminal agent (stays enabled)
+  agy-offline off               # disable (widget returns to normal routing)
+  agy-offline status            # JSON status (enabled, model, reachable backends)
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable
+
+HOME = Path.home()
+GEMINI_DIR = HOME / ".gemini"
+OFFLINE_STATE_FILE = GEMINI_DIR / "offline_mode.json"
+ROUTER_EVENTS_FILE = GEMINI_DIR / "router_events.jsonl"
+COLAB_STATE_FILE = GEMINI_DIR / "colab_ollama_state.json"
+COLAB_GPU_BIN = HOME / ".local" / "bin" / "colab-gpu"
+MAX_EVENTS = 300  # same cap as router_telemetry_hook.py
+
+OFFLINE_COLOR = "#e5484d"
+TERMINAL_TITLE = "Antigravity Offline (Local/Colab)"
+
+# Ordered best -> fallback. Each backend lists preferred models in order.
+BACKENDS: list[dict[str, Any]] = [
+    {
+        "target": "colab",
+        "provider": "colab-ollama",
+        "port": 11436,
+        "models": ["qwen3-coder:30b", "devstral:24b"],
+    },
+    {
+        "target": "local",
+        "provider": "ollama-fast",
+        "port": 11435,
+        "models": ["qwen3.5:4b"],
+    },
+    {
+        "target": "local",
+        "provider": "ollama",
+        "port": 11434,
+        "models": [
+            "huihui_ai/qwen3.5-abliterated:9b",
+            "huihui_ai/qwen3-abliterated:30b",
+            "qwen3-coder:30b",
+            "devstral:24b",
+        ],
+    },
+]
+VALID_COLAB_TIERS = ("l4", "a100")
+
+DEFAULT_PROMPT = (
+    "Antigravity cloud quota is exhausted, so you are now the Offline Mode builder for this "
+    "Antigravity project. Read AGENTS.md and HANDOFF.md (if present) and follow their rules. "
+    "Summarize the current project state and any PENDING queue items in at most 6 bullets, "
+    "then wait for my instructions. Never read or print .env files, secrets, or API keys. "
+    "When you finish a task, record status and verification results in HANDOFF.md."
+)
+
+Probe = Callable[[int], "set[str] | None"]
+
+
+# --------------------------------------------------------------------------- probing
+def _now_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def probe_ollama(port: int, timeout: float = 1.5) -> set[str] | None:
+    """Return the set of model names served on 127.0.0.1:<port>, or None if unreachable."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/tags", timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8") or "{}")
+    except Exception:
+        return None
+    names: set[str] = set()
+    for m in data.get("models", []) if isinstance(data, dict) else []:
+        if isinstance(m, dict):
+            for key in ("name", "model"):
+                val = m.get(key)
+                if isinstance(val, str) and val:
+                    names.add(val)
+                    if val.endswith(":latest"):
+                        names.add(val[: -len(":latest")])
+    return names
+
+
+def _colab_gpu() -> str | None:
+    try:
+        raw = json.loads(COLAB_STATE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    sessions = raw.get("sessions") if isinstance(raw.get("sessions"), dict) else {"ollama-coder": raw}
+    for sess in sessions.values():
+        if isinstance(sess, dict) and sess.get("gpu"):
+            return str(sess["gpu"]).upper()
+    return None
+
+
+def pick_route(probe: Probe = probe_ollama) -> dict[str, Any] | None:
+    """Pick the best reachable backend + model (Colab GPU > local fast > local CPU)."""
+    for backend in BACKENDS:
+        served = probe(int(backend["port"]))
+        if served is None:
+            continue
+        for model in backend["models"]:
+            if model in served:
+                route = {
+                    "target": backend["target"],
+                    "provider": backend["provider"],
+                    "port": backend["port"],
+                    "model": f"{backend['provider']}/{model}",
+                    "model_name": model,
+                    "base_url": f"http://127.0.0.1:{backend['port']}/v1",
+                }
+                if backend["target"] == "colab":
+                    route["gpu"] = _colab_gpu() or "L4"
+                return route
+    return None
+
+
+# --------------------------------------------------------------------------- state
+def load_state(path: Path = OFFLINE_STATE_FILE) -> dict[str, Any]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except Exception:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def save_state(state: dict[str, Any], path: Path = OFFLINE_STATE_FILE) -> None:
+    _atomic_write(path, json.dumps(state, indent=2) + "\n")
+
+
+def append_router_event(event: dict[str, Any], path: Path = ROUTER_EVENTS_FILE) -> None:
+    """Append one event to the router events log read by the lower-right widget."""
+    lines: list[str] = []
+    if path.is_file():
+        try:
+            lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        except OSError:
+            lines = []
+    lines.append(json.dumps(event, separators=(",", ":")))
+    _atomic_write(path, "\n".join(lines[-MAX_EVENTS:]) + "\n")
+
+
+def resolve_workdir(arg: str | None, state: dict[str, Any]) -> Path:
+    candidates = [arg, state.get("workdir"), os.environ.get("AGY_OFFLINE_WORKDIR")]
+    candidates += [str(HOME / "grainbelter-x402-extract-mcp"), str(HOME)]
+    for cand in candidates:
+        if cand:
+            p = Path(cand).expanduser()
+            if p.is_dir():
+                return p.resolve()
+    return HOME
+
+
+# --------------------------------------------------------------------------- commands
+def find_opencode() -> str | None:
+    found = shutil.which("opencode")
+    if found:
+        return found
+    fallback = HOME / ".opencode" / "bin" / "opencode"
+    return str(fallback) if fallback.is_file() else None
+
+
+def build_agent_argv(
+    route: dict[str, Any],
+    workdir: Path,
+    prompt: str = DEFAULT_PROMPT,
+    use_sdk: bool = False,
+    resume: bool = False,
+    opencode_bin: str | None = None,
+) -> list[str]:
+    """Return the argv for the interactive offline agent (run inside a terminal)."""
+    if use_sdk:
+        return [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "sdk-repl",
+            "--model",
+            str(route["model_name"]),
+            "--base-url",
+            str(route["base_url"]),
+            "--workdir",
+            str(workdir),
+        ]
+    oc = opencode_bin or find_opencode()
+    if not oc:
+        raise FileNotFoundError("opencode not found (expected on PATH or ~/.opencode/bin/opencode)")
+    # OPENCODE_CONFIG_CONTENT is merged over the global/project opencode.json, so the
+    # TUI starts on the auto-picked provider/model without touching any config file.
+    # --standalone is required: the shared background service ignores client env vars.
+    argv = ["env", "OPENCODE_CONFIG_CONTENT=" + json.dumps({"model": route["model"]}), oc, "--standalone"]
+    if resume:
+        argv.append("--continue")
+    else:
+        argv += ["--prompt", prompt]
+    argv.append(str(workdir))
+    return argv
+
+
+def build_terminal_argv(
+    agent_argv: list[str],
+    workdir: Path,
+    which: Callable[[str], str | None] = shutil.which,
+) -> list[str]:
+    """Wrap agent argv in the first available terminal emulator (shell stays open after exit)."""
+    banner = (
+        'printf "\\033[1;31m● OFFLINE MODE\\033[0m  Antigravity quota exhausted -> %s\\n\\n" "$AGY_OFFLINE_MODEL"; '
+    )
+    inner = [
+        "bash",
+        "-lc",
+        'cd -- "$1" && shift && ' + banner + '"$@"; '
+        'echo; echo "[agy-offline] agent exited — shell left open (run: agy-offline launch)"; exec bash -l',
+        "_",
+        str(workdir),
+        *agent_argv,
+    ]
+    if which("gnome-terminal"):
+        return ["gnome-terminal", f"--title={TERMINAL_TITLE}", f"--working-directory={workdir}", "--", *inner]
+    if which("xfce4-terminal"):
+        return ["xfce4-terminal", f"--title={TERMINAL_TITLE}", f"--working-directory={workdir}", "-x", *inner]
+    if which("konsole"):
+        return ["konsole", "--workdir", str(workdir), "-e", *inner]
+    if which("x-terminal-emulator"):
+        return ["x-terminal-emulator", "-e", *inner]
+    if which("xterm"):
+        return ["xterm", "-T", TERMINAL_TITLE, "-e", *inner]
+    return inner
+
+
+def _notify(summary: str, body: str = "") -> None:
+    if shutil.which("notify-send"):
+        try:
+            subprocess.Popen(
+                ["notify-send", "-a", "Antigravity Offline", summary, body],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            pass
+
+
+def start_colab(tier: str) -> None:
+    tier = tier.lower()
+    if tier not in VALID_COLAB_TIERS:
+        raise ValueError(f"Invalid Colab tier {tier!r}; use one of {VALID_COLAB_TIERS}")
+    if not COLAB_GPU_BIN.is_file():
+        raise FileNotFoundError(f"{COLAB_GPU_BIN} not found — run scripts/setup_tinyoffice.sh first")
+    subprocess.run([str(COLAB_GPU_BIN), tier], check=False)
+
+
+def cmd_launch(args: argparse.Namespace) -> int:
+    state = load_state()
+    if getattr(args, "colab", None):
+        start_colab(args.colab)
+    route = pick_route()
+    if route is None:
+        msg = (
+            "No local/Colab model reachable. Start one with `colab-gpu l4` (Colab GPU) "
+            "or `ollama serve` (local), then retry."
+        )
+        print(f"[agy-offline] {msg}", file=sys.stderr)
+        _notify("Offline Mode: no model reachable", msg)
+        return 2
+    workdir = resolve_workdir(getattr(args, "workdir", None), state)
+    use_sdk = bool(getattr(args, "sdk", False))
+    agent_argv = build_agent_argv(
+        route,
+        workdir,
+        prompt=getattr(args, "prompt", None) or DEFAULT_PROMPT,
+        use_sdk=use_sdk,
+        resume=bool(getattr(args, "resume", False)),
+    )
+    state.update(
+        {
+            "enabled": True,
+            "target": route["target"],
+            "model": route["model"],
+            "port": route["port"],
+            "gpu": route.get("gpu"),
+            "harness": "antigravity-sdk" if use_sdk else "opencode",
+            "workdir": str(workdir),
+            "ts": time.time(),
+        }
+    )
+    save_state(state)
+    append_router_event(
+        {
+            "ts": _now_iso(),
+            "target": route["target"],
+            "model": route["model"],
+            "port": route["port"],
+            "gpu": route.get("gpu"),
+            "status": "offline",
+            "source": "agy-offline",
+        }
+    )
+    term_argv = build_terminal_argv(agent_argv, workdir)
+    if getattr(args, "dry_run", False):
+        print(json.dumps({"route": route, "workdir": str(workdir), "argv": term_argv}, indent=2))
+        return 0
+    env = dict(os.environ, AGY_OFFLINE_MODEL=route["model"])
+    env["PATH"] = f"{HOME}/.local/bin:{HOME}/.opencode/bin:" + env.get("PATH", "")
+    if term_argv and term_argv[0] == "bash":  # no GUI terminal: run inline
+        return subprocess.call(term_argv, env=env, cwd=str(workdir))
+    subprocess.Popen(term_argv, env=env, cwd=str(workdir), start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _notify("Offline Mode ON", f"{route['model']} in {workdir}")
+    print(f"[agy-offline] ON -> {route['model']} ({route['target']}) in {workdir}")
+    return 0
+
+
+def cmd_off(_args: argparse.Namespace) -> int:
+    state = load_state()
+    state["enabled"] = False
+    state["ts"] = time.time()
+    save_state(state)
+    _notify("Offline Mode OFF", "Widget back to normal Antigravity routing")
+    print("[agy-offline] OFF")
+    return 0
+
+
+def cmd_status(_args: argparse.Namespace) -> int:
+    state = load_state()
+    reach = {str(b["port"]): probe_ollama(int(b["port"])) is not None for b in BACKENDS}
+    print(json.dumps({"enabled": bool(state.get("enabled")), "state": state, "reachable": reach}, indent=2))
+    return 0
+
+
+def cmd_sdk_repl(args: argparse.Namespace) -> int:
+    """Interactive Antigravity SDK agent backed by a local OpenAI-compatible Ollama endpoint."""
+    try:
+        from google.antigravity import LocalOpenAIAgentConfig  # type: ignore[import-not-found]
+        from google.antigravity.utils.interactive import run_interactive_loop  # type: ignore[import-not-found]
+    except ImportError:
+        print(
+            "[agy-offline] Antigravity SDK not installed. Install with:\n"
+            "  ~/.gemini/mcp-venv/bin/python -m pip install google-antigravity\n"
+            "or use the default OpenCode harness (agy-offline launch).",
+            file=sys.stderr,
+        )
+        return 3
+    config = LocalOpenAIAgentConfig(
+        model=args.model,
+        base_url=args.base_url,
+        workspaces=[args.workdir],
+    ).lightweight()
+    result = run_interactive_loop(config)
+    if hasattr(result, "__await__"):
+        import asyncio
+
+        asyncio.run(result)  # type: ignore[arg-type]
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Antigravity Offline Mode (Local/Colab fallback).")
+    sub = parser.add_subparsers(dest="cmd")
+
+    def add_launch_opts(p: argparse.ArgumentParser) -> None:
+        p.add_argument("workdir", nargs="?", help="Project directory (default: last used / repo / $HOME)")
+        p.add_argument("--colab", choices=VALID_COLAB_TIERS, help="Start Colab GPU first (colab-gpu l4|a100)")
+        p.add_argument("--sdk", action="store_true", help="Use Antigravity Python SDK REPL instead of OpenCode")
+        p.add_argument("--resume", action="store_true", help="Continue the last OpenCode session")
+        p.add_argument("--prompt", help="Custom first prompt for the agent")
+        p.add_argument("--dry-run", action="store_true", help="Print route + command without launching")
+
+    for name in ("on", "toggle", "launch"):
+        add_launch_opts(sub.add_parser(name))
+    sub.add_parser("off")
+    sub.add_parser("status")
+    sdk = sub.add_parser("sdk-repl")
+    sdk.add_argument("--model", required=True)
+    sdk.add_argument("--base-url", required=True)
+    sdk.add_argument("--workdir", default=str(HOME))
+
+    args = parser.parse_args(argv)
+    cmd = args.cmd or "status"
+    if cmd in ("on", "launch"):
+        return cmd_launch(args)
+    if cmd == "toggle":
+        return cmd_off(args) if load_state().get("enabled") else cmd_launch(args)
+    if cmd == "off":
+        return cmd_off(args)
+    if cmd == "sdk-repl":
+        return cmd_sdk_repl(args)
+    return cmd_status(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+<!-- END FILE: scripts/offline_mode.py -->
+
+### 6.11 Generated Configuration Templates & Custom Skill
 
 > Replace `<USER>` with your Linux username (e.g., `tim` on `TinyOffice`). `scripts/setup_tinyoffice.sh` generates and merges all of these automatically with `0600` permissions on JSON configs and `.bak.orig` backups.
 

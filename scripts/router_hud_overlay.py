@@ -8,6 +8,10 @@ Designed for Ubuntu / Zorin OS (native GTK3, borderless, zero focus-steal,
 taskbar-hidden, SIGHUP-safe) with automatic Tkinter fallback. System notification
 popups display cleanly over top of it. Polls ~/.gemini/router_events.jsonl by
 mtime (~0% idle CPU, 0 LLM tokens).
+
+Offline Mode toggle (right-click menu or double-click): when Antigravity quota and
+AI credits are exhausted, opens a Local/Colab OpenCode agent on the current project
+via offline_mode.py and shows `OFFLINE <model>` in red.
 """
 
 from __future__ import annotations
@@ -25,18 +29,53 @@ EVENTS_FILE = Path.home() / ".gemini" / "router_events.jsonl"
 STATE_FILE = Path.home() / ".gemini" / "colab_ollama_state.json"
 PID_FILE = Path.home() / ".gemini" / "router_hud.pid"
 COLAB_GPU_BIN = Path.home() / ".local" / "bin" / "colab-gpu"
+OFFLINE_STATE_FILE = Path.home() / ".gemini" / "offline_mode.json"
+OFFLINE_BIN = Path.home() / ".local" / "bin" / "agy-offline"
+OFFLINE_SCRIPT = Path(__file__).resolve().with_name("offline_mode.py")
 
 TARGET_COLORS = {
     "antigravity": "#6c8cff",
     "colab": "#f5a524",
     "local": "#22c58b",
     "idle": "#6c768c",
+    "offline": "#e5484d",
 }
+
+
+def read_offline_state(offline_file: Path = OFFLINE_STATE_FILE) -> dict[str, Any]:
+    """Return the Offline Mode state written by offline_mode.py ({} if absent/invalid)."""
+    try:
+        raw = json.loads(offline_file.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def offline_command(action: str) -> list[str]:
+    """argv for offline_mode.py on|off|toggle|launch (installed bin preferred)."""
+    if action not in ("on", "off", "toggle", "launch"):
+        raise ValueError(action)
+    if OFFLINE_BIN.is_file():
+        return [str(OFFLINE_BIN), action]
+    return [sys.executable, str(OFFLINE_SCRIPT), action]
+
+
+def run_offline(action: str) -> None:
+    try:
+        subprocess.Popen(
+            offline_command(action),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        pass
 
 
 def read_latest_route(
     events_file: Path = EVENTS_FILE,
     state_file: Path = STATE_FILE,
+    offline_file: Path = OFFLINE_STATE_FILE,
 ) -> dict[str, Any]:
     """Return a minimal dict describing the latest active route for the corner widget."""
     latest: dict[str, Any] | None = None
@@ -69,6 +108,17 @@ def read_latest_route(
         except Exception:
             pass
 
+    offline = read_offline_state(offline_file)
+    if offline.get("enabled"):
+        return {
+            "target": "offline",
+            "where": "OFFLINE",
+            "text": str(offline.get("model") or "local/colab").strip().replace("/", " "),
+            "color": TARGET_COLORS["offline"],
+            "colab_gpu": colab_gpu,
+            "offline": True,
+        }
+
     if not latest:
         return {
             "target": "idle",
@@ -79,7 +129,7 @@ def read_latest_route(
         }
 
     target = str(latest.get("target") or "antigravity").lower()
-    if target not in TARGET_COLORS:
+    if target not in TARGET_COLORS or target == "offline":
         target = "antigravity"
 
     model = str(latest.get("model") or "unknown").strip().replace("/", " ")
@@ -214,9 +264,10 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
         try:
             mt = EVENTS_FILE.stat().st_mtime_ns if EVENTS_FILE.is_file() else 0
             st_mt = STATE_FILE.stat().st_mtime_ns if STATE_FILE.is_file() else 0
-            sig = (mt, st_mt)
+            off_mt = OFFLINE_STATE_FILE.stat().st_mtime_ns if OFFLINE_STATE_FILE.is_file() else 0
+            sig = (mt, st_mt, off_mt)
         except OSError:
-            sig = (0, 0)
+            sig = (0, 0, 0)
         if not force and sig == state_ctx["sig"]:
             return True
         state_ctx["sig"] = sig
@@ -238,12 +289,29 @@ def _run_gtk(margin_x: int, margin_y: int, keep_above: bool) -> int:
         return False
 
     def on_click(_w, event):
+        if event.button == 1 and event.type == Gdk.EventType._2BUTTON_PRESS:
+            # Double-click = Offline Mode toggle (Local/Colab when Antigravity quota is out)
+            run_offline("toggle")
+            state_ctx["pinned"] = True
+            GLib.idle_add(position_above_clock)
+            return True
         if event.button == 1:
             state_ctx["pinned"] = False
             win.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
             return True
         if event.button == 3:
             menu = Gtk.Menu()
+
+            offline_on = bool(read_offline_state().get("enabled"))
+            mi_off = Gtk.CheckMenuItem(label="Offline Mode (Local/Colab)")
+            mi_off.set_active(offline_on)
+            mi_off.connect("toggled", lambda item: run_offline("on" if item.get_active() else "off"))
+            menu.append(mi_off)
+            if offline_on:
+                mi_open = Gtk.MenuItem(label="Open Offline Terminal")
+                mi_open.connect("activate", lambda _m: run_offline("launch"))
+                menu.append(mi_open)
+            menu.append(Gtk.SeparatorMenuItem())
 
             mi_hide = Gtk.MenuItem(label="Hide for 15s")
             def _hide_temp(_m):
@@ -349,6 +417,7 @@ def _run_tk(margin_x: int, margin_y: int, keep_above: bool) -> int:
         root.after(1000, poll)
 
     root.bind("<Button-3>", lambda _e: root.destroy())
+    root.bind("<Double-Button-1>", lambda _e: run_offline("toggle"))
     _write_pid()
     poll()
     try:

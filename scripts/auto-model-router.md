@@ -28,3 +28,7 @@ You are paired with the `opencode-local-coder` MCP server (`get_usage_and_budget
    - **Strict GPU validation:** Only pass valid tiers (`T4`, `L4`, `A100`, `G4`, `H100`) — unrecognized values silently fall back to `A100` in `colab`.
    - **No blind `--high-mem`:** Only use `--high-mem` on `T4`/`A100` when memory strictly requires it (+19% CU burn).
    - **Non-interactive safety:** Never run `colab repl`, bare `colab ssh`, `colab auth`, or `colab drivemount` from an automated agent; check `colab usage` periodically during long sprints.
+5. **Offline Mode (Antigravity quota + AI credits exhausted):**
+   - When the App shows "individual quota reached — upgrade / top up", Antigravity itself can no longer respond or route (App BYOK accepts Gemini API keys only, so the App chat cannot switch to Ollama/Colab).
+   - The user continues via the desktop **Offline Mode** toggle (double-click the lower-right widget, right-click → *Offline Mode (Local/Colab)*, the *Antigravity Offline Mode* desktop icon, or `agy-offline on [--colab l4|a100] [--sdk]`). It auto-picks Colab `qwen3-coder:30b` (:11436) → `ollama-fast/qwen3.5:4b` (:11435) → local CPU (:11434), opens OpenCode on the project (reads `AGENTS.md`/`HANDOFF.md`), and the widget shows `OFFLINE <model>`.
+   - When Antigravity resumes after Offline Mode was used, read `HANDOFF.md` and `git log` first to pick up work done offline, review it, then `agy-offline off`.

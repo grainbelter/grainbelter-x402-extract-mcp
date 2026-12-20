@@ -1,9 +1,9 @@
 # Tandem Session Handoff (`HANDOFF.md`)
 
-- **Last Updated By:** Antigravity + Triad Start Collaboration (Round 1 Audit -> Hardening)
+- **Last Updated By:** Antigravity (Offline Mode desktop toggle)
 - **Active Branch:** `feat/hybrid-antigravity-colab-workflow`
 - **Colab GPU Backend:** Idle (`L4` default / `A100` on-demand on `:11436`; run `stop_colab_ollama` when done)
-- **Last Passing Check:** `/opt/pipx/bin/pytest -v tests/test_hybrid_colab_workflow.py` (`27 passed in 3.06s`), `bash -n scripts/setup_tinyoffice.sh`, `py_compile`, live stdio MCP JSON-RPC (`6/6` tools)
+- **Last Passing Check:** `~/.gemini/mcp-venv/bin/python -m pytest tests/test_hybrid_colab_workflow.py -q` (`34 passed`), `bash -n scripts/setup_tinyoffice.sh`, `python3 -m py_compile scripts/*.py`, `agy-offline on --dry-run` against a fake `:11435` Ollama, rebuild reference `10/10` files verbatim
 
 ---
 
@@ -15,7 +15,9 @@
   - `scripts/setup_tinyoffice.sh` — Idempotent Linux (Ubuntu/Zorin OS) installer with injection-safe `colab-gpu-terminal` launcher, `/tmp` `WORKDIR` guard, `.bak.orig` preservation, strict JSON merge (never wipes on `JSONDecodeError`), `0600` config permissions, no silent `keyrings.alt` plaintext keyring downgrade, `~/.gemini/colab_gpu_cli.py` copy, accurate `systemctl restart`, and safe `gsettings` `@as []` parsing.
   - `scripts/auto-model-router.md` — Global `always_on` rule covering all 6 MCP tools, `NORMAL` fallback when `agy` CLI is absent, `auto_stop_colab` semantics, and NotebookLM cost/safety guardrails.
   - `AGENTS.md` — Reconciled contract matching code defaults, ports (`:11434`, `:11435`, `:11436`), and all 6 MCP tools.
-  - `tests/test_hybrid_colab_workflow.py` — Committed `pytest` suite (`27` tests, including live stdio MCP JSON-RPC handshake).
+  - `tests/test_hybrid_colab_workflow.py` — Committed `pytest` suite (`34` tests, including live stdio MCP JSON-RPC handshake and Offline Mode).
+  - `scripts/offline_mode.py` (`agy-offline`) — **Offline Mode** toggle for when Antigravity quota + AI credits are exhausted: auto-picks Colab `:11436` → `ollama-fast` `:11435` → local CPU `:11434`, opens OpenCode (`--standalone` + `OPENCODE_CONFIG_CONTENT` model override) on the project, logs a `status: offline` router event; optional `--sdk` Antigravity SDK `LocalOpenAIAgentConfig` REPL.
+  - `scripts/router_hud_overlay.py` — lower-right widget shows `OFFLINE <model>` in red; double-click or right-click → *Offline Mode (Local/Colab)* toggles it.
 
 ---
 
@@ -29,4 +31,5 @@ _No tasks currently pending._ To queue a new task for OpenCode, add `### Task #N
 
 - Complete Triad Round 2 adversarial re-score and export `[TRIAD-STATE] Hybrid Antigravity-OpenCode-Colab Router` to Google Drive `AI-Notebooks/`.
 - Commit and push `feat/hybrid-antigravity-colab-workflow`, update `TinyOffice-Colab-Hybrid-Setup` on Google Drive, and sync `TinyOffice` via `setup_tinyoffice.sh`.
+- After any Offline Mode session: read `HANDOFF.md` + `git log` to review work done by OpenCode offline, then `agy-offline off`.
 - Future watchlist: pin exact commit SHAs for `google-colab-cli` / `colab-mcp` / `fastmcp`, and add optional macOS installer script if macOS workstations are added.

@@ -20,6 +20,7 @@ SETUP_SH_PATH = REPO_ROOT / "scripts" / "setup_tinyoffice.sh"
 ROUTER_RULE_PATH = REPO_ROOT / "scripts" / "auto-model-router.md"
 HOOK_PATH = REPO_ROOT / "scripts" / "router_telemetry_hook.py"
 HUD_PATH = REPO_ROOT / "scripts" / "router_hud_overlay.py"
+OFFLINE_PATH = REPO_ROOT / "scripts" / "offline_mode.py"
 
 
 def _install_fastmcp_stub_if_missing() -> None:
@@ -704,7 +705,7 @@ def test_router_hud_overlay_read_latest_route_and_cli_once(tmp_path: Path) -> No
     st_file = tmp_path / "colab_ollama_state.json"
 
     # Empty state returns idle
-    idle = hud.read_latest_route(ev_file, st_file)
+    idle = hud.read_latest_route(ev_file, st_file, tmp_path / "offline_mode.json")
     assert idle["target"] == "idle"
     assert idle["where"] == "IDLE"
 
@@ -714,7 +715,7 @@ def test_router_hud_overlay_read_latest_route_and_cli_once(tmp_path: Path) -> No
         + json.dumps({"target": "colab", "gpu": "L4", "model": "Colab L4 VM stopped", "status": "stopped"}) + "\n",
         encoding="utf-8",
     )
-    info = hud.read_latest_route(ev_file, st_file)
+    info = hud.read_latest_route(ev_file, st_file, tmp_path / "offline_mode.json")
     assert info["target"] == "colab"
     assert info["where"] == "L4"
     assert info["text"] == "colab-ollama qwen3-coder:30b"
@@ -724,7 +725,7 @@ def test_router_hud_overlay_read_latest_route_and_cli_once(tmp_path: Path) -> No
         json.dumps({"target": "local", "port": 11435, "model": "ollama-fast/qwen3.5:4b", "status": "ok"}) + "\n",
         encoding="utf-8",
     )
-    local_info = hud.read_latest_route(ev_file, st_file)
+    local_info = hud.read_latest_route(ev_file, st_file, tmp_path / "offline_mode.json")
     assert local_info["target"] == "local"
     assert local_info["where"] == ":11435"
     assert local_info["text"] == "ollama-fast qwen3.5:4b"
@@ -734,3 +735,105 @@ def test_router_hud_overlay_read_latest_route_and_cli_once(tmp_path: Path) -> No
     assert res.returncode == 0
     parsed = json.loads(res.stdout)
     assert "where" in parsed and "text" in parsed
+
+
+def _load_offline():
+    spec = importlib.util.spec_from_file_location("offline_mode_test", str(OFFLINE_PATH))
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_offline_pick_route_prefers_colab_then_fast_then_cpu() -> None:
+    off = _load_offline()
+    served = {
+        11436: {"qwen3-coder:30b"},
+        11435: {"qwen3.5:4b"},
+        11434: {"huihui_ai/qwen3.5-abliterated:9b"},
+    }
+    route = off.pick_route(lambda port: served.get(port))
+    assert route["target"] == "colab"
+    assert route["model"] == "colab-ollama/qwen3-coder:30b"
+    assert route["base_url"] == "http://127.0.0.1:11436/v1"
+
+    served.pop(11436)
+    route = off.pick_route(lambda port: served.get(port))
+    assert route["model"] == "ollama-fast/qwen3.5:4b" and route["port"] == 11435
+
+    served.pop(11435)
+    route = off.pick_route(lambda port: served.get(port))
+    assert route["model"] == "ollama/huihui_ai/qwen3.5-abliterated:9b" and route["target"] == "local"
+
+    # Colab up but model not pulled yet -> devstral fallback; nothing reachable -> None
+    assert off.pick_route(lambda p: {"devstral:24b"} if p == 11436 else None)["model"] == "colab-ollama/devstral:24b"
+    assert off.pick_route(lambda p: None) is None
+
+
+def test_offline_agent_and_terminal_commands(tmp_path: Path) -> None:
+    off = _load_offline()
+    route = {"model": "colab-ollama/qwen3-coder:30b", "model_name": "qwen3-coder:30b",
+             "base_url": "http://127.0.0.1:11436/v1"}
+    argv = off.build_agent_argv(route, tmp_path, opencode_bin="/x/opencode")
+    assert argv[0] == "env"
+    assert json.loads(argv[1].split("=", 1)[1]) == {"model": "colab-ollama/qwen3-coder:30b"}
+    assert argv[2:4] == ["/x/opencode", "--standalone"]
+    assert "--prompt" in argv and argv[-1] == str(tmp_path)
+    assert "AGENTS.md" in argv[argv.index("--prompt") + 1]
+
+    resumed = off.build_agent_argv(route, tmp_path, resume=True, opencode_bin="/x/opencode")
+    assert "--continue" in resumed and "--prompt" not in resumed
+
+    sdk = off.build_agent_argv(route, tmp_path, use_sdk=True)
+    assert "sdk-repl" in sdk and "qwen3-coder:30b" in sdk and "http://127.0.0.1:11436/v1" in sdk
+
+    term = off.build_terminal_argv(argv, tmp_path, which=lambda n: "/usr/bin/" + n if n == "gnome-terminal" else None)
+    assert term[0] == "gnome-terminal" and "--" in term and term[-len(argv):] == argv
+    inline = off.build_terminal_argv(argv, tmp_path, which=lambda n: None)
+    assert inline[0] == "bash" and inline[-len(argv):] == argv
+
+
+def test_offline_toggle_state_events_and_widget(tmp_path: Path, monkeypatch) -> None:
+    off = _load_offline()
+    state_f = tmp_path / "offline_mode.json"
+    events_f = tmp_path / "router_events.jsonl"
+    monkeypatch.setattr(off, "OFFLINE_STATE_FILE", state_f)
+    monkeypatch.setattr(off, "ROUTER_EVENTS_FILE", events_f)
+    monkeypatch.setattr(off, "_notify", lambda *a, **k: None)
+    monkeypatch.setattr(off, "probe_ollama", lambda port, timeout=1.5: {"qwen3.5:4b"} if port == 11435 else None)
+    # default args captured at def time -> rebind helpers to temp paths
+    monkeypatch.setattr(off, "load_state", lambda path=state_f: json.loads(path.read_text()) if path.is_file() else {})
+    real_save, real_append = off.save_state, off.append_router_event
+    monkeypatch.setattr(off, "save_state", lambda st, path=state_f: real_save(st, path))
+    monkeypatch.setattr(off, "append_router_event", lambda ev, path=events_f: real_append(ev, path))
+    monkeypatch.setattr(off, "pick_route", lambda: {
+        "target": "local", "provider": "ollama-fast", "port": 11435, "model": "ollama-fast/qwen3.5:4b",
+        "model_name": "qwen3.5:4b", "base_url": "http://127.0.0.1:11435/v1"})
+
+    assert off.main(["toggle", str(tmp_path), "--dry-run"]) == 0
+    st = json.loads(state_f.read_text())
+    assert st["enabled"] is True and st["model"] == "ollama-fast/qwen3.5:4b" and st["workdir"] == str(tmp_path)
+    assert oct(state_f.stat().st_mode & 0o777) == "0o600"
+    ev = json.loads(events_f.read_text().strip().splitlines()[-1])
+    assert ev["status"] == "offline" and ev["target"] == "local" and ev["model"] == "ollama-fast/qwen3.5:4b"
+
+    spec = importlib.util.spec_from_file_location("router_hud_overlay_offline_test", str(HUD_PATH))
+    hud = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hud)
+    info = hud.read_latest_route(events_f, tmp_path / "none.json", state_f)
+    assert info["where"] == "OFFLINE" and info["text"] == "ollama-fast qwen3.5:4b" and info["color"] == "#e5484d"
+    assert hud.offline_command("toggle")[-1] == "toggle"
+
+    assert off.main(["toggle"]) == 0  # second toggle -> off
+    assert json.loads(state_f.read_text())["enabled"] is False
+    info = hud.read_latest_route(events_f, tmp_path / "none.json", state_f)
+    assert info["target"] == "local" and info["where"] == ":11435"
+
+
+def test_setup_installs_offline_mode_toggle() -> None:
+    text = SETUP_SH_PATH.read_text(encoding="utf-8")
+    assert 'OFFLINE_BIN="$HOME_DIR/.local/bin/agy-offline"' in text
+    assert "Exec=$OFFLINE_BIN toggle" in text
+    assert "offline_mode.py" in text
+    rule = ROUTER_RULE_PATH.read_text(encoding="utf-8")
+    assert "Offline Mode" in rule and "agy-offline" in rule
