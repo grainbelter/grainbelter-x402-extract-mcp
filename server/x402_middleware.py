@@ -22,7 +22,7 @@ import httpx
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from finance.ledger import SwarmLedger, SybilWashTradingError
+from finance.ledger import SwarmLedger, SybilWashTradingError, is_self_seed_settlement
 from server.cdp_auth import CDP_FACILITATOR_URL, CdpJwtSigner, is_cdp_facilitator_url
 from server.mainnet_preflight import resolve_eip712_domain
 from server.metrics import SlidingWindowRateLimiter, SwarmMetrics
@@ -1644,6 +1644,18 @@ class X402PaymentMiddleware:
                         continue
                     raise last_exc
 
+                if resp.status_code == 400 and endpoint == "/verify":
+                    try:
+                        err_body = resp.json()
+                    except Exception:
+                        err_body = None
+                    if isinstance(err_body, dict) and err_body.get("isValid") is False:
+                        inv_reason = str(err_body.get("invalidReason") or "").strip().lower()
+                        if inv_reason == "self_send_not_allowed" and has_next:
+                            self.metrics.record_facilitator_failover(endpoint=endpoint)
+                            continue
+                        return err_body
+
                 resp.raise_for_status()
                 body = resp.json()
                 ext_resp_hdr = resp.headers.get("extension-responses")
@@ -2533,10 +2545,7 @@ class X402PaymentMiddleware:
 
             tx_hash = str(settle_res.get("transaction") or f"0x{uuid.uuid4().hex}")
             settled_payer = str(settle_res.get("payer") or payer)
-            is_self_seed = (
-                bool(self.config.pay_to)
-                and settled_payer.strip().lower() == self.config.pay_to.strip().lower()
-            )
+            is_self_seed = is_self_seed_settlement(settled_payer, pay_to=self.config.pay_to)
             settlement_receipt: dict[str, Any] = {
                 "success": True,
                 "transaction": tx_hash,

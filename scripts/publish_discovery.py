@@ -499,17 +499,20 @@ async def seed_cdp_bazaar_catalog_paid(
     }
 
 
-def _resolve_seed_buyer_private_key() -> str:
-    explicit = (
-        os.getenv("BAZAAR_SEED_BUYER_PRIVATE_KEY", "").strip()
-        or os.getenv("AGENT_BUYER_PRIVATE_KEY", "").strip()
-    )
-    if explicit:
-        return explicit
+def _resolve_seed_buyer_private_key(*, for_cdp: bool = False) -> str:
     if "pytest" not in sys.modules and "PYTEST_CURRENT_TEST" not in os.environ:
         treasury_env_file = os.getenv("TREASURY_ENV_FILE", "/etc/x402-treasury.env").strip()
         if treasury_env_file and os.path.isfile(treasury_env_file) and os.access(treasury_env_file, os.R_OK):
             load_dotenv(treasury_env_file, override=False)
+    explicit = (
+        os.getenv("BAZAAR_SEED_BUYER_PRIVATE_KEY", "").strip()
+        or os.getenv("AGENT_BUYER_PRIVATE_KEY", "").strip()
+        or os.getenv("A2A_PEER_BUYER_PRIVATE_KEY", "").strip()
+    )
+    if explicit:
+        return explicit
+    if for_cdp:
+        return ""
     return os.getenv("SWARM_RECEIVER_PRIVATE_KEY", "").strip()
 
 
@@ -602,7 +605,7 @@ def _cli(argv: list[str] | None = None) -> int:
     if args.seed_payai_catalog:
         if not args.confirm_live_spend:
             raise SystemExit("ERROR: Pass --confirm-live-spend alongside --seed-payai-catalog.")
-        buyer_key = _resolve_seed_buyer_private_key()
+        buyer_key = _resolve_seed_buyer_private_key(for_cdp=False)
         if not buyer_key:
             raise SystemExit(
                 "ERROR: Set BAZAAR_SEED_BUYER_PRIVATE_KEY (or AGENT_BUYER_PRIVATE_KEY / TREASURY_ENV_FILE) in the environment."
@@ -623,10 +626,14 @@ def _cli(argv: list[str] | None = None) -> int:
             raise SystemExit(
                 "ERROR: Valid CDP_API_KEY_ID and CDP_API_KEY_SECRET must be configured before --seed-cdp-catalog."
             )
-        buyer_key = _resolve_seed_buyer_private_key()
+        buyer_key = _resolve_seed_buyer_private_key(for_cdp=True)
         if not buyer_key:
             raise SystemExit(
-                "ERROR: Set BAZAAR_SEED_BUYER_PRIVATE_KEY (or AGENT_BUYER_PRIVATE_KEY / TREASURY_ENV_FILE) in the environment."
+                "ERROR: Coinbase CDP enforces from != payTo (`self_send_not_allowed`). Set BAZAAR_SEED_BUYER_PRIVATE_KEY (distinct from X402_PAY_TO) in TREASURY_ENV_FILE or env."
+            )
+        if Account.from_key(buyer_key).address.strip().lower() == cfg.pay_to.strip().lower():
+            raise SystemExit(
+                "ERROR: Coinbase CDP rejects self-sends (`from == payTo`). Use a distinct BAZAAR_SEED_BUYER_PRIVATE_KEY."
             )
         subset = [t.strip() for t in args.tools.split(",") if t.strip()] or None
         inc_rest = True if not args.mcp_only else False

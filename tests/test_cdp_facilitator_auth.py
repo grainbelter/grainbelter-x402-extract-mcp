@@ -492,3 +492,108 @@ async def test_seed_cdp_catalog_with_mcp_spec_jsonrpc_signaling(tmp_path: Path) 
                 assert seed_summary["mcp_settled_count"] == 1
     finally:
         await fac_client.aclose()
+
+
+@pytest.mark.anyio
+async def test_bazaar_seed_buyer_address_isolation_and_cdp_400_buyer_rejection_no_failover(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret_b64, _ = _make_ed25519_cdp_secret()
+    seller = Account.create()
+    seed_buyer = Account.create()
+    broke_buyer = Account.create()
+    monkeypatch.setenv("BAZAAR_SEED_BUYER_ADDRESS", seed_buyer.address)
+
+    ledger = SwarmLedger(tmp_path / "seed_addr_iso.db")
+    ledger.register_worker("tier1-ollama-primary", "qwen2.5:3b", initial_balance_atomic=50_000)
+
+    payai_hits = {"count": 0}
+
+    async def fac_mock(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "facilitator.payai.network":
+            payai_hits["count"] += 1
+            return httpx.Response(500)
+        body: dict[str, Any] = json.loads(request.content.decode("utf-8"))
+        payer_addr = body["paymentPayload"]["payload"]["authorization"]["from"]
+        if payer_addr.lower() == broke_buyer.address.lower():
+            return httpx.Response(
+                400,
+                json={
+                    "isValid": False,
+                    "invalidReason": "insufficient_funds",
+                    "payer": payer_addr,
+                },
+            )
+        if request.url.path.endswith("/verify"):
+            return httpx.Response(200, json={"isValid": True, "payer": payer_addr})
+        return httpx.Response(
+            200,
+            json={
+                "success": True,
+                "transaction": f"0x{'ee' * 32}",
+                "network": "eip155:8453",
+                "payer": payer_addr,
+            },
+        )
+
+    fac_client = httpx.AsyncClient(transport=httpx.MockTransport(fac_mock))
+    cfg = X402Config(
+        network="eip155:8453",
+        asset="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        pay_to=seller.address,
+        facilitator_url="https://facilitator.payai.network",
+        cdp_api_key_id="cdp-iso-id",
+        cdp_api_key_secret=secret_b64,
+        public_base_url="https://ai-agentz.com",
+    )
+    app = create_app(
+        ledger=ledger,
+        extractor=StructuredExtractor(config=ExtractorConfig()),
+        pricing_registry=build_full_pricing_registry(),
+        x402_config=cfg,
+        facilitator_client=fac_client,
+    )
+    payload = {
+        "payload": {"order_id": "ORD-1", "amount": 25.0},
+        "json_schema": {"type": "object"},
+    }
+
+    try:
+        async with app.app.state.mcp.session_manager.run():
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="https://ai-agentz.com",
+            ) as client:
+                r402 = await client.post("/api/v1/validate_json_schema", json=payload)
+                pr = decode_x402_header(r402.headers["payment-required"])
+
+                # 1. HTTP 400 insufficient_funds from CDP returns 402 directly without failing over to PayAI
+                broke_sig, _ = sign_eip3009_payment(
+                    private_key=broke_buyer.key.hex(),
+                    payment_required=pr,
+                )
+                r_broke = await client.post(
+                    "/api/v1/validate_json_schema",
+                    headers={"PAYMENT-SIGNATURE": broke_sig},
+                    json=payload,
+                )
+                assert r_broke.status_code == 402
+                assert payai_hits["count"] == 0
+
+                # 2. Distinct BAZAAR_SEED_BUYER_ADDRESS settles via CDP and stays isolated from organic buckets
+                seed_sig, _ = sign_eip3009_payment(
+                    private_key=seed_buyer.key.hex(),
+                    payment_required=pr,
+                )
+                r_seed = await client.post(
+                    "/api/v1/validate_json_schema",
+                    headers={"PAYMENT-SIGNATURE": seed_sig},
+                    json=payload,
+                )
+                assert r_seed.status_code == 200
+                assert ledger.get_summary()["settled_transactions"] == 0
+                assert ledger.get_summary()["self_seed_transactions"] == 1
+                assert ledger.get_treasury_balances()["owner_sweep"] == 0
+    finally:
+        await fac_client.aclose()

@@ -224,12 +224,26 @@ def resolve_configured_pay_to(pay_to: str | None = None) -> str:
     ).strip().lower()
 
 
+def resolve_configured_self_seed_wallets(pay_to: str | None = None) -> frozenset[str]:
+    """Return normalized lowercase wallets treated as operator self-seed payers (`pay_to` + `BAZAAR_SEED_BUYER_ADDRESS`)."""
+    wallets: set[str] = set()
+    primary = resolve_configured_pay_to(pay_to)
+    if primary:
+        wallets.add(primary)
+    raw_extra = os.getenv("BAZAAR_SEED_BUYER_ADDRESS", "")
+    for item in raw_extra.split(","):
+        cleaned = item.strip().lower()
+        if cleaned:
+            wallets.add(cleaned)
+    return frozenset(wallets)
+
+
 def is_self_seed_settlement(
     payer: str | None,
     metadata: dict[str, Any] | None = None,
     pay_to: str | None = None,
 ) -> bool:
-    """Return True when a settlement was self-funded by the server's own pay_to hot wallet (e.g. Bazaar seeding)."""
+    """Return True when a settlement was self-funded by an operator hot/seed wallet (e.g. Bazaar seeding)."""
     if isinstance(metadata, dict) and metadata.get("is_self_seed") is True:
         return True
     norm_payer = (payer or "").strip().lower()
@@ -240,8 +254,10 @@ def is_self_seed_settlement(
         if isinstance(metadata, dict)
         else ""
     )
-    resolved_pay_to = resolve_configured_pay_to(pay_to) or meta_pay_to
-    return bool(resolved_pay_to and norm_payer == resolved_pay_to)
+    seed_wallets = resolve_configured_self_seed_wallets(pay_to)
+    if norm_payer in seed_wallets:
+        return True
+    return bool(meta_pay_to and norm_payer == meta_pay_to)
 
 
 class DuplicateTaskIdError(LedgerError):
