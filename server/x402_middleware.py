@@ -1349,6 +1349,8 @@ class X402PaymentMiddleware:
         "mcpbeat/",
         "sentineloracle/",
         "agentic-router/",
+        "coinbasebazaardiscovery",
+        "mirendilbot",
     )
 
     def _extract_subnet_key(self, scope: Scope) -> str:
@@ -1856,21 +1858,47 @@ class X402PaymentMiddleware:
 
     @staticmethod
     def _normalize_mcp_accept_scope(scope: Scope) -> Scope:
-        """Ensure POST /mcp carries Accept: application/json, text/event-stream for lightweight HTTP clients."""
+        """Ensure POST /mcp carries compatible Accept and Mcp-Protocol-Version headers for all MCP clients."""
         raw_headers = list(scope.get("headers", []))
+        changed = False
+        updated_headers: list[tuple[bytes, bytes]] = []
+
         accept_parts = [
             v.decode("latin-1").lower()
             for k, v in raw_headers
             if k.lower() == b"accept"
         ]
         accept_val = ", ".join(p for p in accept_parts if p.strip())
-        if "application/json" in accept_val:
+        need_accept_fix = (
+            "application/json" not in accept_val
+            and (not accept_val or "*/*" in accept_val or "application/*" in accept_val)
+        )
+
+        supported_proto_versions = {
+            "2024-11-05",
+            "2025-03-26",
+            "2025-06-18",
+            "2025-11-25",
+        }
+        for k, v in raw_headers:
+            kl = k.lower()
+            if kl == b"accept" and need_accept_fix:
+                changed = True
+                continue
+            if kl == b"mcp-protocol-version":
+                ver = v.decode("latin-1").strip()
+                if ver and ver not in supported_proto_versions and ver > "2025-11-25":
+                    updated_headers.append((k, b"2025-11-25"))
+                    changed = True
+                    continue
+            updated_headers.append((k, v))
+
+        if need_accept_fix:
+            updated_headers.append((b"accept", b"application/json, text/event-stream"))
+            changed = True
+
+        if not changed:
             return scope
-        # Preserve clients that explicitly reject JSON without wildcard; normalize omitted, */*, or application/*
-        if accept_val and ("*/*" not in accept_val and "application/*" not in accept_val):
-            return scope
-        updated_headers = [(k, v) for k, v in raw_headers if k.lower() != b"accept"]
-        updated_headers.append((b"accept", b"application/json, text/event-stream"))
         new_scope = dict(scope)
         new_scope["headers"] = updated_headers
         return new_scope  # type: ignore[return-value]
@@ -2182,6 +2210,37 @@ class X402PaymentMiddleware:
 
         if not isinstance(rpc_body, dict):
             await self.app(scope, replay, send)
+            return
+
+        # Support MCP 2026-07-28 `server/discover` (e.g. CoinbaseBazaarDiscovery/1.0)
+        if path == self.config.mcp_path and rpc_body.get("method") == "server/discover":
+            active_specs = self.registry.list_active()
+            resp_disc = JSONResponse(
+                status_code=200,
+                content={
+                    "jsonrpc": "2.0",
+                    "id": rpc_body.get("id", 1),
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "serverInfo": {
+                            "name": "x402-extract-mcp",
+                            "version": "1.1.0",
+                        },
+                        "capabilities": {"tools": {"listChanged": False}},
+                        "tools": [
+                            {
+                                "name": spec.tool_name,
+                                "description": spec.description,
+                                "inputSchema": {
+                                    k: v for k, v in spec.input_schema.items() if k != "$schema"
+                                },
+                            }
+                            for spec in active_specs
+                        ],
+                    },
+                },
+            )
+            await resp_disc(scope, receive, send)
             return
 
         # Empty-body / "{}" non-JSON-RPC HTTP probe on POST /mcp (e.g. Lumiere PayCheck / Agent402 x402 quote check)

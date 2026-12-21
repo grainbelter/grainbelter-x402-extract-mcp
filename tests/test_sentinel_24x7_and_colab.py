@@ -315,3 +315,70 @@ def test_sentinel_systemd_units_and_colab_notebook_json_valid() -> None:
     assert len(nb["cells"]) >= 3
     raw_nb = nb_path.read_text(encoding="utf-8")
     assert "PRIVATE KEY" not in raw_nb
+
+
+@pytest.mark.mcp_jsonrpc_signaling
+@pytest.mark.anyio
+async def test_coinbase_bazaar_discovery_2026_protocol_and_trailing_backtick_rest_url(
+    tmp_path: Path,
+) -> None:
+    ledger = SwarmLedger(tmp_path / "bazaar_compat.db")
+    ledger.register_worker("tier1-ollama-primary", "qwen2.5:3b", initial_balance_atomic=50_000)
+    cfg = X402Config(
+        network="eip155:8453",
+        asset="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        pay_to=Account.create().address,
+        facilitator_url="https://facilitator.payai.network",
+        public_base_url="https://ai-agentz.com",
+    )
+    app = create_app(
+        ledger=ledger,
+        extractor=StructuredExtractor(config=ExtractorConfig()),
+        pricing_registry=build_full_pricing_registry(),
+        x402_config=cfg,
+    )
+
+    async with app.app.state.mcp.session_manager.run():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="https://ai-agentz.com",
+        ) as client:
+            # 1. CoinbaseBazaarDiscovery/1.0 MCP 2026-07-28 server/discover returns 200 OK with all 16 tools
+            r_disc = await client.post(
+                "/mcp",
+                headers={
+                    "Accept": "application/json, text/event-stream",
+                    "Content-Type": "application/json",
+                    "Mcp-Protocol-Version": "2026-07-28",
+                    "Mcp-Method": "server/discover",
+                    "User-Agent": "CoinbaseBazaarDiscovery/1.0 (+https://docs.cdp.coinbase.com/x402)",
+                },
+                json={"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {}},
+            )
+            assert r_disc.status_code == 200
+            disc_tools = r_disc.json()["result"]["tools"]
+            assert len(disc_tools) == 16
+
+            # 2. Future Mcp-Protocol-Version on tools/list also succeeds (no HTTP 400)
+            r_list = await client.post(
+                "/mcp",
+                headers={
+                    "Accept": "application/json, text/event-stream",
+                    "Content-Type": "application/json",
+                    "Mcp-Protocol-Version": "2026-07-28",
+                },
+                json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            )
+            assert r_list.status_code == 200
+            assert len(r_list.json()["result"]["tools"]) == 16
+
+            # 3. Trailing backtick (%60) on GET /api/v1/<tool> returns 200 OK instead of 404
+            r_tick = await client.get("/api/v1/extract_structured_json%60")
+            assert r_tick.status_code == 200
+            assert r_tick.json()["tool"] == "extract_structured_json"
+
+            # 4. /llms.txt does not wrap bare REST endpoint URLs in backticks
+            r_llms = await client.get("/llms.txt")
+            assert r_llms.status_code == 200
+            assert "`POST https://ai-agentz.com/api/v1/" not in r_llms.text
+            assert "POST https://ai-agentz.com/api/v1/extract_structured_json " in r_llms.text

@@ -62,7 +62,7 @@ from server.x402_middleware import X402Config, build_full_pricing_registry  # no
 
 DEFAULT_ALERT_COOLDOWN_SECONDS = 14_400  # 4h dedup cooldown per fingerprint
 DEFAULT_MARKETPLACE_AUDIT_INTERVAL_SECONDS = 1_800  # 30m marketplace catalog check
-DEFAULT_SLOW_REQUEST_SECONDS = 8.0
+DEFAULT_SLOW_REQUEST_SECONDS = 20.0
 DEFAULT_COLAB_STALE_SECONDS = 2_700  # 45m stale threshold once Colab sentinel connects
 MAX_RETAINED_EVENTS = 200
 
@@ -95,6 +95,8 @@ _SYNTHETIC_UA_TOKENS = (
     "mcpbeat/",
     "sentineloracle/",
     "agentic-router/",
+    "coinbasebazaardiscovery",
+    "mirendilbot",
 )
 
 

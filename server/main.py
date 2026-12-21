@@ -1321,7 +1321,7 @@ def create_app(
         )
 
     async def rest_tool_endpoint(request: Request) -> JSONResponse:
-        tool_name = str(request.path_params.get("tool_name", "")).strip()
+        tool_name = str(request.path_params.get("tool_name", "")).strip().rstrip("`.,)")
         spec = active_registry.get_active(tool_name)
         if spec is None:
             return JSONResponse(
@@ -1752,7 +1752,7 @@ def create_app(
         ]
         for spec in active_specs:
             lines.append(
-                f"- `POST {base}/api/v1/{spec.tool_name}` (MCP: `{spec.tool_name}`) — "
+                f"- POST {base}/api/v1/{spec.tool_name} (MCP: `{spec.tool_name}`) — "
                 f"${spec.price_atomic_usdc / 1_000_000:.4f} USDC ({spec.price_atomic_usdc} atomic): {spec.description}"
             )
         return PlainTextResponse("\n".join(lines) + "\n", media_type="text/plain; charset=utf-8")
