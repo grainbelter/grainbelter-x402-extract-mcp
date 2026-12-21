@@ -2167,3 +2167,19 @@ def run_compress_fact_preserving(
     gate = verify_payload(candidate, COMPRESS_OUTPUT_SCHEMA)
     return ToolExecutionResult(passed=gate.passed, tool_name=tool_name, data=gate.data, verification=gate)
 
+
+# ---------------------------------------------------------------------------
+# Re-exports: Live External Intelligence Micro-Services (Tools #13-#16)
+# ---------------------------------------------------------------------------
+
+from swarm.live_intel_tools import (  # noqa: E402, F401
+    AUDIT_X402_OUTPUT_SCHEMA,
+    BASE_ONCHAIN_OUTPUT_SCHEMA,
+    CRYPTO_MARKET_BRIEF_OUTPUT_SCHEMA,
+    WEB_RESEARCH_OUTPUT_SCHEMA,
+    run_audit_x402_endpoint,
+    run_base_onchain_intel,
+    run_crypto_market_brief,
+    run_web_research_search,
+)
+

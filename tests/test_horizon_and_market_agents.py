@@ -34,7 +34,7 @@ def test_horizon_scout_anticipates_4_step_risks_and_autofixes_server_json_drift(
                 "name": "io.github.demo/x402-extract-mcp",
                 "description": "12 deterministic x402 USDC MCP tools.",
                 "version": "1.0.0",
-                "remotes": [{"type": "streamable-http", "url": "https://135-126-199-74.sslip.io/mcp"}],
+                "remotes": [{"type": "streamable-http", "url": "https://203-0-113-10.sslip.io/mcp"}],
             }
         ),
         encoding="utf-8",
@@ -58,7 +58,7 @@ def test_horizon_scout_anticipates_4_step_risks_and_autofixes_server_json_drift(
         pay_to="0xF3e5E55b49f7B00C7C40147208ceb49b8333Fa6E",
         facilitator_url="https://facilitator.payai.network",
         base_rpc_url="https://mainnet.base.org",
-        public_base_url="https://135-126-199-74.sslip.io",
+        public_base_url="https://203-0-113-10.sslip.io",
     )
     scout_sslip = HorizonScout(
         db_path=db_path,
@@ -195,7 +195,7 @@ def test_market_strategist_benchmarks_competitors_and_integrates_into_morning_br
         asset="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
         pay_to="0xF3e5E55b49f7B00C7C40147208ceb49b8333Fa6E",
         facilitator_url="https://facilitator.payai.network",
-        public_base_url="https://135-126-199-74.sslip.io",
+        public_base_url="https://203-0-113-10.sslip.io",
     )
 
     # Save both HorizonScout and MarketIntelligenceAgent reports into tmp_path (same dir as db_path)
@@ -351,7 +351,7 @@ def test_market_strategist_paginates_multi_page_bazaar_and_renders_dashboard_ops
             items = page0_items if offset == 0 else (page1_items if offset == 200 else [])
             return httpx.Response(
                 200,
-                json={"pagination": {"total": 212}, "items": items},
+                json={"pagination": {"total": 216}, "items": items},
             )
         if request.url.path == "/v0.1/servers":
             return httpx.Response(
@@ -382,11 +382,11 @@ def test_market_strategist_paginates_multi_page_bazaar_and_renders_dashboard_ops
         )
 
     assert offsets_seen == [0, 200]
-    assert rep["base_mainnet_mcp_landscape"]["our_indexed_tools_count"] == 12
+    assert rep["base_mainnet_mcp_landscape"]["our_indexed_tools_count"] == 16
     assert rep["competitive_position_score"] == 100.0
     # Outlier $999,999 filtered out -> median is 4000 atomic
     assert rep["base_mainnet_mcp_landscape"]["pricing_benchmark"]["competitor_median_atomic"] == 4000
-    # Post-cutover strategic play acknowledges live 12/12 tools on ai-agentz.com
+    # Post-cutover strategic play acknowledges live 16/16 tools on ai-agentz.com
     p1_move = rep["strategic_plays"][0]["strategic_move"]
     assert "ai-agentz.com" in p1_move
     assert "Complete custom domain attachment" not in p1_move
@@ -397,5 +397,5 @@ def test_market_strategist_paginates_multi_page_bazaar_and_renders_dashboard_ops
         r_dash = tc.get("/dashboard", headers={"Authorization": "Bearer ops-secret-token"})
         assert r_dash.status_code == 200
         assert "5. Autonomous Ops: Watchdog, HorizonScout &amp; Market Intel" in r_dash.text
-        assert "12/12 tools in PayAI Bazaar" in r_dash.text
+        assert "16/16 tools in PayAI Bazaar" in r_dash.text
 

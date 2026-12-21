@@ -178,6 +178,9 @@ def _run_deterministic_canary_suite() -> list[str]:
                 )
                 Draft202012Validator.check_schema(http_bazaar["schema"])
                 Draft202012Validator(http_bazaar["schema"]).validate(http_bazaar["info"])
+                out_schema_check = spec.output_data_schema()
+                Draft202012Validator.check_schema(out_schema_check)
+                Draft202012Validator(out_schema_check).validate(spec.output_data_example())
             except Exception as exc:
                 failures.append(f"{spec.tool_name}:bazaar_schema_invalid:{type(exc).__name__}")
                 continue

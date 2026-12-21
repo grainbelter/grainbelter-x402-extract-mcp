@@ -39,12 +39,12 @@ def test_watchdog_healthy_cycle_and_throttled_eth_gas_check(tmp_path: Path) -> N
     routes: dict[str, tuple[int, Any]] = {
         "http://127.0.0.1:11434/api/tags": (200, {"models": [{"name": "qwen2.5:3b"}]}),
         "http://127.0.0.1:8000/health": (200, {"status": "ok"}),
-        "https://135-126-199-74.sslip.io/health": (200, {"status": "ok"}),
+        "https://203-0-113-10.sslip.io/health": (200, {"status": "ok"}),
         "https://mainnet.base.org": (200, {"jsonrpc": "2.0", "id": 1, "result": hex(3_400_000_000_000_000)}),
     }
     cfg = WatchdogConfig(
         state_path=state_path,
-        public_base_url="https://135-126-199-74.sslip.io",
+        public_base_url="https://203-0-113-10.sslip.io",
         base_rpc_url="https://mainnet.base.org",
         pay_to_address="0xF3e5E55b49f7B00C7C40147208ceb49b8333Fa6E",
     )
@@ -90,11 +90,11 @@ def test_watchdog_two_strike_dependency_ordered_auto_heal_and_cooldown(tmp_path:
     routes: dict[str, tuple[int, Any]] = {
         "http://127.0.0.1:11434/api/tags": (200, {"models": []}),
         "http://127.0.0.1:8000/health": (503, "hung"),
-        "https://135-126-199-74.sslip.io/health": (502, "bad gateway"),
+        "https://203-0-113-10.sslip.io/health": (502, "bad gateway"),
     }
     cfg = WatchdogConfig(
         state_path=state_path,
-        public_base_url="https://135-126-199-74.sslip.io",
+        public_base_url="https://203-0-113-10.sslip.io",
         pay_to_address="",
         consecutive_strikes=2,
         restart_cooldown_seconds=300,
@@ -171,12 +171,12 @@ def test_watchdog_low_gas_warning_and_future_ntfy_alert_hook(tmp_path: Path) -> 
     routes: dict[str, tuple[int, Any]] = {
         "http://127.0.0.1:11434/api/tags": (200, {"models": []}),
         "http://127.0.0.1:8000/health": (200, {"status": "ok"}),
-        "https://135-126-199-74.sslip.io/health": (200, {"status": "ok"}),
+        "https://203-0-113-10.sslip.io/health": (200, {"status": "ok"}),
         "https://mainnet.base.org": (200, {"jsonrpc": "2.0", "id": 1, "result": hex(100_000_000_000_000)}),  # 0.0001 ETH < 0.0005 ETH
     }
     cfg = WatchdogConfig(
         state_path=state_path,
-        public_base_url="https://135-126-199-74.sslip.io",
+        public_base_url="https://203-0-113-10.sslip.io",
         base_rpc_url="https://mainnet.base.org",
         pay_to_address="0xF3e5E55b49f7B00C7C40147208ceb49b8333Fa6E",
         ntfy_topic="x402-private-test-topic",

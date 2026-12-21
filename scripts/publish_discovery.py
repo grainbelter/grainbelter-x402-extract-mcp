@@ -43,6 +43,7 @@ if str(ROOT) not in sys.path:
 from examples.x402_agent_client_demo import (  # noqa: E402
     X402AgentClient,
     decode_x402_b64,
+    extract_mcp_payment_required,
     sign_eip3009_payment,
 )
 from server.x402_middleware import (  # noqa: E402
@@ -233,15 +234,14 @@ def probe_payai_verify_extension_acceptance(
                 "params": {"name": tool_name, "arguments": example_args},
             },
         )
-        if r402.status_code != 402:
+        payment_required = extract_mcp_payment_required(r402)
+        if payment_required is None:
             return {
                 "ok": False,
                 "stage": "fetch_402",
                 "http_status": r402.status_code,
                 "detail": r402.text[:300],
             }
-
-        payment_required = decode_x402_b64(r402.headers["payment-required"])
         ephemeral = Account.create()
         _, payment_payload = sign_eip3009_payment(
             private_key=ephemeral.key.hex(),

@@ -23,7 +23,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from starlette.routing import Mount, Route
 
 from finance.ledger import DuplicateTaskIdError, NoActiveWorkersError, SwarmLedger
@@ -52,20 +52,46 @@ if "pytest" not in sys.modules and "PYTEST_CURRENT_TEST" not in os.environ:
 
 
 def _build_transport_security() -> TransportSecuritySettings:
-    """Allow localhost/127.0.0.1 and any configured PUBLIC_BASE_URL host for DNS rebinding safety."""
+    """Protect localhost HTTP dev mode against DNS rebinding while allowing public HTTPS web MCP clients."""
     allowed_hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
-    public_url = os.getenv("PUBLIC_BASE_URL", "")
+    allowed_origins = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
+    public_url = os.getenv("PUBLIC_BASE_URL", "").strip()
+    is_public_https = False
     if public_url:
         try:
-            host = httpx.URL(public_url).host
+            parsed_pub = httpx.URL(public_url)
+            host = parsed_pub.host
             if host and host not in ("127.0.0.1", "localhost", "::1"):
                 allowed_hosts.append(f"{host}:*")
                 allowed_hosts.append(host)
+                if parsed_pub.scheme == "https":
+                    is_public_https = True
+                    allowed_origins.append(f"https://{host}")
+                    allowed_origins.append(f"https://{host}:*")
         except Exception:
             pass
+
+    extra_origins = os.getenv("MCP_ALLOWED_ORIGINS", "").strip()
+    for raw_orig in extra_origins.split(","):
+        cleaned_orig = raw_orig.strip()
+        if cleaned_orig and cleaned_orig not in allowed_origins:
+            allowed_origins.append(cleaned_orig)
+
+    # On public HTTPS origins (behind TLS + wildcard CORS on stateless cookie-free /mcp),
+    # disable strict Origin rejection by default so browser-based x402/MCP clients
+    # (Glama Inspector, x402scan, Poncho, web wallets) do not get HTTP 403 Invalid Origin.
+    raw_rebinding = os.getenv("MCP_ENABLE_DNS_REBINDING_PROTECTION", "").strip().lower()
+    if raw_rebinding in ("1", "true", "yes"):
+        enable_rebinding = True
+    elif raw_rebinding in ("0", "false", "no"):
+        enable_rebinding = False
+    else:
+        enable_rebinding = not is_public_https
+
     return TransportSecuritySettings(
-        enable_dns_rebinding_protection=True,
+        enable_dns_rebinding_protection=enable_rebinding,
         allowed_hosts=allowed_hosts,
+        allowed_origins=allowed_origins,
     )
 
 
@@ -520,6 +546,90 @@ def create_app(
                     "auto_preserve_entities": auto_preserve_entities,
                     "case_sensitive": case_sensitive,
                 },
+            )
+
+    if active_registry.get_active("base_onchain_intel") is not None:
+
+        @mcp.tool(
+            name="base_onchain_intel",
+            description=(
+                "Live Base EVM (eip155:8453) wallet, smart-contract bytecode, transaction count, "
+                "ETH balance, USDC/ERC-20 balance, block height, and gas price intelligence. Settles x402 ONLY on PASS."
+            ),
+            annotations=_ann_url,
+        )
+        async def base_onchain_intel(
+            address: str,
+            token_address: str | None = None,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "base_onchain_intel",
+                {"address": address, "token_address": token_address},
+            )
+
+    if active_registry.get_active("crypto_market_brief") is not None:
+
+        @mcp.tool(
+            name="crypto_market_brief",
+            description=(
+                "Live cross-source reconciled crypto & DeFi market brief returning USD spot prices, "
+                "inter-exchange spread in bps (DefiLlama + Coinbase), and live chain DeFi TVL (Base, Ethereum, Solana, Arbitrum)."
+            ),
+            annotations=_ann_url,
+        )
+        async def crypto_market_brief(
+            symbols: list[str] | None = None,
+            include_chain_tvl: bool = True,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "crypto_market_brief",
+                {"symbols": symbols, "include_chain_tvl": include_chain_tvl},
+            )
+
+    if active_registry.get_active("audit_x402_endpoint") is not None:
+
+        @mcp.tool(
+            name="audit_x402_endpoint",
+            description=(
+                "Live pre-payment x402 endpoint security auditor & quote decoder. Probes a target URL safely, "
+                "decodes x402 v1/v2/MCP quotes, verifies canonical Base USDC asset & Bazaar schema, and returns risk_flags + can_pay."
+            ),
+            annotations=_ann_url,
+        )
+        async def audit_x402_endpoint(
+            url: str,
+            method: str = "POST",
+            max_price_usd: float | None = None,
+            probe_body: dict[str, Any] | None = None,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "audit_x402_endpoint",
+                {
+                    "url": url,
+                    "method": method,
+                    "max_price_usd": max_price_usd,
+                    "probe_body": probe_body,
+                },
+            )
+
+    if active_registry.get_active("web_research_search") is not None:
+
+        @mcp.tool(
+            name="web_research_search",
+            description=(
+                "Live multi-source structured web, open-source code, tech news, and academic paper search "
+                "across Wikipedia, GitHub, Hacker News, and arXiv with deduplicated citations."
+            ),
+            annotations=_ann_url,
+        )
+        async def web_research_search(
+            query: str,
+            max_results: int = 8,
+            sources: list[str] | None = None,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "web_research_search",
+                {"query": query, "max_results": max_results, "sources": sources},
             )
 
     # ------------------------------------------------------------------
@@ -1371,8 +1481,23 @@ def create_app(
             "version": 1,
             "x402Version": 2,
             "resources": [f"POST {base}/api/v1/{spec.tool_name}" for spec in active_specs],
+            "resourceDetails": [
+                {
+                    "name": spec.tool_name,
+                    "method": "POST",
+                    "url": f"{base}/api/v1/{spec.tool_name}",
+                    "mcpTool": spec.tool_name,
+                    "category": spec.category,
+                    "tags": list(spec.tags),
+                    "priceAtomicUsdc": spec.price_atomic_usdc,
+                    "priceUsd": f"{spec.price_atomic_usdc / 1_000_000:.6f}",
+                    "description": spec.description,
+                }
+                for spec in active_specs
+            ],
             "instructions": (
-                f"Deterministic Draft 2020-12 AI micro-services on {net_label} via x402 v2 USDC. "
+                f"Live Base Mainnet on-chain intel, crypto & DeFi TVL briefs, x402 security audit, multi-source web/code/research search, "
+                f"and deterministic Draft 2020-12 extraction & guardrails on {net_label} via x402 v2 USDC. "
                 "Send POST /api/v1/<tool_name> with application/json body; payment settles strictly AFTER "
                 "deterministic verification passes (HTTP 422 = 0 atomic USDC debited). "
                 f"Full rich MCP+REST manifest: {base}/.well-known/x402.json | OpenAPI 3.1: {base}/openapi.json"
@@ -1445,6 +1570,17 @@ def create_app(
                         "Zero-Debit-on-Failure: settles x402 payment strictly after deterministic verification passes."
                     ),
                     "tags": [spec.category],
+                    "x-payment-info": {
+                        "protocols": ["x402"],
+                        "price": {
+                            "mode": "fixed",
+                            "currency": "USDC",
+                            "amount": f"{spec.price_atomic_usdc / 1_000_000:.6f}",
+                        },
+                        "network": active_x402.network,
+                        "asset": active_x402.asset,
+                        "payTo": active_x402.pay_to,
+                    },
                     "x-x402": {
                         "version": 2,
                         "scheme": "exact",
@@ -1536,13 +1672,14 @@ def create_app(
             {
                 "openapi": "3.1.0",
                 "info": {
-                    "title": "x402-extract-mcp — Deterministic AI Micro-Services",
-                    "version": "1.0.0",
+                    "title": "x402-extract-mcp — Live Base On-Chain, Crypto, Search & Deterministic AI Micro-Services",
+                    "version": "1.1.0",
                     "description": (
-                        "Pay-per-verified-call deterministic JSON extraction, schema validation, "
-                        "checkout guardrails, prompt-injection firewall, multi-source consensus, "
-                        f"and fact-preserving compression on {net_label} via x402 v2. "
-                        "Zero-Debit-on-Failure: on-chain /settle runs ONLY when deterministic checks PASS."
+                        "Pay-per-verified-call Base Mainnet on-chain wallet/USDC/bytecode intelligence, "
+                        "cross-source crypto & DeFi TVL market briefs, x402 endpoint security auditing, "
+                        "multi-source web/GitHub/HN/arXiv research search, structured HTML/table extraction, "
+                        "Draft 2020-12 JSON Schema validation, checkout guardrails, and prompt-injection firewall "
+                        f"on {net_label} via x402 v2. Zero-Debit-on-Failure: /settle runs ONLY when verification PASSES."
                     ),
                 },
                 "servers": [{"url": base, "description": f"{net_label} Server"}],
@@ -1679,9 +1816,206 @@ def create_app(
             "Disallow: /dashboard\n"
             "Disallow: /metrics\n"
             "Disallow: /api/operator/\n"
-            f"# Machine-readable agent discovery: {base}/llms.txt | {base}/openapi.json | {base}/.well-known/x402 | {base}/.well-known/x402.json\n"
+            f"Sitemap: {base}/sitemap.xml\n"
+            f"# Machine-readable agent discovery: {base}/llms.txt | {base}/openapi.json | {base}/.well-known/x402 | {base}/.well-known/x402.json | {base}/.well-known/paycheck.json\n"
         )
         return PlainTextResponse(body, media_type="text/plain; charset=utf-8")
+
+    async def paycheck_manifest(_request: Request) -> JSONResponse:
+        """Lumiere PayCheck wallet declaration, working test requests, and deterministic known-answer tests."""
+        base = active_x402.public_base_url
+        active_specs = active_registry.list_active()
+        requests_map: dict[str, Any] = {}
+        for spec in active_specs:
+            http_ext = spec.bazaar_http_extension(public_base_url=base)
+            requests_map[f"/api/v1/{spec.tool_name}"] = {
+                "method": "POST",
+                "headers": {"Content-Type": "application/json"},
+                "body": http_ext["info"]["input"]["body"],
+            }
+
+        known_answer_expectations: dict[str, list[dict[str, Any]]] = {
+            "validate_json_schema": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.valid", "equals": True},
+                {"path": "$.data.error_count", "equals": 0},
+            ],
+            "extract_table_json": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.table_count", "equals": 1},
+                {"path": "$.data.row_count", "equals": 1},
+            ],
+            "clean_html_markdown": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.title", "equals": "Q4 Update"},
+            ],
+            "diff_structured_json": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.identical", "equals": False},
+                {"path": "$.data.change_count", "equals": 1},
+            ],
+            "verify_x402_receipt": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.kind", "equals": "payment-response"},
+                {"path": "$.data.x402_version", "equals": 2},
+            ],
+            "verify_checkout_guardrail": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.approved", "equals": True},
+                {"path": "$.data.total_amount", "equals": 25.0},
+            ],
+            "firewall_payload": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.schema_valid", "equals": True},
+                {"path": "$.data.injection_signals_detected", "equals": 0},
+            ],
+            "reconcile_consensus_records": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.record_count", "equals": 2},
+                {"path": "$.data.conflict_count", "equals": 0},
+            ],
+            "compress_fact_preserving": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.facts_verified", "equals": True},
+            ],
+            "base_onchain_intel": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.network", "equals": "eip155:8453"},
+                {"path": "$.data.is_contract", "equals": True},
+            ],
+            "crypto_market_brief": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.quote_currency", "equals": "USD"},
+                {"path": "$.data.asset_count", "equals": 3},
+            ],
+            "audit_x402_endpoint": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.is_x402", "equals": True},
+                {"path": "$.data.canonical_base_usdc", "equals": True},
+                {"path": "$.data.can_pay", "equals": True},
+            ],
+            "web_research_search": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.query", "equals": "JSON Schema specification"},
+            ],
+        }
+
+        tests_map: dict[str, list[dict[str, Any]]] = {}
+        for spec in active_specs:
+            expects = known_answer_expectations.get(spec.tool_name)
+            if expects:
+                req_entry = requests_map[f"/api/v1/{spec.tool_name}"]
+                tests_map[f"/api/v1/{spec.tool_name}"] = [
+                    {
+                        "name": f"Deterministic known-answer check for {spec.tool_name}",
+                        "method": "POST",
+                        "body": req_entry["body"],
+                        "expect": expects,
+                    }
+                ]
+
+        return JSONResponse(
+            {
+                "payTo": [active_x402.pay_to],
+                "requests": requests_map,
+                "tests": tests_map,
+            }
+        )
+
+    async def mcp_server_card(_request: Request) -> JSONResponse:
+        """Standard MCP Server Card (`/.well-known/mcp.json` & `/.well-known/mcp/server-card.json`)."""
+        base = active_x402.public_base_url
+        active_specs = active_registry.list_active()
+        return JSONResponse(
+            {
+                "name": "com.ai-agentz/x402-extract-mcp",
+                "title": "x402-extract-mcp — Base On-Chain, Crypto, Search & Deterministic Guardrails",
+                "version": "1.1.0",
+                "description": (
+                    "16 x402 v2 Base Mainnet USDC MCP & REST micro-services: Base on-chain intel, "
+                    "crypto & DeFi TVL briefs, x402 endpoint security audit, multi-source web/code/academic search, "
+                    "structured HTML/table extraction, JSON Schema validation, checkout guardrails, and prompt-injection firewall."
+                ),
+                "homepage": base,
+                "repository": "https://github.com/grainbelter/grainbelter-x402-extract-mcp",
+                "remotes": [
+                    {
+                        "type": "streamable-http",
+                        "url": f"{base}{active_x402.mcp_path}",
+                    }
+                ],
+                "authentication": {"type": "x402", "x402Version": 2, "freeDiscovery": True},
+                "x402": {
+                    "version": 2,
+                    "network": active_x402.network,
+                    "asset": active_x402.asset,
+                    "payTo": active_x402.pay_to,
+                    "manifestUrl": f"{base}/.well-known/x402.json",
+                    "settlementPolicy": "verify_before_compute_settle_only_on_deterministic_pass",
+                },
+                "tools": [
+                    {
+                        "name": spec.tool_name,
+                        "description": spec.description,
+                        "category": spec.category,
+                        "priceAtomicUsdc": spec.price_atomic_usdc,
+                        "priceUsd": f"{spec.price_atomic_usdc / 1_000_000:.6f}",
+                        "restEndpoint": f"{base}/api/v1/{spec.tool_name}",
+                        "inputSchema": {k: v for k, v in spec.input_schema.items() if k != "$schema"},
+                    }
+                    for spec in active_specs
+                ],
+            }
+        )
+
+    async def x402_trust_txt(_request: Request) -> PlainTextResponse:
+        """P-256 base64url SPKI domain ownership key for x402-trust.com provider verification."""
+        explicit = os.getenv("X402_TRUST_PUBLIC_KEY", "").strip()
+        if explicit:
+            return PlainTextResponse(explicit + "\n", media_type="text/plain; charset=utf-8")
+        if signing_bundle is not None:
+            from cryptography.hazmat.primitives import serialization as _ser
+
+            priv_key, _ = signing_bundle
+            der = priv_key.public_key().public_bytes(
+                encoding=_ser.Encoding.DER,
+                format=_ser.PublicFormat.SubjectPublicKeyInfo,
+            )
+            spki_b64u = base64.urlsafe_b64encode(der).rstrip(b"=").decode("ascii")
+            return PlainTextResponse(spki_b64u + "\n", media_type="text/plain; charset=utf-8")
+        return PlainTextResponse("", status_code=404)
+
+    async def sitemap_xml(_request: Request) -> Response:
+        base = active_x402.public_base_url
+        urls = [
+            f"{base}/",
+            f"{base}/api/v1",
+            f"{base}/openapi.json",
+            f"{base}/llms.txt",
+            f"{base}/agents.json",
+            f"{base}/.well-known/x402",
+            f"{base}/.well-known/x402.json",
+            f"{base}/.well-known/paycheck.json",
+            f"{base}/.well-known/mcp.json",
+            f"{base}/.well-known/agent.json",
+        ] + [f"{base}/api/v1/{spec.tool_name}" for spec in active_registry.list_active()]
+        items = "".join(f"<url><loc>{_html_escape(u)}</loc></url>" for u in urls)
+        xml = f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{items}</urlset>'
+        return Response(content=xml, media_type="application/xml; charset=utf-8")
+
+    async def favicon_svg(_request: Request) -> Response:
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+            '<rect width="64" height="64" rx="14" fill="#0b1120"/>'
+            '<rect x="3" y="3" width="58" height="58" rx="11" fill="none" stroke="#38bdf8" stroke-width="3"/>'
+            '<text x="32" y="40" font-family="monospace" font-size="20" font-weight="700" fill="#4ade80" text-anchor="middle">x402</text>'
+            "</svg>"
+        )
+        return Response(
+            content=svg,
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
 
     async def landing_page(_request: Request) -> HTMLResponse:
         base = active_x402.public_base_url
@@ -2017,12 +2351,22 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
             Route("/.well-known/agent-card.json", endpoint=agent_card, methods=["GET"]),
             Route("/.well-known/x402.json", endpoint=x402_bazaar_manifest, methods=["GET"]),
             Route("/.well-known/x402", endpoint=x402_well_known_discovery, methods=["GET"]),
+            Route("/.well-known/paycheck.json", endpoint=paycheck_manifest, methods=["GET"]),
+            Route("/.well-known/mcp.json", endpoint=mcp_server_card, methods=["GET"]),
+            Route("/.well-known/mcp/server-card.json", endpoint=mcp_server_card, methods=["GET"]),
+            Route("/.well-known/openapi.json", endpoint=openapi_spec, methods=["GET"]),
+            Route("/.well-known/x402-trust.txt", endpoint=x402_trust_txt, methods=["GET"]),
             Route("/.well-known/glama.json", endpoint=glama_manifest, methods=["GET"]),
             Route("/.well-known/mcp-registry-auth", endpoint=mcp_registry_auth_proof, methods=["GET"]),
+            Route("/mcp/server-card", endpoint=mcp_server_card, methods=["GET"]),
             Route("/openapi.json", endpoint=openapi_spec, methods=["GET"]),
             Route("/llms.txt", endpoint=llms_txt, methods=["GET"]),
             Route("/agents.json", endpoint=agents_json, methods=["GET"]),
             Route("/robots.txt", endpoint=robots_txt, methods=["GET"]),
+            Route("/sitemap.xml", endpoint=sitemap_xml, methods=["GET"]),
+            Route("/favicon.svg", endpoint=favicon_svg, methods=["GET"]),
+            Route("/favicon.ico", endpoint=favicon_svg, methods=["GET"]),
+            Route("/favicon.png", endpoint=favicon_svg, methods=["GET"]),
             Route("/api/v1", endpoint=rest_tools_index, methods=["GET"]),
             Route("/api/v1/", endpoint=rest_tools_index, methods=["GET"]),
             Route("/api/v1/{tool_name:str}", endpoint=rest_tool_endpoint, methods=["GET", "POST"]),

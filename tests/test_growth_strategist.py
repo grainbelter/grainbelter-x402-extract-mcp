@@ -76,7 +76,7 @@ def test_growth_strategist_cold_start_and_populated_multi_stakeholder_loop(
     # 1. Cold-start brief (0 settled calls, persist=False read-only)
     strategist = GrowthStrategist(
         db_path=db_path,
-        public_base_url="https://135-126-199-74.sslip.io",
+        public_base_url="https://203-0-113-10.sslip.io",
         use_llm_note=False,
     )
     cold_brief = strategist.generate_brief(persist=False, now=1_800_000_000)
@@ -181,7 +181,7 @@ async def test_http_partner_discovery_unmet_demand_capture_and_operator_growth_a
         x402_config=X402Config(
             facilitator_url="http://mock-facilitator",
             pay_to="0xF3e5E55b49f7B00C7C40147208ceb49b8333Fa6E",
-            public_base_url="https://135-126-199-74.sslip.io",
+            public_base_url="https://203-0-113-10.sslip.io",
         ),
     )
 
@@ -394,7 +394,7 @@ async def test_f01_a2a_net_spread_accounting_preserves_worker_solvency_and_peer_
             network="eip155:8453",
             asset="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
             pay_to="0xF3e5E55b49f7B00C7C40147208ceb49b8333Fa6E",
-            public_base_url="https://135-126-199-74.sslip.io",
+            public_base_url="https://203-0-113-10.sslip.io",
             referrer_bps=500,
         )
     )

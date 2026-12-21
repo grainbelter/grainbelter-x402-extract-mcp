@@ -30,7 +30,7 @@ def test_all_12_tools_pass_strict_x402_v2_bazaar_mcp_schema_and_server_json() ->
         asset="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
         pay_to="0xF3e5E55b49f7B00C7C40147208ceb49b8333Fa6E",
         facilitator_url="https://facilitator.payai.network",
-        public_base_url="https://135-126-199-74.sslip.io",
+        public_base_url="https://203-0-113-10.sslip.io",
     )
     reg = build_full_pricing_registry()
     report = validate_local_discovery_bundle(
@@ -39,7 +39,7 @@ def test_all_12_tools_pass_strict_x402_v2_bazaar_mcp_schema_and_server_json() ->
         server_json_path=REPO_ROOT / "server.json",
     )
     assert report["passed"] is True
-    assert report["tool_count"] == 12
+    assert report["tool_count"] == 16
     assert report["mcp_registry_server_json"]["valid"] is True
     assert report["mcp_registry_server_json"]["description_length"] <= 100
 
@@ -61,7 +61,7 @@ def test_middleware_enriches_facilitator_payload_and_client_echoes_extensions(tm
         network="eip155:8453",
         asset="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
         pay_to="0xF3e5E55b49f7B00C7C40147208ceb49b8333Fa6E",
-        public_base_url="https://135-126-199-74.sslip.io",
+        public_base_url="https://203-0-113-10.sslip.io",
     )
     mw = X402PaymentMiddleware(
         app=lambda scope, receive, send: None,  # type: ignore[arg-type]
@@ -76,13 +76,13 @@ def test_middleware_enriches_facilitator_payload_and_client_echoes_extensions(tm
     # 1. Lightweight client omits scheme, network, resource, and extensions -> middleware backfills all 4!
     minimal_buyer_payload: dict[str, Any] = {
         "x402Version": 2,
-        "resource": {"url": "https://135-126-199-74.sslip.io/mcp#validate_json_schema"},
+        "resource": {"url": "https://203-0-113-10.sslip.io/mcp#validate_json_schema"},
         "payload": {"signature": "0xabc", "authorization": {}},
     }
     enriched = mw._enrich_payment_payload_for_facilitator(minimal_buyer_payload, spec, req)
     assert enriched["scheme"] == "exact"
     assert enriched["network"] == "eip155:8453"
-    assert enriched["resource"]["url"] == "https://135-126-199-74.sslip.io/mcp"
+    assert enriched["resource"]["url"] == "https://203-0-113-10.sslip.io/mcp"
     assert enriched["resource"]["serviceName"] == "x402-extract-mcp"
     assert enriched["extensions"]["bazaar"]["info"]["input"]["toolName"] == "validate_json_schema"
 
@@ -95,7 +95,7 @@ def test_middleware_enriches_facilitator_payload_and_client_echoes_extensions(tm
     )
     assert signed_payload["scheme"] == "exact"
     assert signed_payload["network"] == "eip155:8453"
-    assert signed_payload["resource"]["url"] == "https://135-126-199-74.sslip.io/mcp"
+    assert signed_payload["resource"]["url"] == "https://203-0-113-10.sslip.io/mcp"
     assert signed_payload["extensions"]["bazaar"]["info"]["input"]["type"] == "mcp"
 
 
@@ -122,7 +122,7 @@ def test_check_payai_bazaar_status_parses_catalog_and_listing_status() -> None:
     with httpx.Client(transport=httpx.MockTransport(_handler)) as client:
         res = check_payai_bazaar_status(
             facilitator_url="https://facilitator.payai.network",
-            public_mcp_url="https://135-126-199-74.sslip.io/mcp",
+            public_mcp_url="https://203-0-113-10.sslip.io/mcp",
             pay_to="0xF3e5E55b49f7B00C7C40147208ceb49b8333Fa6E",
             tool_names=["validate_json_schema", "firewall_payload"],
             http_client=client,
@@ -255,7 +255,7 @@ def test_mcp_get_head_probes_and_stateless_sse_405_and_caddy_cors(tmp_path: Path
         body = r_get.json()
         assert body["status"] == "ok"
         assert body["stateless"] is True
-        assert body["toolsCount"] == 12
+        assert body["toolsCount"] == 16
 
         # CRITICAL-02: GET /mcp with Accept: text/event-stream returns 405 immediately (never hangs on SSE)
         r_sse = client.get("/mcp", headers={"Accept": "text/event-stream"})

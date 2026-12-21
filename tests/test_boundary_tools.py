@@ -106,7 +106,7 @@ async def test_full_catalog_registers_all_12_tools_in_mcp_a2a_and_bazaar_manifes
         public_base_url="https://extract.example.com",
     )
     manifest = build_bazaar_manifest(registry=build_full_pricing_registry(), x402_config=cfg)
-    assert manifest["resourceCount"] == 12
+    assert manifest["resourceCount"] == 16
     assert all(r["resource"]["url"] == "https://extract.example.com/mcp" for r in manifest["resources"])
     listed_tools = {r["extensions"]["bazaar"]["info"]["input"]["toolName"] for r in manifest["resources"]}
     for tool in NEW_4_TOOLS:
@@ -125,7 +125,7 @@ async def test_full_catalog_registers_all_12_tools_in_mcp_a2a_and_bazaar_manifes
             assert r_health.status_code == 200
             h = r_health.json()
             assert h["phase"] == "4"
-            assert len(h["active_tools"]) == 12
+            assert len(h["active_tools"]) == 16
             for tool in NEW_4_TOOLS:
                 assert tool in h["active_tools"]
 
@@ -136,13 +136,13 @@ async def test_full_catalog_registers_all_12_tools_in_mcp_a2a_and_bazaar_manifes
             )
             assert r_list.status_code == 200
             mcp_names = [t["name"] for t in r_list.json()["result"]["tools"]]
-            assert len(mcp_names) == 12
+            assert len(mcp_names) == 16
             for tool in NEW_4_TOOLS:
                 assert tool in mcp_names
 
             r_x402 = await client.get("/.well-known/x402.json")
             assert r_x402.status_code == 200
-            assert r_x402.json()["resourceCount"] == 12
+            assert r_x402.json()["resourceCount"] == 16
 
 
 # =============================================================================

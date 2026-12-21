@@ -2,10 +2,12 @@
 
 [![x402-extract-mcp MCP connector](https://glama.ai/mcp/connectors/com.ai-agentz/x402-extract-mcp/badges/score.svg)](https://glama.ai/mcp/connectors/com.ai-agentz/x402-extract-mcp)
 [![grainbelter/grainbelter-x402-extract-mcp MCP server](https://glama.ai/mcp/servers/grainbelter/grainbelter-x402-extract-mcp/badges/score.svg)](https://glama.ai/mcp/servers/grainbelter/grainbelter-x402-extract-mcp)
+[![Settled Verified Seller](https://settled.tools/badge/seller/0xf3e5e55b49f7b00c7c40147208ceb49b8333fa6e.svg)](https://settled.tools/claim?wallet=0xf3e5e55b49f7b00c7c40147208ceb49b8333fa6e)
+[![Lumière PayCheck](https://lumierepaycheck.org/badge?url=https%3A%2F%2Fai-agentz.com%2Fapi%2Fv1%2Fvalidate_json_schema)](https://lumierepaycheck.org/e?url=https%3A%2F%2Fai-agentz.com%2Fapi%2Fv1%2Fvalidate_json_schema)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Network: Base Mainnet](https://img.shields.io/badge/x402_v2-Base_Mainnet_(eip155:8453)-0052FF.svg)](https://ai-agentz.com/.well-known/x402)
 
-Production **x402 v2 AI Micro-Service Swarm & MCP Server** on **Base Mainnet (`eip155:8453`)** exposing **12 verified micro-services** across **24 live PayAI Bazaar endpoints** (**12 Direct HTTP REST** `POST /api/v1/<tool>` + **12 Stateless Streamable HTTP MCP** `POST /mcp`) plus an **ES256-signed A2A v1.0 Task Broker** (`/a2a`).
+Production **x402 v2 AI Intelligence, Research & Guardrail Micro-Service Swarm & MCP Server** on **Base Mainnet (`eip155:8453`)** exposing **16 verified micro-services** across **32 live PayAI Bazaar endpoints** (**16 Direct HTTP REST** `POST /api/v1/<tool>` + **16 Stateless Streamable HTTP MCP** `POST /mcp`) plus an **ES256-signed A2A v1.0 Task Broker** (`/a2a`).
 
 Every paid request enforces **Zero-Debit-on-Failure**:
 1. x402 v2 `/verify` runs **before** compute (no unauthenticated LLM/CPU burn).
@@ -20,7 +22,7 @@ Browse our live listings on Glama:
 - **Open-Source MCP Server Listing:** [grainbelter/grainbelter-x402-extract-mcp on Glama](https://glama.ai/mcp/servers/grainbelter/grainbelter-x402-extract-mcp)
 - **Hosted MCP Connector (`https://ai-agentz.com/mcp`):** [com.ai-agentz/x402-extract-mcp on Glama](https://glama.ai/mcp/connectors/com.ai-agentz/x402-extract-mcp)
 
-You can browse all 12 tool definitions, inspect their quality score, and test the server online using [Glama MCP Inspector](https://glama.ai/mcp/inspector).
+You can browse all 16 tool definitions, inspect their quality score, and test the server online using [Glama MCP Inspector](https://glama.ai/mcp/inspector).
 
 ---
 
@@ -30,17 +32,19 @@ You can browse all 12 tool definitions, inspect their quality score, and test th
 |---|---|---|
 | Landing & Quickstart | `GET https://ai-agentz.com/` | Free |
 | x402 Domain Discovery (`x402scan`) | `GET https://ai-agentz.com/.well-known/x402` | Free |
-| x402 Full Manifest (12 MCP + 12 REST) | `GET https://ai-agentz.com/.well-known/x402.json` | Free |
+| x402 Full Manifest (16 MCP + 16 REST) | `GET https://ai-agentz.com/.well-known/x402.json` | Free |
+| Lumière PayCheck Wallet & Known-Answer Tests | `GET https://ai-agentz.com/.well-known/paycheck.json` | Free |
+| MCP Server Card | `GET https://ai-agentz.com/.well-known/mcp.json` | Free |
 | OpenAPI 3.1.0 Spec | `GET https://ai-agentz.com/openapi.json` | Free |
 | Direct HTTP REST Index | `GET https://ai-agentz.com/api/v1` | Free |
 | Direct HTTP REST Tool Execution | `POST https://ai-agentz.com/api/v1/<tool_name>` | x402 v2 USDC (Base Mainnet) |
 | Stateless MCP Streamable HTTP | `POST https://ai-agentz.com/mcp` | Free discovery; x402 v2 on `tools/call` |
 | ES256-Signed A2A Agent Card | `GET https://ai-agentz.com/.well-known/agent.json` | Free |
-| AI Crawlers & Directories | `/llms.txt`, `/agents.json`, `/.well-known/glama.json`, `/robots.txt` | Free |
+| AI Crawlers & Directories | `/llms.txt`, `/agents.json`, `/.well-known/glama.json`, `/sitemap.xml`, `/robots.txt` | Free |
 
 ---
 
-## 12 Active Micro-Services (Direct REST & MCP)
+## 16 Active Micro-Services (Direct REST & MCP)
 
 | # | Tool Name | REST Endpoint | Price (USDC) | Execution & Hard Gate |
 |---:|---|---|---:|---|
@@ -56,6 +60,10 @@ You can browse all 12 tool definitions, inspect their quality score, and test th
 | 10 | `firewall_payload` | `POST /api/v1/firewall_payload` | `$0.0030` | Prompt-injection & control-char cleanroom firewall + Draft 2020-12 gate |
 | 11 | `reconcile_consensus_records` | `POST /api/v1/reconcile_consensus_records` | `$0.0045` | Multi-source exact/numeric/enum/timestamp consensus & conflict detector |
 | 12 | `compress_fact_preserving` | `POST /api/v1/compress_fact_preserving` | `$0.0040` | Budgeted context compression with deterministic verbatim `required_facts` gate |
+| 13 | `base_onchain_intel` | `POST /api/v1/base_onchain_intel` | `$0.0080` | Live Base Mainnet wallet, USDC/ERC-20 balance, bytecode, tx count & gas intel |
+| 14 | `crypto_market_brief` | `POST /api/v1/crypto_market_brief` | `$0.0080` | Cross-source reconciled USD spot crypto quotes (DefiLlama + Coinbase) & DeFi chain TVL |
+| 15 | `audit_x402_endpoint` | `POST /api/v1/audit_x402_endpoint` | `$0.0050` | SSRF-safe live x402 v1/v2/MCP quote decoder, Base USDC check & pre-pay risk auditor |
+| 16 | `web_research_search` | `POST /api/v1/web_research_search` | `$0.0060` | Concurrent multi-source research search across Wikipedia, GitHub, Hacker News & arXiv |
 
 ---
 

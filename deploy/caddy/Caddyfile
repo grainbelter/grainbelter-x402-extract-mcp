@@ -22,7 +22,7 @@
 	header @html_routes Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
 
 	# Public CORS strictly on public discovery, REST, MCP, and A2A routes (never /dashboard or /api/operator/*)
-	@public_cors path / /health /.well-known/* /openapi.json /llms.txt /agents.json /robots.txt /api/v1 /api/v1/* /mcp /mcp/ /a2a /a2a/*
+	@public_cors path / /health /.well-known/* /openapi.json /llms.txt /agents.json /robots.txt /sitemap.xml /favicon.ico /favicon.svg /favicon.png /mcp/server-card /api/v1 /api/v1/* /mcp /mcp/ /a2a /a2a/*
 	header @public_cors {
 		Access-Control-Allow-Origin "*"
 		Access-Control-Expose-Headers "PAYMENT-REQUIRED, PAYMENT-RESPONSE, Mcp-Session-Id"
@@ -31,7 +31,7 @@
 	# Allow CORS preflight strictly on public x402 / MCP / A2A routes
 	@public_options {
 		method OPTIONS
-		path / /health /.well-known/* /openapi.json /llms.txt /agents.json /robots.txt /api/v1 /api/v1/* /mcp /mcp/ /a2a /a2a/*
+		path / /health /.well-known/* /openapi.json /llms.txt /agents.json /robots.txt /sitemap.xml /favicon.ico /favicon.svg /favicon.png /mcp/server-card /api/v1 /api/v1/* /mcp /mcp/ /a2a /a2a/*
 	}
 	handle @public_options {
 		header Access-Control-Allow-Origin "*"
@@ -43,7 +43,9 @@
 
 	# Free discovery, landing & health endpoints
 	handle / {
-		reverse_proxy 127.0.0.1:{$PORT:8000}
+		reverse_proxy 127.0.0.1:{$PORT:8000} {
+			header_up X-Real-IP {remote_host}
+		}
 	}
 
 	handle /health {
@@ -66,11 +68,35 @@
 		reverse_proxy 127.0.0.1:{$PORT:8000}
 	}
 
+	handle /.well-known/paycheck.json {
+		reverse_proxy 127.0.0.1:{$PORT:8000}
+	}
+
+	handle /.well-known/mcp.json {
+		reverse_proxy 127.0.0.1:{$PORT:8000}
+	}
+
+	handle /.well-known/mcp/* {
+		reverse_proxy 127.0.0.1:{$PORT:8000}
+	}
+
+	handle /.well-known/openapi.json {
+		reverse_proxy 127.0.0.1:{$PORT:8000}
+	}
+
+	handle /.well-known/x402-trust.txt {
+		reverse_proxy 127.0.0.1:{$PORT:8000}
+	}
+
 	handle /.well-known/glama.json {
 		reverse_proxy 127.0.0.1:{$PORT:8000}
 	}
 
 	handle /.well-known/mcp-registry-auth {
+		reverse_proxy 127.0.0.1:{$PORT:8000}
+	}
+
+	handle /mcp/server-card {
 		reverse_proxy 127.0.0.1:{$PORT:8000}
 	}
 
@@ -87,6 +113,15 @@
 	}
 
 	handle /robots.txt {
+		reverse_proxy 127.0.0.1:{$PORT:8000}
+	}
+
+	handle /sitemap.xml {
+		reverse_proxy 127.0.0.1:{$PORT:8000}
+	}
+
+	@favicons path /favicon.ico /favicon.svg /favicon.png
+	handle @favicons {
 		reverse_proxy 127.0.0.1:{$PORT:8000}
 	}
 

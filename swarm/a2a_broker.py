@@ -44,9 +44,12 @@ from swarm.extractor import (
 )
 from swarm.tools import (
     ToolExecutionResult,
+    run_audit_x402_endpoint,
+    run_base_onchain_intel,
     run_classify_content_json,
     run_clean_html_markdown,
     run_compress_fact_preserving,
+    run_crypto_market_brief,
     run_diff_structured_json,
     run_extract_table_json,
     run_firewall_payload,
@@ -55,6 +58,7 @@ from swarm.tools import (
     run_validate_json_schema,
     run_verify_checkout_guardrail,
     run_verify_x402_receipt,
+    run_web_research_search,
 )
 from swarm.verifier import verify_payload
 
@@ -476,6 +480,38 @@ class A2ABroker:
                 required_facts=arguments.get("required_facts"),
                 auto_preserve_entities=bool(arguments.get("auto_preserve_entities", True)),
                 case_sensitive=bool(arguments.get("case_sensitive", False)),
+            )
+
+        if tool_name == "base_onchain_intel":
+            return await run_base_onchain_intel(
+                address=str(arguments.get("address", "")),
+                token_address=arguments.get("token_address"),
+                http_client=self.http_client,
+            )
+
+        if tool_name == "crypto_market_brief":
+            return await run_crypto_market_brief(
+                symbols=arguments.get("symbols"),
+                include_chain_tvl=bool(arguments.get("include_chain_tvl", True)),
+                http_client=self.http_client,
+            )
+
+        if tool_name == "audit_x402_endpoint":
+            return await run_audit_x402_endpoint(
+                url=str(arguments.get("url", "")),
+                method=str(arguments.get("method", "POST")),
+                max_price_usd=arguments.get("max_price_usd"),
+                probe_body=arguments.get("probe_body"),
+                extractor=self.extractor,
+                http_client=self.http_client,
+            )
+
+        if tool_name == "web_research_search":
+            return await run_web_research_search(
+                query=str(arguments.get("query", "")),
+                max_results=int(arguments.get("max_results", 8)),
+                sources=arguments.get("sources"),
+                http_client=self.http_client,
             )
 
         raise ValueError(f"Unsupported local tool: {tool_name}")
