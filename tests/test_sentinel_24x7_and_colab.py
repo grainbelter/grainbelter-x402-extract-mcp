@@ -1,0 +1,317 @@
+"""Tests for the 3-Layer 24/7 Sentinel, Alerting & Opportunity System:
+  - Layer 1: `swarm/sentinel_24x7.py` (empirical Caddy log forensics, Ollama warm-RAM auto-heal,
+    Coinbase CDP + PayAI Bazaar checks, organic revenue & unmet demand opportunity alerts,
+    and deduplicated email dispatch)
+  - Layer 2: `scripts/colab_24x7_sentinel.py`, `colab/x402_24x7_colab_sentinel.ipynb`, and
+    `/api/operator/sentinel` + `/ingest` + `/ack` routes in `server/main.py`.
+"""
+
+from __future__ import annotations
+
+import configparser
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from eth_account import Account
+
+from finance.ledger import SwarmLedger
+from scripts.colab_24x7_sentinel import (
+    CDP_DISCOVERY_URL,
+    PAYAI_DISCOVERY_URL,
+    run_sentinel_cycle,
+)
+from server.main import create_app
+from server.x402_middleware import X402Config, build_full_pricing_registry
+from swarm.extractor import ExtractorConfig, StructuredExtractor
+from swarm.sentinel_24x7 import Sentinel24x7
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_sentinel_24x7_detects_caddy_errors_slow_latency_auto_warms_ollama_and_dedups_email(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BRIEFING_EMAIL_TO", "operator@example.com")
+    monkeypatch.setenv("VPS_BRIEFING_EMAIL_SECRET", "re_test_mock_key")
+
+    db_path = tmp_path / "sentinel.db"
+    ledger = SwarmLedger(db_path)
+    ledger.register_worker("tier1-ollama-primary", "qwen2.5:3b", initial_balance_atomic=50_000)
+
+    # Baseline scan #0 initializes organic_settled_transactions = 0
+    warm_calls = {"count": 0}
+
+    def _ollama_and_mkt_mock(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/api/ps"):
+            # First check: model evicted from RAM; after generate: warm in RAM
+            models = [{"name": "qwen2.5:3b"}] if warm_calls["count"] > 0 else []
+            return httpx.Response(200, json={"models": models})
+        if url.endswith("/api/generate"):
+            warm_calls["count"] += 1
+            return httpx.Response(200, json={"response": "ok"})
+        if "/discovery/resources" in url:
+            return httpx.Response(200, json={"pagination": {"total": 0}, "items": []})
+        if "/discovery/listing-status" in url:
+            return httpx.Response(200, json={"listed": True})
+        return httpx.Response(404)
+
+    emailed: list[dict[str, Any]] = []
+
+    def _fake_email(**kwargs: Any) -> dict[str, Any]:
+        emailed.append(kwargs)
+        return {"provider": "mock", "to": kwargs["to_addrs"]}
+
+    cfg = X402Config(
+        network="eip155:8453",
+        asset="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        pay_to="0xF3e5E55b49f7B00C7C40147208ceb49b8333Fa6E",
+        facilitator_url="https://facilitator.payai.network",
+        public_base_url="https://ai-agentz.com",
+    )
+    sentinel = Sentinel24x7(db_path=db_path, x402_config=cfg)
+
+    with httpx.Client(transport=httpx.MockTransport(_ollama_and_mkt_mock)) as client:
+        r0 = sentinel.run_scan(
+            now=1_900_000_000,
+            caddy_log_lines=[],
+            http_client=client,
+            email_dispatcher=_fake_email,
+        )
+        assert warm_calls["count"] == 1
+        assert r0["scan_summary"]["ollama_warm_in_ram"] is True
+
+        # Record 1 organic third-party settlement + 1 unmet tool demand signal
+        ledger.record_settlement(
+            tx_id="0x" + "11" * 32,
+            tool_name="base_onchain_intel",
+            worker_id="tier1-ollama-primary",
+            payer="0x2222222222222222222222222222222222222222",
+            amount_atomic=8000,
+            compute_cost_atomic=0,
+        )
+        ledger.record_demand_signal("mcp_unmet", "solana_whale_tracker", now=1_900_000_100)
+
+        caddy_lines = [
+            # Random internet scanner noise -> must be ignored
+            json.dumps({"status": 404, "duration": 0.001, "request": {"method": "GET", "uri": "/wp-login.php", "headers": {"User-Agent": ["scanner"]}}}),
+            # Real MCP client 403 error -> PROBLEM (HIGH)
+            json.dumps({"status": 403, "duration": 0.012, "request": {"method": "POST", "uri": "/mcp", "headers": {"User-Agent": ["CustomAgent/1.0"]}}}),
+            # Slow 28.5s LLM call -> PROBLEM (HIGH)
+            json.dumps({"status": 200, "duration": 28.5, "request": {"method": "POST", "uri": "/api/v1/summarize_structured_json", "headers": {"User-Agent": ["Settled/1.0"], "Payment-Signature": ["abc"]}}}),
+            # 4 external 402 quotes without paid conversion when tested alone
+        ]
+
+        r1 = sentinel.run_scan(
+            now=1_900_000_600,
+            caddy_log_lines=caddy_lines,
+            http_client=client,
+            email_dispatcher=_fake_email,
+        )
+        snap = r1["queue_snapshot"]
+        problem_fps = {p["fingerprint"] for p in snap["open_problems"]}
+        opp_fps = {o["fingerprint"] for o in snap["open_opportunities"]}
+
+        assert "caddy_http_error:POST /mcp:403" in problem_fps
+        assert "caddy_slow_latency:/api/v1/summarize_structured_json" in problem_fps
+        assert "new_organic_revenue_milestone:1" in opp_fps
+        assert "unmet_demand:mcp_unmet:solana_whale_tracker" in opp_fps
+        assert len(emailed) == 1
+
+        # Immediate repeat scan within 4h cooldown must NOT send duplicate spam email!
+        sentinel.run_scan(
+            now=1_900_000_900,
+            caddy_log_lines=caddy_lines,
+            http_client=client,
+            email_dispatcher=_fake_email,
+        )
+        assert len(emailed) == 1
+
+
+@pytest.mark.mcp_jsonrpc_signaling
+@pytest.mark.anyio
+async def test_operator_sentinel_endpoints_and_colab_24x7_cycle_integration(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = "test-operator-secret-token"
+    monkeypatch.setenv("METRICS_AUTH_TOKEN", token)
+    monkeypatch.setenv("BRIEFING_EMAIL_TO", "")
+
+    seller = Account.create()
+    ledger = SwarmLedger(tmp_path / "colab_int.db")
+    ledger.register_worker("tier1-ollama-primary", "qwen2.5:3b", initial_balance_atomic=50_000)
+
+    cfg = X402Config(
+        network="eip155:8453",
+        asset="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        pay_to=seller.address,
+        facilitator_url="https://facilitator.payai.network",
+        public_base_url="https://ai-agentz.com",
+    )
+    app = create_app(
+        ledger=ledger,
+        extractor=StructuredExtractor(config=ExtractorConfig()),
+        pricing_registry=build_full_pricing_registry(),
+        x402_config=cfg,
+    )
+
+    async with app.app.state.mcp.session_manager.run():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="https://ai-agentz.com",
+        ) as async_app_client:
+            # 1. Unauthenticated /api/operator/sentinel returns 401
+            r_unauth = await async_app_client.get("/api/operator/sentinel")
+            assert r_unauth.status_code == 401
+
+            # Bridge sync httpx.Client used by colab_24x7_sentinel into our ASGI app + mocked CDP/PayAI/Ollama
+            # Prepare deterministic sync responses by pre-fetching from async_app_client where needed,
+            # or testing ingest + dashboard + ack directly and testing run_sentinel_cycle with MockTransport!
+            r_health = await async_app_client.get("/health")
+            r_mcp_list = await async_app_client.post(
+                "/mcp",
+                headers={
+                    "Accept": "application/json, text/event-stream",
+                    "Content-Type": "application/json",
+                    "Origin": "https://colab.research.google.com",
+                },
+                json={"jsonrpc": "2.0", "id": "1", "method": "tools/list", "params": {}},
+            )
+            assert r_mcp_list.status_code == 200
+            r_mcp_quote = await async_app_client.post(
+                "/mcp",
+                headers={
+                    "Accept": "application/json, text/event-stream",
+                    "Content-Type": "application/json",
+                    "Origin": "https://colab.research.google.com",
+                },
+                json={
+                    "jsonrpc": "2.0",
+                    "id": "2",
+                    "method": "tools/call",
+                    "params": {
+                        "name": "validate_json_schema",
+                        "arguments": {"payload": {"ok": True}, "json_schema": {"type": "object"}},
+                    },
+                },
+            )
+            r_rest_402 = await async_app_client.post(
+                "/api/v1/validate_json_schema",
+                json={"payload": {"ok": True}, "json_schema": {"type": "object"}},
+            )
+
+            captured_ingest_payload: dict[str, Any] = {}
+
+            def _colab_world_mock(req: httpx.Request) -> httpx.Response:
+                u = str(req.url)
+                if u == "http://127.0.0.1:11434/api/tags":
+                    return httpx.Response(200, json={"models": [{"name": "qwen2.5:7b"}]})
+                if u == "http://127.0.0.1:11434/api/generate":
+                    idea = {
+                        "title": "DeFi Token Rug-Risk & Liquidity Depth Check",
+                        "evidence": "Top trending CDP endpoints are token safety & liquidity checks at $0.01 USDC.",
+                        "recommended_action": "Add zero-cost DexScreener + Base bytecode rug-risk endpoint at $0.009.",
+                    }
+                    return httpx.Response(200, json={"response": json.dumps(idea)})
+                if u.startswith(CDP_DISCOVERY_URL):
+                    items = [
+                        {"type": "http", "resource": f"https://ai-agentz.com/api/v1/tool_{i}", "accepts": [{"payTo": seller.address}]}
+                        for i in range(16)
+                    ] + [
+                        {"type": "mcp", "resource": f"https://ai-agentz.com/mcp#tool_{i}", "accepts": [{"payTo": seller.address}]}
+                        for i in range(16)
+                    ] + [
+                        {"type": "http", "resource": "https://peer.example/api/token_rug_check", "accepts": [{"network": "eip155:8453", "amount": "10000"}]}
+                    ]
+                    return httpx.Response(200, json={"pagination": {"total": len(items)}, "items": items})
+                if u.startswith(PAYAI_DISCOVERY_URL):
+                    items = [{"resource": f"https://ai-agentz.com/api/v1/t_{i}"} for i in range(32)]
+                    return httpx.Response(200, json={"items": items})
+                if req.url.path == "/health":
+                    return httpx.Response(r_health.status_code, content=r_health.content, headers=r_health.headers)
+                if req.url.path == "/mcp":
+                    body = json.loads(req.content.decode("utf-8"))
+                    src = r_mcp_list if body.get("method") == "tools/list" else r_mcp_quote
+                    return httpx.Response(src.status_code, content=src.content, headers=src.headers)
+                if req.url.path == "/api/v1/validate_json_schema":
+                    return httpx.Response(r_rest_402.status_code, content=r_rest_402.content, headers=r_rest_402.headers)
+                if req.url.path.startswith("/.well-known/"):
+                    return httpx.Response(200, json={"ok": True})
+                if req.url.path == "/api/operator/sentinel/ingest":
+                    assert req.headers.get("authorization") == f"Bearer {token}"
+                    captured_ingest_payload.update(json.loads(req.content.decode("utf-8")))
+                    return httpx.Response(201, json={"accepted": True})
+                return httpx.Response(404)
+
+            with httpx.Client(transport=httpx.MockTransport(_colab_world_mock)) as sync_mock:
+                cycle_out = run_sentinel_cycle(
+                    base_url="https://ai-agentz.com",
+                    operator_token=token,
+                    run_market_scan=True,
+                    checks_completed=7,
+                    runtime_tier="gpu:Tesla T4",
+                    client=sync_mock,
+                )
+            assert cycle_out["probe"]["ok"] is True
+            assert cycle_out["ingest_ok"] is True
+            assert cycle_out["market_scan"]["cdp_our_count"] == 32
+            assert cycle_out["market_scan"]["payai_our_count"] == 32
+            assert len(captured_ingest_payload["events"]) == 1
+
+            # Replay captured Colab payload into the real ASGI /api/operator/sentinel/ingest endpoint
+            auth_hdr = {"Authorization": f"Bearer {token}"}
+            r_ing = await async_app_client.post(
+                "/api/operator/sentinel/ingest",
+                headers=auth_hdr,
+                json=captured_ingest_payload,
+            )
+            assert r_ing.status_code == 201
+            assert r_ing.json()["ingested_events"] == 1
+
+            # Verify /api/operator/sentinel and /dashboard reflect live Colab heartbeat + LLM opportunity
+            r_snap = await async_app_client.get("/api/operator/sentinel", headers=auth_hdr)
+            assert r_snap.status_code == 200
+            snap_json = r_snap.json()
+            assert snap_json["open_count"] == 1
+            assert snap_json["colab_heartbeat"]["runtime_tier"] == "gpu:Tesla T4"
+            assert "DeFi Token Rug-Risk" in snap_json["open_opportunities"][0]["title"]
+
+            r_dash = await async_app_client.get("/dashboard", headers=auth_hdr)
+            assert r_dash.status_code == 200
+            assert "ONLINE (gpu:Tesla T4" in r_dash.text
+            assert "DeFi Token Rug-Risk" in r_dash.text
+
+            # Acknowledge event via /api/operator/sentinel/ack
+            fp = snap_json["open_opportunities"][0]["fingerprint"]
+            r_ack = await async_app_client.post(
+                "/api/operator/sentinel/ack",
+                headers=auth_hdr,
+                json={"fingerprints": [fp], "note": "Queued for sprint evaluation by Antigravity"},
+            )
+            assert r_ack.status_code == 200
+            assert r_ack.json()["acknowledged_count"] == 1
+
+            r_snap2 = await async_app_client.get("/api/operator/sentinel", headers=auth_hdr)
+            assert r_snap2.json()["open_count"] == 0
+
+
+def test_sentinel_systemd_units_and_colab_notebook_json_valid() -> None:
+    svc_path = REPO_ROOT / "deploy" / "systemd" / "x402-sentinel.service"
+    tmr_path = REPO_ROOT / "deploy" / "systemd" / "x402-sentinel.timer"
+    nb_path = REPO_ROOT / "colab" / "x402_24x7_colab_sentinel.ipynb"
+
+    for unit in (svc_path, tmr_path):
+        cp = configparser.ConfigParser(interpolation=None, strict=False)
+        cp.read(unit, encoding="utf-8")
+        assert "Unit" in cp
+
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
+    assert nb["nbformat"] == 4
+    assert len(nb["cells"]) >= 3
+    raw_nb = nb_path.read_text(encoding="utf-8")
+    assert "PRIVATE KEY" not in raw_nb

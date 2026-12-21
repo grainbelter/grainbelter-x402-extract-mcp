@@ -1,0 +1,16 @@
+[Unit]
+Description=x402-extract-mcp 24/7 Empirical Traffic, Marketplace & Opportunity Sentinel
+After=network-online.target x402-extract-mcp.service caddy.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/x402-extract-mcp
+EnvironmentFile=-/opt/x402-extract-mcp/.env
+EnvironmentFile=-/etc/x402-email.env
+ExecStart=/opt/x402-extract-mcp/.venv/bin/python -m swarm.sentinel_24x7 --db /opt/x402-extract-mcp/finance/ledger.db
+TimeoutStartSec=120
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=x402-sentinel

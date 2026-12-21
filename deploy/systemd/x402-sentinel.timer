@@ -1,0 +1,12 @@
+[Unit]
+Description=Run x402-extract-mcp 24/7 Empirical Sentinel every 10 minutes
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=10min
+RandomizedDelaySec=15s
+Persistent=true
+Unit=x402-sentinel.service
+
+[Install]
+WantedBy=timers.target

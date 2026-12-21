@@ -1,0 +1,601 @@
+#!/usr/bin/env python3
+"""External 24/7 Google Colab Out-of-Band Sentinel & Market Opportunity Analyst.
+
+Runs inside a 24/7 Google Colab runtime (CPU ~0.07 CU/hr for continuous 24/7 black-box
+monitoring, or T4/L4 GPU with local Ollama for deep market & conversion synthesis) or
+via `colab run scripts/colab_24x7_sentinel.py --once`.
+
+Two continuous loops from Google's external cloud network:
+  1. Every 5 minutes — Out-of-Band Black-Box E2E Audit:
+     - Verifies TLS, latency, and `facilitator_mode == "cdp+payai_dual"` on `/health`.
+     - Verifies cross-origin `POST /mcp` (`Origin: https://colab.research.google.com`)
+       free `tools/list` discovery AND x402 v2 JSON-RPC `PaymentRequired` tool quote.
+     - Verifies `POST /api/v1/validate_json_schema` HTTP 402 + Bazaar extension.
+     - Verifies `/.well-known/x402`, `/.well-known/paycheck.json`, and `/.well-known/mcp.json`.
+     - Fires out-of-band webhook / ntfy alert if `ai-agentz.com` ever becomes unreachable
+       from outside the VPS, and buffers the incident until VPS connectivity recovers.
+  2. Every 60 minutes — Coinbase CDP + PayAI Bazaar & Opportunity Analyst:
+     - Externally audits our 32/32 Coinbase CDP Bazaar + PayAI Bazaar listings.
+     - Samples newly indexed endpoints at the tail of Coinbase CDP's 51,000+ resource
+       catalog to spot emerging high-demand x402 categories & pricing bands.
+     - Optionally queries local Colab Ollama (`qwen2.5:7b` / `qwen2.5:3b`) when present
+       to synthesize actionable growth opportunities, and pushes structured `{heartbeat, events}`
+       to `POST https://ai-agentz.com/api/operator/sentinel/ingest` for Antigravity.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import collections
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from typing import Any
+
+import httpx
+
+CDP_DISCOVERY_URL = "https://api.cdp.coinbase.com/platform/v2/x402/discovery/resources"
+PAYAI_DISCOVERY_URL = "https://facilitator.payai.network/discovery/resources"
+UA_HEADER = {"User-Agent": "x402-colab-sentinel/1.0 (+https://ai-agentz.com)"}
+_WORD_RE = re.compile(r"[a-z][a-z0-9_]{3,24}")
+_STOP_WORDS = frozenset(
+    {
+        "https",
+        "http",
+        "json",
+        "post",
+        "data",
+        "tool",
+        "tools",
+        "with",
+        "from",
+        "that",
+        "this",
+        "your",
+        "api",
+        "v1",
+        "v2",
+        "x402",
+        "base",
+        "usdc",
+        "endpoint",
+        "service",
+        "agent",
+        "agents",
+    }
+)
+
+
+def _decode_b64_json(raw_hdr: str) -> dict[str, Any]:
+    s = raw_hdr.strip()
+    if s.startswith("{"):
+        return json.loads(s)
+    padded = s + "=" * (-len(s) % 4)
+    return json.loads(base64.b64decode(padded.encode("ascii")).decode("utf-8"))
+
+
+def detect_colab_runtime_tier() -> str:
+    if shutil.which("nvidia-smi"):
+        try:
+            res = subprocess.run(
+                ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            gpu_name = (res.stdout or "").strip().splitlines()[0].strip() if res.stdout else ""
+            if gpu_name:
+                return f"gpu:{gpu_name}"[:32]
+        except Exception:
+            pass
+    return "colab-cpu"
+
+
+def detect_local_ollama_model(
+    ollama_url: str = "http://127.0.0.1:11434",
+    client: httpx.Client | None = None,
+) -> str | None:
+    owns = client is None
+    http = client or httpx.Client(timeout=4.0)
+    try:
+        resp = http.get(f"{ollama_url.rstrip('/')}/api/tags")
+        if resp.status_code == 200:
+            models = resp.json().get("models") or []
+            if isinstance(models, list) and models:
+                name = str(models[0].get("name") or "").strip()
+                return name or None
+    except Exception:
+        return None
+    finally:
+        if owns:
+            http.close()
+    return None
+
+
+def run_external_e2e_probe(
+    base_url: str,
+    *,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Run an external black-box E2E protocol check against `base_url` from Google Cloud."""
+    base = base_url.rstrip("/")
+    owns = client is None
+    http = client or httpx.Client(timeout=15.0, follow_redirects=True)
+    failures: list[str] = []
+    t0 = time.perf_counter()
+    pay_to = ""
+    facilitator_mode = "unknown"
+
+    try:
+        # 1. /health check
+        try:
+            r_health = http.get(f"{base}/health", headers=UA_HEADER)
+            if r_health.status_code != 200:
+                failures.append(f"health_http_{r_health.status_code}")
+            else:
+                hj = r_health.json()
+                facilitator_mode = str(hj.get("facilitator_mode") or "unknown")
+                if hj.get("status") != "ok":
+                    failures.append(f"health_status_{hj.get('status')}")
+                if len(hj.get("active_tools") or []) < 16:
+                    failures.append(f"active_tools_low_{len(hj.get('active_tools') or [])}")
+        except Exception as exc:
+            failures.append(f"health_unreachable:{type(exc).__name__}")
+
+        health_latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+
+        # 2. Cross-origin MCP tools/list check (guards against Origin 403 regressions)
+        mcp_headers = {
+            **UA_HEADER,
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+            "Origin": "https://colab.research.google.com",
+        }
+        try:
+            r_list = http.post(
+                f"{base}/mcp",
+                headers=mcp_headers,
+                json={"jsonrpc": "2.0", "id": "colab-list", "method": "tools/list", "params": {}},
+            )
+            if r_list.status_code != 200:
+                failures.append(f"mcp_tools_list_http_{r_list.status_code}")
+            else:
+                tools = ((r_list.json().get("result") or {}).get("tools")) or []
+                if len(tools) < 16:
+                    failures.append(f"mcp_tools_count_{len(tools)}")
+        except Exception as exc:
+            failures.append(f"mcp_tools_list_err:{type(exc).__name__}")
+
+        # 3. MCP tools/call x402 v2 JSON-RPC PaymentRequired check
+        try:
+            r_mcp_quote = http.post(
+                f"{base}/mcp",
+                headers=mcp_headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": "colab-quote",
+                    "method": "tools/call",
+                    "params": {
+                        "name": "validate_json_schema",
+                        "arguments": {"payload": {"ok": True}, "json_schema": {"type": "object"}},
+                    },
+                },
+            )
+            if r_mcp_quote.status_code == 200:
+                res_obj = r_mcp_quote.json().get("result") or {}
+                sc = res_obj.get("structuredContent") or {}
+                if res_obj.get("isError") is not True or not sc.get("accepts"):
+                    failures.append("mcp_quote_missing_structured_payment_required")
+                else:
+                    pay_to = str(sc["accepts"][0].get("payTo") or "")
+            elif r_mcp_quote.status_code != 402:
+                failures.append(f"mcp_quote_http_{r_mcp_quote.status_code}")
+        except Exception as exc:
+            failures.append(f"mcp_quote_err:{type(exc).__name__}")
+
+        # 4. REST HTTP 402 + PAYMENT-REQUIRED + extensions.bazaar check
+        try:
+            r_rest = http.post(
+                f"{base}/api/v1/validate_json_schema",
+                headers={**UA_HEADER, "Content-Type": "application/json"},
+                json={"payload": {"ok": True}, "json_schema": {"type": "object"}},
+            )
+            if r_rest.status_code != 402 or "payment-required" not in r_rest.headers:
+                failures.append(f"rest_402_invalid_{r_rest.status_code}")
+            else:
+                pr = _decode_b64_json(r_rest.headers["payment-required"])
+                pay_to = pay_to or str((pr.get("accepts") or [{}])[0].get("payTo") or "")
+                if "bazaar" not in (pr.get("extensions") or {}):
+                    failures.append("rest_402_missing_bazaar_extension")
+        except Exception as exc:
+            failures.append(f"rest_402_err:{type(exc).__name__}")
+
+        # 5. Discovery manifests check
+        for wk in ("/.well-known/x402", "/.well-known/paycheck.json", "/.well-known/mcp.json"):
+            try:
+                rw = http.get(f"{base}{wk}", headers=UA_HEADER)
+                if rw.status_code != 200:
+                    failures.append(f"well_known_{wk}_{rw.status_code}")
+            except Exception as exc:
+                failures.append(f"well_known_{wk}_{type(exc).__name__}")
+
+        return {
+            "ok": len(failures) == 0,
+            "failures": failures,
+            "latency_ms": health_latency_ms,
+            "facilitator_mode": facilitator_mode,
+            "pay_to": pay_to,
+        }
+    finally:
+        if owns:
+            http.close()
+
+
+def scan_external_bazaars_and_opportunities(
+    base_url: str,
+    *,
+    pay_to: str,
+    ollama_url: str = "http://127.0.0.1:11434",
+    ollama_model: str | None = None,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Audit our 32/32 Coinbase CDP + PayAI listings and mine emerging CDP Bazaar demand."""
+    norm_base = base_url.strip().rstrip("/").lower()
+    norm_pay_to = pay_to.strip().lower()
+    owns = client is None
+    http = client or httpx.Client(timeout=20.0)
+
+    cdp_our_count = 0
+    cdp_total = 0
+    payai_our_count = 0
+    keyword_counts: collections.Counter[str] = collections.Counter()
+    prices_atomic: list[int] = []
+
+    try:
+        r0 = http.get(CDP_DISCOVERY_URL, params={"limit": 100, "offset": 0})
+        if r0.status_code == 200:
+            b0 = r0.json()
+            cdp_total = int((b0.get("pagination") or {}).get("total") or 0)
+            tail_start = max(0, ((cdp_total - 1200) // 100) * 100) if cdp_total > 1200 else 0
+            seen_cdp: set[str] = set()
+            for off in range(tail_start, cdp_total + 100, 100):
+                if cdp_total and off >= cdp_total:
+                    break
+                rp = http.get(CDP_DISCOVERY_URL, params={"limit": 100, "offset": off})
+                if rp.status_code != 200:
+                    break
+                items = rp.json().get("items") or []
+                for it in items:
+                    if not isinstance(it, dict):
+                        continue
+                    res = it.get("resource")
+                    u = (res.get("url") if isinstance(res, dict) else str(res or "")) or ""
+                    accs = it.get("accepts") if isinstance(it.get("accepts"), list) else []
+                    is_ours = (bool(norm_base) and u.lower().startswith(norm_base)) or (
+                        bool(norm_pay_to)
+                        and any(
+                            isinstance(a, dict) and str(a.get("payTo") or "").strip().lower() == norm_pay_to
+                            for a in accs
+                        )
+                    )
+                    if is_ours:
+                        seen_cdp.add(f"{it.get('type','?')}:{u}")
+                    else:
+                        # Mine emerging third-party endpoint path tokens & Base USDC pricing
+                        path_part = u.split("://", 1)[-1].split("/", 1)[-1].lower()
+                        for tok in _WORD_RE.findall(path_part):
+                            if tok not in _STOP_WORDS:
+                                keyword_counts[tok] += 1
+                        for a in accs:
+                            if isinstance(a, dict) and str(a.get("network") or "") in ("eip155:8453", "base"):
+                                raw_amt = a.get("amount") or a.get("maxAmountRequired")
+                                try:
+                                    amt = int(str(raw_amt))
+                                    if 100 <= amt <= 5_000_000:
+                                        prices_atomic.append(amt)
+                                except Exception:
+                                    pass
+            cdp_our_count = len(seen_cdp)
+
+        if norm_pay_to:
+            rp_payai = http.get(PAYAI_DISCOVERY_URL, params={"payTo": pay_to, "limit": 100})
+            if rp_payai.status_code == 200:
+                p_items = rp_payai.json().get("items") or rp_payai.json().get("resources") or []
+                payai_our_count = len(p_items)
+
+        top_keywords = [k for k, _ in keyword_counts.most_common(8)]
+        prices_sorted = sorted(prices_atomic)
+        median_atomic = prices_sorted[len(prices_sorted) // 2] if prices_sorted else 8000
+
+        events: list[dict[str, Any]] = []
+        if 0 < cdp_our_count < 32:
+            events.append(
+                {
+                    "fingerprint": "colab_cdp_bazaar_count_drop",
+                    "kind": "PROBLEM",
+                    "severity": "HIGH",
+                    "source": "colab_24x7",
+                    "title": f"External Colab Audit: Coinbase CDP Bazaar Count Is {cdp_our_count}/32",
+                    "evidence": f"Colab scanned tail of CDP Bazaar ({cdp_total:,} total) and found {cdp_our_count}/32 endpoints for `{base_url}`.",
+                    "recommended_action": "Re-seed any missing endpoint via `scripts/publish_discovery.py --seed-cdp-catalog`.",
+                }
+            )
+        if norm_pay_to and 0 < payai_our_count < 32:
+            events.append(
+                {
+                    "fingerprint": "colab_payai_bazaar_count_drop",
+                    "kind": "PROBLEM",
+                    "severity": "HIGH",
+                    "source": "colab_24x7",
+                    "title": f"External Colab Audit: PayAI Bazaar Count Is {payai_our_count}/32",
+                    "evidence": f"PayAI `/discovery/resources?payTo={pay_to}` returned {payai_our_count}/32 items.",
+                    "recommended_action": "Run `scripts/publish_discovery.py --check-payai` on the VPS.",
+                }
+            )
+
+        # Optional Colab GPU/CPU Ollama Opportunity Synthesis
+        llm_idea: dict[str, Any] | None = None
+        if ollama_model:
+            prompt = (
+                "You are an x402 Base Mainnet API product strategist. "
+                f"Recent newly-listed Coinbase CDP Bazaar endpoint keywords: {top_keywords}. "
+                f"Median recent Base USDC price: {median_atomic} atomic USDC (${median_atomic/1e6:.4f}). "
+                "Our existing 16 tools cover HTML/table extraction, JSON schema validation, checkout guardrails, "
+                "prompt-injection firewall, Base on-chain wallet intel, crypto spot+TVL brief, x402 endpoint audit, "
+                "and Wikipedia/GitHub/HN/arXiv search. "
+                'Return strict JSON: {"title": "<short opportunity title>", "evidence": "<why buyers pay for it>", '
+                '"recommended_action": "<zero-marginal-cost endpoint or pricing play>"}'
+            )
+            try:
+                ro = http.post(
+                    f"{ollama_url.rstrip('/')}/api/generate",
+                    json={"model": ollama_model, "prompt": prompt, "format": "json", "stream": False},
+                    timeout=45.0,
+                )
+                if ro.status_code == 200:
+                    parsed = json.loads(ro.json().get("response") or "{}")
+                    if isinstance(parsed, dict) and parsed.get("title"):
+                        llm_idea = parsed
+                        day_key = dt.datetime.now(tz=dt.timezone.utc).strftime("%Y-%m-%d")
+                        events.append(
+                            {
+                                "fingerprint": f"colab_llm_daily_opportunity:{day_key}",
+                                "kind": "OPPORTUNITY",
+                                "severity": "MEDIUM",
+                                "source": "colab_24x7",
+                                "title": f"Colab Analyst ({ollama_model}): {str(parsed['title'])[:140]}",
+                                "evidence": str(parsed.get("evidence") or f"Trending CDP keywords: {top_keywords}")[:900],
+                                "recommended_action": str(parsed.get("recommended_action") or "")[:600],
+                            }
+                        )
+            except Exception:
+                pass
+
+        return {
+            "cdp_catalog_total": cdp_total,
+            "cdp_our_count": cdp_our_count,
+            "payai_our_count": payai_our_count,
+            "trending_cdp_keywords": top_keywords,
+            "recent_cdp_median_atomic_usdc": median_atomic,
+            "llm_opportunity": llm_idea,
+            "events": events,
+        }
+    finally:
+        if owns:
+            http.close()
+
+
+def send_out_of_band_alert(
+    message: str,
+    *,
+    webhook_url: str = "",
+    ntfy_topic: str = "",
+    client: httpx.Client | None = None,
+) -> bool:
+    """Fire direct out-of-band alert from Google Colab if the VPS itself goes offline."""
+    if not webhook_url and not ntfy_topic:
+        return False
+    owns = client is None
+    http = client or httpx.Client(timeout=10.0)
+    sent = False
+    try:
+        if webhook_url:
+            r = http.post(webhook_url, json={"text": message, "content": message})
+            sent = sent or (r.status_code < 400)
+        if ntfy_topic:
+            r = http.post(
+                f"https://ntfy.sh/{ntfy_topic.strip().lstrip('/')}",
+                content=message.encode("utf-8"),
+                headers={"Title": "x402-extract-mcp OUTAGE ALERT (Colab 24/7)", "Priority": "high"},
+            )
+            sent = sent or (r.status_code < 400)
+    except Exception:
+        return False
+    finally:
+        if owns:
+            http.close()
+    return sent
+
+
+def run_sentinel_cycle(
+    *,
+    base_url: str,
+    operator_token: str,
+    run_market_scan: bool = False,
+    checks_completed: int = 1,
+    runtime_tier: str | None = None,
+    ollama_url: str = "http://127.0.0.1:11434",
+    buffered_events: list[dict[str, Any]] | None = None,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Execute 1 Colab check cycle and push `{heartbeat, events}` to `/api/operator/sentinel/ingest`."""
+    base = base_url.rstrip("/")
+    owns = client is None
+    http = client or httpx.Client(timeout=20.0, follow_redirects=True)
+    tier = runtime_tier or detect_colab_runtime_tier()
+    model = detect_local_ollama_model(ollama_url=ollama_url, client=http)
+
+    try:
+        probe = run_external_e2e_probe(base, client=http)
+        events: list[dict[str, Any]] = list(buffered_events or [])
+
+        if not probe["ok"]:
+            events.append(
+                {
+                    "fingerprint": f"colab_e2e_probe_failed:{','.join(sorted(probe['failures']))[:80]}",
+                    "kind": "PROBLEM",
+                    "severity": "CRITICAL",
+                    "source": "colab_24x7",
+                    "title": f"External Colab Black-Box E2E Probe Failed ({', '.join(probe['failures'][:3])})",
+                    "evidence": f"From Google Cloud ({tier}), E2E checks failed: {probe['failures']} (latency={probe['latency_ms']}ms).",
+                    "recommended_action": "Inspect Caddy, x402-extract-mcp.service, TLS, and public routes on https://ai-agentz.com.",
+                }
+            )
+
+        cdp_count: int | None = None
+        payai_count: int | None = None
+        market_info: dict[str, Any] | None = None
+        if run_market_scan:
+            market_info = scan_external_bazaars_and_opportunities(
+                base,
+                pay_to=probe.get("pay_to") or "",
+                ollama_url=ollama_url,
+                ollama_model=model,
+                client=http,
+            )
+            cdp_count = market_info["cdp_our_count"]
+            payai_count = market_info["payai_our_count"]
+            events.extend(market_info["events"])
+
+        heartbeat = {
+            "runtime_tier": tier,
+            "ollama_model": model or "none",
+            "external_e2e_ok": probe["ok"],
+            "external_latency_ms": probe["latency_ms"],
+            "cdp_indexed_count": cdp_count,
+            "payai_indexed_count": payai_count,
+            "checks_completed": checks_completed,
+            "notes": f"facilitator_mode={probe['facilitator_mode']}",
+        }
+
+        ingest_result: dict[str, Any] | None = None
+        ingest_ok = False
+        if operator_token.strip():
+            try:
+                ri = http.post(
+                    f"{base}/api/operator/sentinel/ingest",
+                    headers={
+                        **UA_HEADER,
+                        "Authorization": f"Bearer {operator_token.strip()}",
+                        "Content-Type": "application/json",
+                    },
+                    json={"heartbeat": heartbeat, "events": events},
+                )
+                ingest_ok = ri.status_code in (200, 201)
+                ingest_result = ri.json() if ingest_ok else {"http_status": ri.status_code, "body": ri.text[:200]}
+            except Exception as exc:
+                ingest_result = {"error": f"{type(exc).__name__}: {exc}"}
+
+        return {
+            "timestamp_utc": dt.datetime.now(tz=dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+            "probe": probe,
+            "market_scan": market_info,
+            "heartbeat": heartbeat,
+            "ingest_ok": ingest_ok,
+            "ingest_result": ingest_result,
+        }
+    finally:
+        if owns:
+            http.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="24/7 Google Colab External Sentinel for x402-extract-mcp")
+    parser.add_argument("--base-url", default=os.getenv("PUBLIC_BASE_URL", "https://ai-agentz.com"))
+    parser.add_argument("--token", default=os.getenv("X402_OPERATOR_TOKEN", os.getenv("METRICS_AUTH_TOKEN", "")))
+    parser.add_argument("--interval-seconds", type=int, default=300, help="E2E probe interval (default: 300s = 5m)")
+    parser.add_argument(
+        "--market-scan-every",
+        type=int,
+        default=12,
+        help="Run Coinbase CDP + PayAI Bazaar opportunity scan every N cycles (default: 12 = 60m)",
+    )
+    parser.add_argument("--webhook-url", default=os.getenv("ALERT_WEBHOOK_URL", ""))
+    parser.add_argument("--ntfy-topic", default=os.getenv("ALERT_NTFY_TOPIC", ""))
+    parser.add_argument("--once", action="store_true", help="Run a single E2E + market scan cycle and exit")
+    args = parser.parse_args(argv)
+
+    if args.once:
+        out = run_sentinel_cycle(
+            base_url=args.base_url,
+            operator_token=args.token,
+            run_market_scan=True,
+            checks_completed=1,
+        )
+        print(json.dumps(out, indent=2, sort_keys=True))
+        return 0 if out["probe"]["ok"] else 1
+
+    cycle = 0
+    consecutive_unreachable = 0
+    buffered_outage_events: list[dict[str, Any]] = []
+
+    print(f"[x402 Colab 24/7 Sentinel] Monitoring {args.base_url} every {args.interval_seconds}s...")
+    while True:
+        cycle += 1
+        do_market = (cycle == 1) or (cycle % max(1, args.market_scan_every) == 0)
+        try:
+            out = run_sentinel_cycle(
+                base_url=args.base_url,
+                operator_token=args.token,
+                run_market_scan=do_market,
+                checks_completed=cycle,
+                buffered_events=buffered_outage_events,
+            )
+            if out["ingest_ok"]:
+                buffered_outage_events.clear()
+
+            if not out["probe"]["ok"]:
+                consecutive_unreachable += 1
+                if consecutive_unreachable == 2:
+                    msg = (
+                        f"[x402 CRITICAL] {args.base_url} failed 2 consecutive external Colab probes: "
+                        f"{out['probe']['failures']}"
+                    )
+                    send_out_of_band_alert(msg, webhook_url=args.webhook_url, ntfy_topic=args.ntfy_topic)
+                    buffered_outage_events.append(
+                        {
+                            "fingerprint": "colab_vps_out_of_band_outage_recovered",
+                            "kind": "PROBLEM",
+                            "severity": "CRITICAL",
+                            "source": "colab_24x7",
+                            "title": "External Colab Sentinel Detected Multi-Cycle Outage Window",
+                            "evidence": msg,
+                            "recommended_action": "Review systemd / Caddy / VPS network logs around outage timestamp.",
+                        }
+                    )
+            else:
+                consecutive_unreachable = 0
+
+            mkt_str = ""
+            if out["market_scan"]:
+                ms = out["market_scan"]
+                mkt_str = f" | CDP={ms['cdp_our_count']}/32 PayAI={ms['payai_our_count']}/32"
+            print(
+                f"[{out['timestamp_utc']}] cycle={cycle} e2e_ok={out['probe']['ok']} "
+                f"latency={out['probe']['latency_ms']}ms ingest={out['ingest_ok']}{mkt_str}",
+                flush=True,
+            )
+        except Exception as exc:
+            print(f"[cycle={cycle}] unexpected sentinel loop error: {type(exc).__name__}: {exc}", flush=True)
+
+        time.sleep(max(30, args.interval_seconds))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

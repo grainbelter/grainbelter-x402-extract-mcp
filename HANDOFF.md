@@ -45,6 +45,8 @@
 │   ├── phase2_extraction_bench.json
 │   ├── shadow_set.readonly.json
 │   └── shadow_set.sha256
+├── colab/
+│   └── x402_24x7_colab_sentinel.ipynb
 ├── deploy/
 │   ├── caddy/
 │   │   └── Caddyfile
@@ -60,6 +62,8 @@
 │       ├── x402-morning-email.timer
 │       ├── x402-optimizer.service
 │       ├── x402-optimizer.timer
+│       ├── x402-sentinel.service
+│       ├── x402-sentinel.timer
 │       ├── x402-treasury-sweep.service
 │       ├── x402-treasury-sweep.timer
 │       ├── x402-watchdog.service
@@ -74,6 +78,7 @@
 ├── scripts/
 │   ├── bazaar_manifest.py
 │   ├── check_ollama.py
+│   ├── colab_24x7_sentinel.py
 │   ├── deploy_mainnet_24x7.sh
 │   ├── install_phase1.sh
 │   ├── publish_discovery.py
@@ -101,6 +106,7 @@
 │   ├── live_intel_tools.py
 │   ├── market_strategist.py
 │   ├── optimizer.py
+│   ├── sentinel_24x7.py
 │   ├── tools.py
 │   └── verifier.py
 ├── tests/
@@ -123,6 +129,7 @@
 │   ├── test_profitability_hardening_loop.py
 │   ├── test_profitability_live_intel.py
 │   ├── test_rest_api_and_discovery.py
+│   ├── test_sentinel_24x7_and_colab.py
 │   ├── test_stage1a_unit.py
 │   ├── test_stage2.py
 │   ├── test_stage3.py

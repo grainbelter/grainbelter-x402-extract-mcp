@@ -20,6 +20,8 @@ def pytest_configure(config: pytest.Config) -> None:
 
 @pytest.fixture(autouse=True)
 def _mcp_payment_signaling_mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CDP_API_KEY_ID", raising=False)
+    monkeypatch.delenv("CDP_API_KEY_SECRET", raising=False)
     if request.node.get_closest_marker("mcp_jsonrpc_signaling") is not None:
         monkeypatch.delenv("X402_MCP_PAYMENT_SIGNALING", raising=False)
     else:

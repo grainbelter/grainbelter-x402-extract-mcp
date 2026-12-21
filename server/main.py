@@ -2198,12 +2198,87 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
         report = await anyio.to_thread.run_sync(lambda: strategist.generate_brief(persist=False))
         return JSONResponse(report.as_dict())
 
+    async def operator_sentinel(request: Request) -> JSONResponse:
+        denied = _check_operator_auth(request)
+        if denied is not None:
+            return denied
+        from swarm.sentinel_24x7 import Sentinel24x7
+
+        sentinel = Sentinel24x7(db_path=active_ledger.db_path, x402_config=active_x402)
+        if request.query_params.get("scan") == "1":
+            res = await anyio.to_thread.run_sync(
+                lambda: sentinel.run_scan(
+                    auto_fix=True,
+                    send_email_alerts=False,
+                    force_marketplace_audit=request.query_params.get("market") == "1",
+                )
+            )
+            return JSONResponse(res)
+        snap = await anyio.to_thread.run_sync(sentinel.queue_store.snapshot)
+        return JSONResponse(snap)
+
+    async def operator_sentinel_ingest(request: Request) -> JSONResponse:
+        denied = _check_operator_auth(request)
+        if denied is not None:
+            return denied
+        body, err = await _read_json_dict(request)
+        if body is None:
+            return JSONResponse({"error": err}, status_code=400)
+        from swarm.sentinel_24x7 import Sentinel24x7
+
+        sentinel = Sentinel24x7(db_path=active_ledger.db_path, x402_config=active_x402)
+
+        def _ingest_and_maybe_alert() -> dict[str, Any]:
+            res = sentinel.queue_store.ingest_external_report(body)
+            urgent = [
+                e
+                for e in (res.get("notifiable_events") or [])
+                if (e.get("kind") == "PROBLEM" and e.get("severity") in ("CRITICAL", "HIGH"))
+                or (e.get("kind") == "OPPORTUNITY" and e.get("severity") == "HIGH")
+            ]
+            res_out = {k: v for k, v in res.items() if k != "notifiable_events"}
+            if urgent and body.get("send_email", True):
+                snap = sentinel.queue_store.load().get("latest_scan_summary") or {}
+                res_out["email_delivery"] = sentinel._try_send_alert_email(
+                    urgent,
+                    scan_summary=snap,
+                )
+            return res_out
+
+        outcome = await anyio.to_thread.run_sync(_ingest_and_maybe_alert)
+        return JSONResponse(outcome, status_code=201)
+
+    async def operator_sentinel_ack(request: Request) -> JSONResponse:
+        denied = _check_operator_auth(request)
+        if denied is not None:
+            return denied
+        body, err = await _read_json_dict(request)
+        if body is None:
+            return JSONResponse({"error": err}, status_code=400)
+        from swarm.sentinel_24x7 import Sentinel24x7
+
+        sentinel = Sentinel24x7(db_path=active_ledger.db_path, x402_config=active_x402)
+        fps = body.get("fingerprints") if isinstance(body.get("fingerprints"), list) else None
+        ids = body.get("event_ids") if isinstance(body.get("event_ids"), list) else None
+        ack_all = bool(body.get("acknowledge_all", False))
+        note = str(body.get("note") or "")
+        acked = await anyio.to_thread.run_sync(
+            lambda: sentinel.queue_store.acknowledge(
+                fingerprints=[str(x) for x in fps] if fps else None,
+                event_ids=[str(x) for x in ids] if ids else None,
+                acknowledge_all=ack_all,
+                note=note,
+            )
+        )
+        return JSONResponse({"acknowledged_count": acked})
+
     async def operator_dashboard(request: Request) -> HTMLResponse | JSONResponse:
         denied = _check_operator_auth(request, allow_basic=True)
         if denied is not None:
             return denied
         from html import escape as _esc
         from scripts.swarm_status import collect_swarm_status
+        from swarm.sentinel_24x7 import SentinelQueueStore
 
         threshold = _safe_referral_threshold()
         active_count = len(active_registry.list_active())
@@ -2215,6 +2290,26 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
                 active_tool_count_hint=active_count,
             )
         )
+        sentinel_snap = await anyio.to_thread.run_sync(
+            SentinelQueueStore(active_ledger.db_path.parent / "sentinel_queue.json").snapshot
+        )
+        colab_hb = sentinel_snap.get("colab_heartbeat") or {}
+        colab_label = (
+            f"ONLINE ({colab_hb.get('runtime_tier', 'cpu')}, {float(colab_hb.get('external_latency_ms', 0.0)):.0f}ms)"
+            if colab_hb.get("last_seen_at")
+            else "READY (awaiting Colab notebook)"
+        )
+        sentinel_open = (
+            list(sentinel_snap.get("open_problems") or [])
+            + list(sentinel_snap.get("open_opportunities") or [])
+            + list(sentinel_snap.get("open_issues") or [])
+        )[:4]
+        sentinel_rows = "".join(
+            f"<tr><td>{_esc(str(e.get('kind', '')))}</td>"
+            f"<td>{_esc(str(e.get('severity', '')))}</td>"
+            f"<td>{_esc(str(e.get('title', ''))[:80])}</td></tr>"
+            for e in sentinel_open
+        ) or "<tr><td colspan='3'>0 open problems or issues — all 32 CDP + 32 PayAI endpoints clear</td></tr>"
         treasury = snap.get("treasury", {})
         tp = snap.get("throughput", {})
         refs = snap.get("referrals", {})
@@ -2347,6 +2442,12 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
     <h3>HorizonScout Signals</h3>
     <table><thead><tr><th>Sev</th><th>Signal</th><th>State</th></tr></thead><tbody>{hz_rows}</tbody></table>
   </section>
+  <section class="card"><h2>6. 24/7 Empirical Sentinel &amp; Colab Out-of-Band Analyst</h2>
+    <p>Open Queue: <strong>{int(sentinel_snap.get('open_count', 0))}</strong> ({len(sentinel_snap.get('open_problems') or [])} problems, {len(sentinel_snap.get('open_opportunities') or [])} opportunities)</p>
+    <p>External 24/7 Google Colab Node: <strong>{_esc(colab_label)}</strong></p>
+    <h3>Active Problems, Issues &amp; Opportunities</h3>
+    <table><thead><tr><th>Kind</th><th>Sev</th><th>Headline</th></tr></thead><tbody>{sentinel_rows}</tbody></table>
+  </section>
 </div></body></html>"""
         return HTMLResponse(html)
 
@@ -2389,6 +2490,9 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
             Route("/metrics", endpoint=metrics_endpoint, methods=["GET"]),
             Route("/api/operator/pulse", endpoint=operator_pulse, methods=["GET"]),
             Route("/api/operator/growth-brief", endpoint=operator_growth_brief, methods=["GET", "POST"]),
+            Route("/api/operator/sentinel", endpoint=operator_sentinel, methods=["GET"]),
+            Route("/api/operator/sentinel/ingest", endpoint=operator_sentinel_ingest, methods=["POST"]),
+            Route("/api/operator/sentinel/ack", endpoint=operator_sentinel_ack, methods=["POST"]),
             Route("/dashboard", endpoint=operator_dashboard, methods=["GET"]),
             Route("/a2a", endpoint=a2a_jsonrpc, methods=["POST"]),
             Route("/a2a/tasks", endpoint=a2a_create_task, methods=["POST"]),
