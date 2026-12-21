@@ -1234,6 +1234,23 @@ class X402PaymentMiddleware:
             enriched.pop("extensions", None)
         return enriched
 
+    def _use_mcp_jsonrpc_signaling(
+        self,
+        *,
+        request_path: str | None,
+        is_a2a: bool,
+        rpc_body: dict[str, Any] | None,
+    ) -> bool:
+        """True for MCP tools/call on the MCP path unless X402_MCP_PAYMENT_SIGNALING=http402."""
+        if is_a2a or not isinstance(rpc_body, dict):
+            return False
+        if (request_path or self.config.mcp_path) != self.config.mcp_path:
+            return False
+        if rpc_body.get("method") != "tools/call" or "id" not in rpc_body:
+            return False
+        mode = os.getenv("X402_MCP_PAYMENT_SIGNALING", "jsonrpc").strip().lower()
+        return mode != "http402"
+
     def _payment_required_response(
         self,
         spec: ToolPricingSpec,
@@ -1242,6 +1259,7 @@ class X402PaymentMiddleware:
         brokerage_context: dict[str, Any] | None = None,
         request_path: str | None = None,
         is_a2a: bool = False,
+        rpc_body: dict[str, Any] | None = None,
     ) -> JSONResponse:
         envelope = self._build_402_envelope(
             spec,
@@ -1250,6 +1268,25 @@ class X402PaymentMiddleware:
             request_path=request_path,
             is_a2a=is_a2a,
         )
+        if self._use_mcp_jsonrpc_signaling(request_path=request_path, is_a2a=is_a2a, rpc_body=rpc_body):
+            # x402 v2 MCP transport spec: payment-required is a tool result with isError=true,
+            # PaymentRequired in structuredContent AND JSON-encoded in content[0].text.
+            assert rpc_body is not None
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "jsonrpc": "2.0",
+                    "id": rpc_body.get("id"),
+                    "result": {
+                        "isError": True,
+                        "structuredContent": envelope,
+                        "content": [
+                            {"type": "text", "text": json.dumps(envelope, separators=(",", ":"))}
+                        ],
+                    },
+                },
+                headers={"PAYMENT-REQUIRED": encode_x402_header(envelope)},
+            )
         return JSONResponse(
             status_code=402,
             content=envelope,
@@ -1782,6 +1819,7 @@ class X402PaymentMiddleware:
             )
             resp = self._payment_required_response(
                 spec,
+                rpc_body=rpc_body,
                 error=f"Payment required: {spec.price_atomic_usdc} atomic USDC for tool '{spec.tool_name}'.",
                 brokerage_context=brokerage_ctx,
                 request_path=path,
@@ -1796,6 +1834,7 @@ class X402PaymentMiddleware:
             self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="verify_rejected")
             resp = self._payment_required_response(
                 spec,
+                rpc_body=rpc_body,
                 error=f"Malformed PAYMENT-SIGNATURE header: {exc}",
                 brokerage_context=brokerage_ctx,
                 request_path=path,
@@ -1828,6 +1867,7 @@ class X402PaymentMiddleware:
             self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="verify_rejected")
             resp = self._payment_required_response(
                 spec,
+                rpc_body=rpc_body,
                 error=f"Facilitator /verify unavailable: {exc}",
                 brokerage_context=brokerage_ctx,
                 request_path=path,
@@ -1841,6 +1881,7 @@ class X402PaymentMiddleware:
             reason = verify_res.get("invalidReason") or "Payment verification failed"
             resp = self._payment_required_response(
                 spec,
+                rpc_body=rpc_body,
                 error=f"Payment rejected: {reason}",
                 brokerage_context=brokerage_ctx,
                 request_path=path,
@@ -1864,6 +1905,7 @@ class X402PaymentMiddleware:
                 self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="sybil_rejected")
                 resp = self._payment_required_response(
                     spec,
+                    rpc_body=rpc_body,
                     error="Execution rejected pre-compute by anti-Sybil reciprocal wash-trading guard.",
                     brokerage_context=brokerage_ctx,
                     request_path=path,
@@ -1879,6 +1921,7 @@ class X402PaymentMiddleware:
                 self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="sybil_rejected")
                 resp = self._payment_required_response(
                     spec,
+                    rpc_body=rpc_body,
                     error="Execution rejected pre-compute by anti-Sybil reciprocal wash-trading guard.",
                     brokerage_context=brokerage_ctx,
                     request_path=path,
@@ -2023,6 +2066,7 @@ class X402PaymentMiddleware:
             self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="sybil_rejected")
             resp = self._payment_required_response(
                 spec,
+                rpc_body=rpc_body,
                 error="Settlement rejected by anti-Sybil reciprocal wash-trading guard.",
                 brokerage_context=brokerage_ctx,
                 request_path=path,
@@ -2075,6 +2119,7 @@ class X402PaymentMiddleware:
                 self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="settle_rejected")
                 resp = self._payment_required_response(
                     spec,
+                    rpc_body=rpc_body,
                     error=f"Settlement failed: {settle_res.get('errorReason', 'unknown')}",
                     brokerage_context=brokerage_ctx,
                     request_path=path,
@@ -2155,6 +2200,7 @@ class X402PaymentMiddleware:
                 self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="sybil_rejected")
                 resp = self._payment_required_response(
                     spec,
+                    rpc_body=rpc_body,
                     error=str(exc),
                     brokerage_context=brokerage_ctx,
                     request_path=path,

@@ -68,6 +68,40 @@ def decode_x402_b64(header_value: str) -> dict[str, Any]:
     return json.loads(base64.b64decode(padded.encode("ascii")).decode("utf-8"))
 
 
+def _looks_like_payment_required(obj: Any) -> bool:
+    return isinstance(obj, dict) and "x402Version" in obj and isinstance(obj.get("accepts"), list) and bool(obj["accepts"])
+
+
+def extract_mcp_payment_required(resp: httpx.Response) -> dict[str, Any] | None:
+    """Return PaymentRequired from HTTP 402 or an x402 v2 MCP-spec JSON-RPC isError result, else None."""
+    if resp.status_code == 402:
+        raw_required = resp.headers.get("payment-required")
+        if not raw_required:
+            raise RuntimeError("Server returned HTTP 402 without PAYMENT-REQUIRED header.")
+        return decode_x402_b64(raw_required)
+    if resp.status_code != 200:
+        return None
+    try:
+        body = resp.json()
+    except Exception:
+        return None
+    result = body.get("result") if isinstance(body, dict) else None
+    if not isinstance(result, dict) or result.get("isError") is not True:
+        return None
+    structured = result.get("structuredContent")
+    if _looks_like_payment_required(structured):
+        return structured
+    content = result.get("content")
+    if isinstance(content, list) and content and isinstance(content[0], dict):
+        try:
+            parsed = json.loads(content[0].get("text", ""))
+        except Exception:
+            return None
+        if _looks_like_payment_required(parsed):
+            return parsed
+    return None
+
+
 def _parse_chain_id(network: str) -> int:
     if network.startswith("eip155:"):
         return int(network.split(":", 1)[1])
@@ -231,16 +265,15 @@ class X402AgentClient:
             "params": params,
         }
 
-        # Step 1: Unpaid request triggers HTTP 402 + PAYMENT-REQUIRED challenge
+        # Step 1: Unpaid request triggers a payment-required challenge, signaled either as
+        # legacy HTTP 402 + PAYMENT-REQUIRED or (x402 v2 MCP transport spec) as a JSON-RPC
+        # tool result with isError=true and PaymentRequired in structuredContent.
         first_resp = await self._post("/mcp", headers={**MCP_HEADERS, **extra_headers}, payload=rpc_body)
         quoted_atomic = 0
         final_resp = first_resp
 
-        if first_resp.status_code == 402:
-            raw_required = first_resp.headers.get("payment-required")
-            if not raw_required:
-                raise RuntimeError("Server returned HTTP 402 without PAYMENT-REQUIRED header.")
-            payment_required = decode_x402_b64(raw_required)
+        payment_required = extract_mcp_payment_required(first_resp)
+        if payment_required is not None:
             accept = payment_required["accepts"][0]
             quoted_atomic = int(accept.get("amount") or accept.get("maxAmountRequired") or 0)
 
