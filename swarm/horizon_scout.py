@@ -58,6 +58,7 @@ from dotenv import load_dotenv
 from jsonschema import Draft202012Validator
 
 from finance.ledger import ATOMIC_USDC_PER_USDC
+from server.cdp_auth import is_cdp_facilitator_url
 from server.x402_middleware import X402Config, build_full_pricing_registry
 from swarm.extractor import StructuredExtractor
 
@@ -674,7 +675,12 @@ class HorizonScout:
                 except Exception:
                     pass
 
-            if not self.cfg.facilitator_fallback_urls:
+            effective_urls = self.cfg.facilitator_urls
+            primary_effective = effective_urls[0] if effective_urls else self.cfg.facilitator_url
+            secondary_urls = effective_urls[1:] if len(effective_urls) > 1 else ()
+            cdp_signer = self.cfg.cdp_signer
+
+            if not secondary_urls:
                 findings.append(
                     HorizonFinding(
                         finding_id="h2-single-facilitator-dependency",
@@ -684,7 +690,7 @@ class HorizonScout:
                         status="anticipated_action_needed",
                         title="Single x402 Facilitator Configured (No Secondary Failover URL Yet)",
                         current_signal=(
-                            f"Primary={self.cfg.facilitator_url} (free_credits={free_credits_status}); "
+                            f"Primary={primary_effective} (free_credits={free_credits_status}); "
                             "X402_FACILITATOR_FALLBACK_URLS is empty."
                         ),
                         causal_chain_ahead=(
@@ -704,10 +710,15 @@ class HorizonScout:
                 accepted_nets = (
                     {target_net, "base"} if target_net == "eip155:8453" else {target_net}
                 )
-                for fb_url in self.cfg.facilitator_fallback_urls:
+                for fb_url in secondary_urls:
                     fb_clean = fb_url.rstrip("/")
                     try:
-                        fb_resp = client.get(f"{fb_clean}/supported")
+                        fb_headers = (
+                            cdp_signer.build_auth_headers("GET", f"{fb_clean}/supported")
+                            if (is_cdp_facilitator_url(fb_clean) and cdp_signer is not None)
+                            else None
+                        )
+                        fb_resp = client.get(f"{fb_clean}/supported", headers=fb_headers)
                         if fb_resp.status_code == 200:
                             kinds = fb_resp.json().get("kinds") or []
                             has_net = any(
@@ -734,7 +745,7 @@ class HorizonScout:
                             status="guarded",
                             title="Multi-Facilitator Base Mainnet Settlement Failover Verified Live",
                             current_signal=(
-                                f"Primary={self.cfg.facilitator_url} (credits={free_credits_status}) + "
+                                f"Primary={primary_effective} (credits={free_credits_status}) + "
                                 f"verified fallback(s)={', '.join(verified_fallbacks)}."
                             ),
                             causal_chain_ahead=(
@@ -1057,7 +1068,8 @@ class HorizonScout:
                 "is_ephemeral_host": is_ephemeral,
                 "host_classification": host_reason,
                 "payai_free_credits_status": free_credits_status,
-                "facilitator_fallback_count": len(self.cfg.facilitator_fallback_urls),
+                "facilitator_fallback_count": len(secondary_urls),
+                "cdp_bazaar_auth_ready": cdp_signer is not None,
                 "estimated_sweep_gas_runway_runs": gas_runway_sweeps,
                 "tls_expiry_days": tls_days,
                 "wal_size_bytes": wal_bytes,

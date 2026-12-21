@@ -23,6 +23,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from finance.ledger import SwarmLedger, SybilWashTradingError
+from server.cdp_auth import CDP_FACILITATOR_URL, CdpJwtSigner, is_cdp_facilitator_url
 from server.mainnet_preflight import resolve_eip712_domain
 from server.metrics import SlidingWindowRateLimiter, SwarmMetrics
 
@@ -1205,7 +1206,18 @@ class X402Config:
     )
     facilitator_fallback_urls: tuple[str, ...] = field(default_factory=_parse_fallback_urls)
     facilitator_api_key: str = field(
-        default_factory=lambda: os.getenv("X402_FACILITATOR_API_KEY", "").strip()
+        default_factory=lambda: os.getenv("X402_FACILITATOR_API_KEY", "").strip(),
+        repr=False,
+    )
+    facilitator_provider: str = field(
+        default_factory=lambda: os.getenv("X402_FACILITATOR_PROVIDER", "auto").strip().lower() or "auto"
+    )
+    cdp_api_key_id: str = field(
+        default_factory=lambda: os.getenv("CDP_API_KEY_ID", "").strip()
+    )
+    cdp_api_key_secret: str = field(
+        default_factory=lambda: os.getenv("CDP_API_KEY_SECRET", "").strip(),
+        repr=False,
     )
     network: str = field(default_factory=lambda: os.getenv("X402_NETWORK", "eip155:84532"))
     asset: str = field(
@@ -1252,11 +1264,27 @@ class X402Config:
     mcp_path: str = "/mcp"
 
     @property
+    def cdp_signer(self) -> CdpJwtSigner | None:
+        """Return a validated Coinbase CDP JWT signer when CDP credentials are configured."""
+        return CdpJwtSigner.from_credentials(self.cdp_api_key_id, self.cdp_api_key_secret)
+
+    @property
     def facilitator_urls(self) -> tuple[str, ...]:
-        """Ordered deduplicated list of primary + fallback facilitator URLs."""
+        """Ordered deduplicated list of primary + fallback facilitator URLs.
+
+        When valid Coinbase CDP credentials (`CDP_API_KEY_ID` + `CDP_API_KEY_SECRET`) are
+        configured and `facilitator_provider` is `"cdp"` (or `"auto"` alongside a public
+        facilitator URL), `CDP_FACILITATOR_URL` is placed first as primary while preserving
+        `facilitator_url` (e.g. PayAI) and `facilitator_fallback_urls` as instant failovers.
+        """
         ordered: list[str] = []
         primary = self.facilitator_url.rstrip("/")
-        if primary:
+        provider = (self.facilitator_provider or "auto").strip().lower()
+        has_cdp = self.cdp_signer is not None
+        auto_eligible = primary == "https://facilitator.payai.network" or is_cdp_facilitator_url(primary)
+        if has_cdp and (provider == "cdp" or (provider == "auto" and auto_eligible)):
+            ordered.append(CDP_FACILITATOR_URL)
+        if primary and primary not in ordered:
             ordered.append(primary)
         for fb in self.facilitator_fallback_urls:
             cleaned = fb.rstrip("/")
@@ -1561,24 +1589,36 @@ class X402PaymentMiddleware:
             headers={"PAYMENT-REQUIRED": encode_x402_header(envelope)},
         )
 
-    async def _post_facilitator(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """POST to primary facilitator with automatic failover across X402_FACILITATOR_FALLBACK_URLS."""
-        primary_headers: dict[str, str] = {}
-        if self.config.facilitator_api_key:
-            primary_headers["Authorization"] = f"Bearer {self.config.facilitator_api_key}"
+    def _build_facilitator_headers(self, base_url: str, endpoint: str) -> dict[str, str] | None:
+        """Build host-scoped auth headers so CDP JWTs or primary API keys never leak across hosts."""
+        cleaned_base = base_url.rstrip("/")
+        if is_cdp_facilitator_url(cleaned_base):
+            signer = self.config.cdp_signer
+            if signer is not None:
+                return signer.build_auth_headers("POST", f"{cleaned_base}{endpoint}")
+            return None
+        primary_base = self.config.facilitator_url.rstrip("/")
+        if (
+            cleaned_base == primary_base
+            and self.config.facilitator_api_key
+            and not is_cdp_facilitator_url(primary_base)
+        ):
+            return {"Authorization": f"Bearer {self.config.facilitator_api_key}"}
+        return None
 
+    async def _post_facilitator(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """POST to primary facilitator with automatic failover across configured secondary facilitators."""
         urls = self.config.facilitator_urls
         if not urls:
             raise RuntimeError("No x402 facilitator URLs configured.")
 
-        primary_base = self.config.facilitator_url.rstrip("/")
         last_exc: Exception | None = None
         last_failed_body: dict[str, Any] | None = None
 
         async def _send_one(client: httpx.AsyncClient, base_url: str) -> httpx.Response:
-            req_headers = primary_headers if base_url.rstrip("/") == primary_base else None
+            req_headers = self._build_facilitator_headers(base_url, endpoint)
             return await client.post(
-                f"{base_url}{endpoint}",
+                f"{base_url.rstrip('/')}{endpoint}",
                 json=payload,
                 headers=req_headers or None,
                 timeout=self.config.facilitator_timeout_seconds,

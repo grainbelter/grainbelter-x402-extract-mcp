@@ -83,6 +83,7 @@
 ├── server/
 │   ├── __init__.py
 │   ├── agent_card.py
+│   ├── cdp_auth.py
 │   ├── main.py
 │   ├── mainnet_preflight.py
 │   ├── metrics.py
@@ -110,6 +111,7 @@
 │   ├── test_boundary_tools.py
 │   ├── test_canary_launch.py
 │   ├── test_cb_quorum_guard.py
+│   ├── test_cdp_facilitator_auth.py
 │   ├── test_dual_loop_integration.py
 │   ├── test_growth_strategist.py
 │   ├── test_horizon_and_market_agents.py
@@ -152,6 +154,8 @@
     - `crypto_market_brief` (`$0.008`): Cross-source reconciled USD spot crypto quotes (`DefiLlama` + `Coinbase` spread in bps) and live DeFi chain TVL (`Base`, `Ethereum`, `Solana`, `Arbitrum`).
     - `audit_x402_endpoint` (`$0.005`): SSRF-safe live pre-pay x402 v1/v2/MCP quote decoder, canonical Base USDC asset check, Bazaar Draft 2020-12 schema check, and `can_pay` / `risk_flags` verdict.
     - `web_research_search` (`$0.006`): Concurrent multi-source research search across `Wikipedia`, `GitHub`, `Hacker News`, and `arXiv` with deduplicated citations.
+- **Dual-Facilitator Coinbase CDP + PayAI Settlement Engine (`server/cdp_auth.py`, `server/x402_middleware.py`):**
+  - Dependency-free per-request Coinbase CDP JWT signing (`EdDSA` Ed25519 base64 and `ES256` EC P-256 PEM) strictly scoped to `https://*.coinbase.com`, with instant automatic failover to `https://facilitator.payai.network` and `https://x402.roundhouse.md` without leaking auth headers across hosts.
 - **Directory & Trust Listings:**
   - **PayAI Bazaar:** 16 REST + 16 MCP endpoints on Base Mainnet (`eip155:8453`).
   - **Official MCP Registry:** `com.ai-agentz/x402-extract-mcp` live.
@@ -165,7 +169,7 @@
 
 ## 4. Next 3–5 Tasks (Priority Order)
 
-1. **Index into Coinbase CDP x402 Bazaar (`api.cdp.coinbase.com` / `agentic.market`):** CDP Facilitator accounts for ~59% of x402 dollar volume and indexes endpoints automatically upon first CDP-facilitated settlement (`CDP_API_KEY_ID` + `CDP_API_KEY_SECRET`). Adding CDP credentials lets all 32 endpoints syndicate into CDP Bazaar alongside PayAI Bazaar.
+1. **Activate Coinbase CDP x402 Bazaar (`api.cdp.coinbase.com` / `agentic.market`) with API Key:** Dual-facilitator CDP JWT auth + 32-endpoint circular self-seeder are built and deployed. Once `CDP_API_KEY_ID` and `CDP_API_KEY_SECRET` are set in `.env`, run `.venv/bin/python -m scripts.publish_discovery --probe-cdp-supported` and `.venv/bin/python -m scripts.publish_discovery --seed-cdp-catalog --confirm-live-spend` to syndicate all 32 endpoints into Coinbase CDP Bazaar (`$0.00` net cost).
 2. **Track Lumière PayCheck Grade C → A transitions & Settled weekly scout purchases:** Confirm all 16 endpoints advance from `C (unconfirmed)` to `A (proceed, values checked against known answers)` as queued free paid tests execute.
 3. **Follow up on open directory PRs:** `xpaysh/awesome-x402#2720` and `punkpeye/awesome-mcp-servers#23671` (both `OPEN`, `MERGEABLE`).
 4. **Unlock P2 Affiliate/Partner Recruiting at `>= $1.00/day` organic gross:** Once daily organic third-party settlements cross `1,000,000` atomic USDC (`$1.00/day`), activate outbound 10% `X-X402-Referrer` partner integrations.
@@ -175,14 +179,17 @@
 ## 5. Key Commands (Run, Build, Test Locally)
 
 ```bash
-# Run full pytest suite (165 tests)
+# Run full pytest suite
 .venv/bin/pytest -q
 
-# Run targeted live-intel & MCP payment signaling tests
-.venv/bin/pytest tests/test_profitability_live_intel.py tests/test_mcp_spec_payment_signaling.py -v
+# Run targeted CDP auth, live-intel & MCP payment signaling tests
+.venv/bin/pytest tests/test_cdp_facilitator_auth.py tests/test_profitability_live_intel.py tests/test_mcp_spec_payment_signaling.py -v
 
-# Validate all 16 x402 Bazaar schemas & server.json locally
-.venv/bin/python -m scripts.publish_discovery
+# Validate all 16 x402 Bazaar schemas, probe CDP /supported, and check PayAI + CDP Bazaar listings
+.venv/bin/python -m scripts.publish_discovery --check-payai --check-cdp --probe-cdp-supported
+
+# Seed all 16 REST + 16 MCP endpoints into Coinbase CDP Bazaar ($0.00 net circular self-seed)
+.venv/bin/python -m scripts.publish_discovery --seed-cdp-catalog --confirm-live-spend
 
 # Start server locally (HTTP / Streamable MCP on port 8000, or --stdio)
 .venv/bin/python -m server.main

@@ -51,11 +51,11 @@ if "pytest" not in sys.modules and "PYTEST_CURRENT_TEST" not in os.environ:
     load_dotenv()
 
 
-def _build_transport_security() -> TransportSecuritySettings:
+def _build_transport_security(public_base_url: str | None = None) -> TransportSecuritySettings:
     """Protect localhost HTTP dev mode against DNS rebinding while allowing public HTTPS web MCP clients."""
     allowed_hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
     allowed_origins = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
-    public_url = os.getenv("PUBLIC_BASE_URL", "").strip()
+    public_url = (os.getenv("PUBLIC_BASE_URL", "").strip() or (public_base_url or "").strip())
     is_public_https = False
     if public_url:
         try:
@@ -187,7 +187,7 @@ def create_app(
         stateless_http=True,
         json_response=True,
         streamable_http_path="/mcp",
-        transport_security=_build_transport_security(),
+        transport_security=_build_transport_security(active_x402.public_base_url),
     )
 
     async def _execute_routed_tool_raw(
@@ -655,7 +655,18 @@ def create_app(
                 "a2a_min_spread_atomic": broker.min_spread_atomic,
                 "a2a_max_delegation_depth": broker.max_delegation_depth,
                 "x402_network": active_x402.network,
-                "x402_facilitator_url": active_x402.facilitator_url,
+                "x402_facilitator_url": (
+                    active_x402.facilitator_urls[0]
+                    if active_x402.facilitator_urls
+                    else active_x402.facilitator_url
+                ),
+                "x402_facilitator_urls": list(active_x402.facilitator_urls),
+                "facilitator_mode": (
+                    "cdp+payai_dual"
+                    if (active_x402.cdp_signer is not None and len(active_x402.facilitator_urls) > 1)
+                    else ("cdp_primary" if active_x402.cdp_signer is not None else "single_or_fallback")
+                ),
+                "cdp_bazaar_auth_ready": active_x402.cdp_signer is not None,
                 "ledger": active_ledger.get_summary(),
             }
         )
@@ -742,7 +753,11 @@ def create_app(
                     "network": active_x402.network,
                     "asset": active_x402.asset,
                     "payTo": active_x402.pay_to,
-                    "facilitatorUrl": active_x402.facilitator_url,
+                    "facilitatorUrl": (
+                        active_x402.facilitator_urls[0]
+                        if active_x402.facilitator_urls
+                        else active_x402.facilitator_url
+                    ),
                     "settlementPolicy": "verify_before_compute_settle_only_on_deterministic_pass",
                 },
             },

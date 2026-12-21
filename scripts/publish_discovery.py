@@ -46,6 +46,10 @@ from examples.x402_agent_client_demo import (  # noqa: E402
     extract_mcp_payment_required,
     sign_eip3009_payment,
 )
+from server.cdp_auth import (  # noqa: E402
+    CDP_FACILITATOR_URL,
+    CdpJwtSigner,
+)
 from server.x402_middleware import (  # noqa: E402
     ToolPricingRegistry,
     X402Config,
@@ -60,7 +64,7 @@ def validate_local_discovery_bundle(
     x402_config: X402Config | None = None,
     server_json_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Deterministically validate all 12 x402 Bazaar declarations and Official MCP Registry server.json."""
+    """Deterministically validate all active x402 Bazaar declarations and Official MCP Registry server.json."""
     reg = registry or build_full_pricing_registry()
     cfg = x402_config or X402Config()
     srv_path = server_json_path or (ROOT / "server.json")
@@ -129,10 +133,14 @@ def validate_local_discovery_bundle(
         "public_base_url": cfg.public_base_url,
         "mcp_endpoint": f"{cfg.public_base_url}{cfg.mcp_path}",
         "pay_to": cfg.pay_to,
-        "facilitator_url": cfg.facilitator_url,
+        "facilitator_url": cfg.facilitator_urls[0] if cfg.facilitator_urls else cfg.facilitator_url,
+        "facilitator_urls": list(cfg.facilitator_urls),
+        "cdp_bazaar_auth_ready": cfg.cdp_signer is not None,
         "tool_count": len(tool_checks),
         "total_12_tool_seed_atomic_usdc": total_seed_cost_atomic,
         "total_12_tool_seed_usdc": round(total_seed_cost_atomic / 1_000_000, 6),
+        "total_catalog_seed_atomic_usdc": total_seed_cost_atomic,
+        "total_catalog_seed_usdc": round(total_seed_cost_atomic / 1_000_000, 6),
         "mcp_registry_server_json": {
             "path": str(srv_path),
             "valid": mcp_registry_valid,
@@ -195,6 +203,141 @@ def check_payai_bazaar_status(
             "facilitator_url": fac,
             "indexed_count_for_pay_to": len(listed_items),
             "per_tool_status": per_tool,
+        }
+    finally:
+        if owns:
+            client.close()
+
+
+def check_cdp_bazaar_status(
+    *,
+    pay_to: str,
+    public_base_url: str,
+    cdp_facilitator_url: str = CDP_FACILITATOR_URL,
+    http_client: httpx.Client | None = None,
+    max_pages: int = 20,
+) -> dict[str, Any]:
+    """Query Coinbase CDP x402 Bazaar public `/discovery/resources` catalog for indexed endpoints."""
+    fac = cdp_facilitator_url.rstrip("/")
+    norm_base = public_base_url.strip().rstrip("/").lower()
+    norm_pay_to = pay_to.strip().lower()
+    owns = http_client is None
+    client = http_client or httpx.Client(timeout=15.0)
+    matched_urls: list[str] = []
+    rest_urls: list[str] = []
+    mcp_urls: list[str] = []
+    scanned = 0
+    last_status = 0
+    page_limit = 100
+    try:
+        for page_idx in range(max(1, max_pages)):
+            offset = page_idx * page_limit
+            resp = client.get(
+                f"{fac}/discovery/resources",
+                params={"limit": page_limit, "offset": offset},
+            )
+            last_status = resp.status_code
+            if resp.status_code != 200:
+                break
+            body = resp.json()
+            items = body.get("items") or body.get("resources") or []
+            if not isinstance(items, list) or not items:
+                break
+            scanned += len(items)
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                res_field = item.get("resource")
+                res_url = (
+                    str(res_field.get("url") or "")
+                    if isinstance(res_field, dict)
+                    else str(res_field or "")
+                ).strip()
+                accepts = item.get("accepts") if isinstance(item.get("accepts"), list) else []
+                pay_to_hit = bool(norm_pay_to) and any(
+                    isinstance(acc, dict)
+                    and str(acc.get("payTo") or "").strip().lower() == norm_pay_to
+                    for acc in accepts
+                )
+                host_hit = bool(norm_base) and res_url.lower().startswith(norm_base)
+                if pay_to_hit or host_hit:
+                    label = res_url or str(item.get("type") or "unknown")
+                    matched_urls.append(label)
+                    item_type = str(item.get("type") or "").strip().lower()
+                    if "/api/v1/" in res_url:
+                        rest_urls.append(label)
+                    elif item_type == "mcp" or res_url.rstrip("/").endswith("/mcp"):
+                        mcp_urls.append(label)
+
+            pagination = body.get("pagination") if isinstance(body.get("pagination"), dict) else {}
+            total = pagination.get("total")
+            if len(items) < page_limit:
+                break
+            if isinstance(total, int) and (offset + len(items)) >= total:
+                break
+
+        return {
+            "facilitator_url": fac,
+            "http_status": last_status,
+            "total_catalog_scanned": scanned,
+            "indexed_count_for_service": len(matched_urls),
+            "indexed_rest_count": len(rest_urls),
+            "indexed_mcp_count": len(mcp_urls),
+            "matched_resources": matched_urls,
+        }
+    finally:
+        if owns:
+            client.close()
+
+
+def probe_cdp_supported(
+    *,
+    cdp_signer: CdpJwtSigner | None,
+    cdp_facilitator_url: str = CDP_FACILITATOR_URL,
+    expected_network: str = "eip155:8453",
+    http_client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Authenticate `GET /supported` against Coinbase CDP Facilitator ($0.00 cost) to verify API keys."""
+    if cdp_signer is None:
+        return {
+            "ok": False,
+            "reason": "missing_or_invalid_cdp_credentials",
+            "detail": "Set CDP_API_KEY_ID and CDP_API_KEY_SECRET in .env.",
+        }
+    fac = cdp_facilitator_url.rstrip("/")
+    target_url = f"{fac}/supported"
+    headers = cdp_signer.build_auth_headers("GET", target_url)
+    owns = http_client is None
+    client = http_client or httpx.Client(timeout=15.0)
+    try:
+        resp = client.get(target_url, headers=headers)
+        body: dict[str, Any] = {}
+        try:
+            parsed = resp.json()
+            if isinstance(parsed, dict):
+                body = parsed
+        except Exception:
+            body = {}
+        kinds = body.get("kinds") if isinstance(body.get("kinds"), list) else []
+        supported_networks = sorted(
+            {
+                str(k.get("network")).strip()
+                for k in kinds
+                if isinstance(k, dict) and k.get("network")
+            }
+        )
+        norm_expected = expected_network.strip().lower()
+        accepted_aliases = (
+            {norm_expected, "base"} if norm_expected == "eip155:8453" else {norm_expected}
+        )
+        supports_expected = any(n.lower() in accepted_aliases for n in supported_networks)
+        return {
+            "ok": resp.status_code == 200 and supports_expected,
+            "http_status": resp.status_code,
+            "algorithm": cdp_signer.algorithm,
+            "expected_network": expected_network,
+            "supports_expected_network": supports_expected,
+            "supported_networks": supported_networks,
         }
     finally:
         if owns:
@@ -277,7 +420,7 @@ async def seed_payai_bazaar_catalog_paid(
     buyer_private_key: str,
     tools_filter: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Execute 1 real paid micro-call per selected tool to trigger permanent PayAI Bazaar indexing."""
+    """Execute 1 real paid micro-call per selected MCP tool to trigger permanent PayAI Bazaar indexing."""
     base = public_base_url.rstrip("/")
     reg = build_full_pricing_registry()
     specs = [
@@ -300,12 +443,82 @@ async def seed_payai_bazaar_catalog_paid(
     return results
 
 
+async def seed_cdp_bazaar_catalog_paid(
+    *,
+    public_base_url: str,
+    buyer_private_key: str,
+    tools_filter: list[str] | None = None,
+    include_rest: bool = True,
+    include_mcp: bool = True,
+    http_client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """Settle 1 micro-call per REST + MCP endpoint so Coinbase CDP Bazaar auto-indexes all 32 endpoints.
+
+    When `buyer_private_key` controls `X402_PAY_TO`, each EIP-3009 transfer settles `payTo -> payTo`
+    for $0.00 net USDC balance change (gas sponsored by CDP Facilitator) and is isolated as
+    `is_self_seed=True` in `finance/ledger.db`.
+    """
+    base = public_base_url.rstrip("/")
+    reg = build_full_pricing_registry()
+    specs = [
+        s
+        for s in reg.list_active()
+        if not tools_filter or s.tool_name in set(tools_filter)
+    ]
+
+    agent = X402AgentClient(
+        base_url=base,
+        private_key=buyer_private_key,
+        referrer_wallet=None,
+        http_client=http_client,
+        timeout_seconds=120.0,
+    )
+
+    rest_results: list[dict[str, Any]] = []
+    mcp_results: list[dict[str, Any]] = []
+
+    if include_rest:
+        for spec in specs:
+            rest_body = spec.bazaar_http_extension(public_base_url=base)["info"]["input"]["body"]
+            outcome = await agent.call_rest_tool(spec.tool_name, rest_body)
+            rest_results.append(outcome.as_dict())
+
+    if include_mcp:
+        for spec in specs:
+            mcp_args = spec.bazaar_extension(public_base_url=base)["info"]["input"]["example"]
+            outcome = await agent.call_tool(spec.tool_name, mcp_args)
+            mcp_results.append(outcome.as_dict())
+
+    return {
+        "rest_attempted": len(rest_results),
+        "rest_settled_count": sum(1 for r in rest_results if r.get("settled")),
+        "mcp_attempted": len(mcp_results),
+        "mcp_settled_count": sum(1 for r in mcp_results if r.get("settled")),
+        "rest_results": rest_results,
+        "mcp_results": mcp_results,
+    }
+
+
+def _resolve_seed_buyer_private_key() -> str:
+    explicit = (
+        os.getenv("BAZAAR_SEED_BUYER_PRIVATE_KEY", "").strip()
+        or os.getenv("AGENT_BUYER_PRIVATE_KEY", "").strip()
+    )
+    if explicit:
+        return explicit
+    if "pytest" not in sys.modules and "PYTEST_CURRENT_TEST" not in os.environ:
+        treasury_env_file = os.getenv("TREASURY_ENV_FILE", "/etc/x402-treasury.env").strip()
+        if treasury_env_file and os.path.isfile(treasury_env_file) and os.access(treasury_env_file, os.R_OK):
+            load_dotenv(treasury_env_file, override=False)
+    return os.getenv("SWARM_RECEIVER_PRIVATE_KEY", "").strip()
+
+
 def _cli(argv: list[str] | None = None) -> int:
     if "pytest" not in sys.modules and "PYTEST_CURRENT_TEST" not in os.environ:
         load_dotenv(ROOT / ".env")
 
     parser = argparse.ArgumentParser(
-        description="Validate & publish x402-extract-mcp discovery across PayAI Bazaar & Official MCP Registry"
+        description="Validate & publish x402-extract-mcp discovery across Coinbase CDP Bazaar, PayAI Bazaar & Official MCP Registry"
     )
     parser.add_argument(
         "--public-base-url",
@@ -315,7 +528,12 @@ def _cli(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--check-payai",
         action="store_true",
-        help="Query live PayAI Bazaar catalog and listing-status for all 12 tools",
+        help="Query live PayAI Bazaar catalog and listing-status for all active tools",
+    )
+    parser.add_argument(
+        "--check-cdp",
+        action="store_true",
+        help="Query Coinbase CDP x402 Bazaar public /discovery/resources catalog for indexed REST & MCP endpoints",
     )
     parser.add_argument(
         "--probe-payai-verify",
@@ -323,19 +541,39 @@ def _cli(argv: list[str] | None = None) -> int:
         help="Send a $0.00 ephemeral /verify probe to verify PayAI EXTENSION-RESPONSES Bazaar acceptance",
     )
     parser.add_argument(
+        "--probe-cdp-supported",
+        action="store_true",
+        help="Authenticate GET /supported against Coinbase CDP Facilitator ($0.00 cost) to verify CDP API credentials",
+    )
+    parser.add_argument(
         "--seed-payai-catalog",
         action="store_true",
-        help="Settle 1 micro-call per tool on Base Mainnet to trigger PayAI Bazaar MCP cataloging",
+        help="Settle 1 micro-call per MCP tool on Base Mainnet to trigger PayAI Bazaar MCP cataloging",
+    )
+    parser.add_argument(
+        "--seed-cdp-catalog",
+        action="store_true",
+        help="Settle 1 circular micro-call across all 16 REST + 16 MCP endpoints to trigger Coinbase CDP Bazaar indexing",
+    )
+    parser.add_argument(
+        "--rest-only",
+        action="store_true",
+        help="When used with --seed-cdp-catalog, seed only the 16 REST /api/v1/<tool> endpoints",
+    )
+    parser.add_argument(
+        "--mcp-only",
+        action="store_true",
+        help="When used with --seed-cdp-catalog, seed only the 16 MCP tools/call endpoints",
     )
     parser.add_argument(
         "--confirm-live-spend",
         action="store_true",
-        help="Required safety flag alongside --seed-payai-catalog",
+        help="Required safety flag alongside --seed-payai-catalog or --seed-cdp-catalog",
     )
     parser.add_argument(
         "--tools",
         default="",
-        help="Optional comma-separated subset of tool names for --seed-payai-catalog",
+        help="Optional comma-separated subset of tool names for catalog seeding",
     )
     args = parser.parse_args(argv)
 
@@ -345,21 +583,29 @@ def _cli(argv: list[str] | None = None) -> int:
     output: dict[str, Any] = {"local_validation": local_report}
 
     if args.probe_payai_verify:
+        payai_fac = (
+            cfg.facilitator_url
+            if "payai.network" in cfg.facilitator_url
+            else "https://facilitator.payai.network"
+        )
         output["payai_verify_probe"] = probe_payai_verify_extension_acceptance(
             public_base_url=cfg.public_base_url,
-            facilitator_url=cfg.facilitator_url,
+            facilitator_url=payai_fac,
+        )
+
+    if args.probe_cdp_supported:
+        output["cdp_supported_probe"] = probe_cdp_supported(
+            cdp_signer=cfg.cdp_signer,
+            expected_network=cfg.network,
         )
 
     if args.seed_payai_catalog:
         if not args.confirm_live_spend:
             raise SystemExit("ERROR: Pass --confirm-live-spend alongside --seed-payai-catalog.")
-        buyer_key = (
-            os.getenv("BAZAAR_SEED_BUYER_PRIVATE_KEY", "").strip()
-            or os.getenv("AGENT_BUYER_PRIVATE_KEY", "").strip()
-        )
+        buyer_key = _resolve_seed_buyer_private_key()
         if not buyer_key:
             raise SystemExit(
-                "ERROR: Set BAZAAR_SEED_BUYER_PRIVATE_KEY (or AGENT_BUYER_PRIVATE_KEY) in the environment."
+                "ERROR: Set BAZAAR_SEED_BUYER_PRIVATE_KEY (or AGENT_BUYER_PRIVATE_KEY / TREASURY_ENV_FILE) in the environment."
             )
         subset = [t.strip() for t in args.tools.split(",") if t.strip()] or None
         output["payai_paid_seed_results"] = asyncio.run(
@@ -370,12 +616,48 @@ def _cli(argv: list[str] | None = None) -> int:
             )
         )
 
+    if args.seed_cdp_catalog:
+        if not args.confirm_live_spend:
+            raise SystemExit("ERROR: Pass --confirm-live-spend alongside --seed-cdp-catalog.")
+        if cfg.cdp_signer is None:
+            raise SystemExit(
+                "ERROR: Valid CDP_API_KEY_ID and CDP_API_KEY_SECRET must be configured before --seed-cdp-catalog."
+            )
+        buyer_key = _resolve_seed_buyer_private_key()
+        if not buyer_key:
+            raise SystemExit(
+                "ERROR: Set BAZAAR_SEED_BUYER_PRIVATE_KEY (or AGENT_BUYER_PRIVATE_KEY / TREASURY_ENV_FILE) in the environment."
+            )
+        subset = [t.strip() for t in args.tools.split(",") if t.strip()] or None
+        inc_rest = True if not args.mcp_only else False
+        inc_mcp = True if not args.rest_only else False
+        output["cdp_paid_seed_results"] = asyncio.run(
+            seed_cdp_bazaar_catalog_paid(
+                public_base_url=cfg.public_base_url,
+                buyer_private_key=buyer_key,
+                tools_filter=subset,
+                include_rest=inc_rest,
+                include_mcp=inc_mcp,
+            )
+        )
+
     if args.check_payai:
+        payai_fac = (
+            cfg.facilitator_url
+            if "payai.network" in cfg.facilitator_url
+            else "https://facilitator.payai.network"
+        )
         output["payai_bazaar_status"] = check_payai_bazaar_status(
-            facilitator_url=cfg.facilitator_url,
+            facilitator_url=payai_fac,
             public_mcp_url=f"{cfg.public_base_url}{cfg.mcp_path}",
             pay_to=cfg.pay_to,
             tool_names=[s.tool_name for s in reg.list_active()],
+        )
+
+    if args.check_cdp:
+        output["cdp_bazaar_status"] = check_cdp_bazaar_status(
+            pay_to=cfg.pay_to,
+            public_base_url=cfg.public_base_url,
         )
 
     print(json.dumps(output, indent=2, sort_keys=True))
