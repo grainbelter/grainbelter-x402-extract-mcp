@@ -94,6 +94,7 @@ _SYNTHETIC_UA_TOKENS = (
     "payai-bazaar",
     "mcpbeat/",
     "sentineloracle/",
+    "agentic-router/",
 )
 
 
@@ -855,7 +856,7 @@ class Sentinel24x7:
             for sig in ledger.list_demand_signals(channel=channel, limit=10):
                 tname = str(sig.target_name or "").strip()
                 hits = int(sig.hit_count or 0)
-                if not tname or hits <= 0:
+                if not tname or tname.startswith("__") or hits <= 0:
                     continue
                 prev_hits = known_unmet.get(f"{channel}:{tname}", 0)
                 if prev_hits == 0 or (hits - prev_hits) >= 3:

@@ -1338,6 +1338,7 @@ class X402PaymentMiddleware:
 
     _SYNTHETIC_MONITOR_UA_TOKENS: tuple[str, ...] = (
         "x402-watchdog",
+        "x402-colab-sentinel",
         "lumiere-paycheck-prober",
         "x402-list-monitor",
         "x402-observer",
@@ -1347,6 +1348,7 @@ class X402PaymentMiddleware:
         "payai-bazaar",
         "mcpbeat/",
         "sentineloracle/",
+        "agentic-router/",
     )
 
     def _extract_subnet_key(self, scope: Scope) -> str:
@@ -1367,7 +1369,7 @@ class X402PaymentMiddleware:
         *,
         apply_unmet_throttle: bool = True,
     ) -> None:
-        if not target_name:
+        if not target_name or target_name.strip().startswith("__"):
             return
         try:
             headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
