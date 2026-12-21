@@ -2218,9 +2218,12 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
         return JSONResponse(snap)
 
     async def operator_sentinel_ingest(request: Request) -> JSONResponse:
-        denied = _check_operator_auth(request)
-        if denied is not None:
-            return denied
+        ingest_token = os.getenv("SENTINEL_INGEST_TOKEN", "").strip()
+        auth_hdr = request.headers.get("authorization", "")
+        if not (ingest_token and _constant_time_bearer_match(auth_hdr, ingest_token)):
+            denied = _check_operator_auth(request)
+            if denied is not None:
+                return denied
         body, err = await _read_json_dict(request)
         if body is None:
             return JSONResponse({"error": err}, status_code=400)
