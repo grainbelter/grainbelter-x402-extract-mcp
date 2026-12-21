@@ -224,66 +224,105 @@ def check_cdp_bazaar_status(
     owns = http_client is None
     client = http_client or httpx.Client(timeout=15.0)
     matched_urls: list[str] = []
+    seen_labels: set[str] = set()
     rest_urls: list[str] = []
     mcp_urls: list[str] = []
     scanned = 0
     last_status = 0
+    total_catalog: int | None = None
     page_limit = 100
-    try:
-        for page_idx in range(max(1, max_pages)):
-            offset = page_idx * page_limit
-            resp = client.get(
-                f"{fac}/discovery/resources",
-                params={"limit": page_limit, "offset": offset},
-            )
-            last_status = resp.status_code
-            if resp.status_code != 200:
-                break
-            body = resp.json()
-            items = body.get("items") or body.get("resources") or []
-            if not isinstance(items, list) or not items:
-                break
-            scanned += len(items)
-            for item in items:
-                if not isinstance(item, dict):
-                    continue
-                res_field = item.get("resource")
-                res_url = (
-                    str(res_field.get("url") or "")
-                    if isinstance(res_field, dict)
-                    else str(res_field or "")
-                ).strip()
-                accepts = item.get("accepts") if isinstance(item.get("accepts"), list) else []
-                pay_to_hit = bool(norm_pay_to) and any(
-                    isinstance(acc, dict)
-                    and str(acc.get("payTo") or "").strip().lower() == norm_pay_to
-                    for acc in accepts
-                )
-                host_hit = bool(norm_base) and res_url.lower().startswith(norm_base)
-                if pay_to_hit or host_hit:
-                    label = res_url or str(item.get("type") or "unknown")
-                    matched_urls.append(label)
-                    item_type = str(item.get("type") or "").strip().lower()
-                    if "/api/v1/" in res_url:
-                        rest_urls.append(label)
-                    elif item_type == "mcp" or res_url.rstrip("/").endswith("/mcp"):
-                        mcp_urls.append(label)
 
-            pagination = body.get("pagination") if isinstance(body.get("pagination"), dict) else {}
-            total = pagination.get("total")
-            if len(items) < page_limit:
-                break
-            if isinstance(total, int) and (offset + len(items)) >= total:
-                break
+    def _ingest_items(items: list[Any]) -> None:
+        nonlocal scanned
+        scanned += len(items)
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            res_field = item.get("resource")
+            res_url = (
+                str(res_field.get("url") or "")
+                if isinstance(res_field, dict)
+                else str(res_field or "")
+            ).strip()
+            accepts = item.get("accepts") if isinstance(item.get("accepts"), list) else []
+            pay_to_hit = bool(norm_pay_to) and any(
+                isinstance(acc, dict)
+                and str(acc.get("payTo") or "").strip().lower() == norm_pay_to
+                for acc in accepts
+            )
+            host_hit = bool(norm_base) and res_url.lower().startswith(norm_base)
+            if pay_to_hit or host_hit:
+                item_type = str(item.get("type") or "").strip().lower()
+                label = res_url or (item_type or "unknown")
+                dedup_key = f"{item_type}:{label}"
+                if dedup_key in seen_labels:
+                    continue
+                seen_labels.add(dedup_key)
+                matched_urls.append(label)
+                base_path = res_url.split("#", 1)[0].rstrip("/")
+                if "/api/v1/" in res_url:
+                    rest_urls.append(label)
+                elif item_type == "mcp" or base_path.endswith("/mcp"):
+                    mcp_urls.append(label)
+
+    try:
+        resp0 = client.get(
+            f"{fac}/discovery/resources",
+            params={"limit": page_limit, "offset": 0},
+        )
+        last_status = resp0.status_code
+        if resp0.status_code == 200:
+            body0 = resp0.json()
+            items0 = body0.get("items") or body0.get("resources") or []
+            if isinstance(items0, list) and items0:
+                _ingest_items(items0)
+                pagination = body0.get("pagination") if isinstance(body0.get("pagination"), dict) else {}
+                raw_total = pagination.get("total")
+                if isinstance(raw_total, int) and raw_total > 0:
+                    total_catalog = raw_total
+
+                remaining_budget = max(0, max_pages - 1)
+                if len(items0) >= page_limit and remaining_budget > 0:
+                    if total_catalog is not None and total_catalog > max_pages * page_limit:
+                        head_pages = max(1, remaining_budget // 4)
+                        tail_pages = max(1, remaining_budget - head_pages)
+                        head_offsets = [i * page_limit for i in range(1, head_pages + 1)]
+                        tail_start = max(
+                            (head_pages + 1) * page_limit,
+                            ((total_catalog - tail_pages * page_limit) // page_limit) * page_limit,
+                        )
+                        tail_offsets = list(range(tail_start, total_catalog + page_limit, page_limit))
+                        offsets = sorted(set(head_offsets + tail_offsets))
+                    else:
+                        offsets = [i * page_limit for i in range(1, remaining_budget + 1)]
+
+                    for offset in offsets:
+                        if total_catalog is not None and offset >= total_catalog:
+                            break
+                        resp = client.get(
+                            f"{fac}/discovery/resources",
+                            params={"limit": page_limit, "offset": offset},
+                        )
+                        last_status = resp.status_code
+                        if resp.status_code != 200:
+                            break
+                        body = resp.json()
+                        items = body.get("items") or body.get("resources") or []
+                        if not isinstance(items, list) or not items:
+                            break
+                        _ingest_items(items)
+                        if len(items) < page_limit:
+                            break
 
         return {
             "facilitator_url": fac,
             "http_status": last_status,
+            "catalog_total_resources": total_catalog,
             "total_catalog_scanned": scanned,
             "indexed_count_for_service": len(matched_urls),
             "indexed_rest_count": len(rest_urls),
             "indexed_mcp_count": len(mcp_urls),
-            "matched_resources": matched_urls,
+            "matched_resources": sorted(matched_urls),
         }
     finally:
         if owns:

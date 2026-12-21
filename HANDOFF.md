@@ -157,7 +157,8 @@
 - **Dual-Facilitator Coinbase CDP + PayAI Settlement Engine (`server/cdp_auth.py`, `server/x402_middleware.py`):**
   - Dependency-free per-request Coinbase CDP JWT signing (`EdDSA` Ed25519 base64 and `ES256` EC P-256 PEM) strictly scoped to `https://*.coinbase.com`, with instant automatic failover to `https://facilitator.payai.network` and `https://x402.roundhouse.md` without leaking auth headers across hosts.
 - **Directory & Trust Listings:**
-  - **PayAI Bazaar:** 16 REST + 16 MCP endpoints on Base Mainnet (`eip155:8453`).
+  - **Coinbase CDP x402 Bazaar (`api.cdp.coinbase.com` / `agentic.market`):** **32 / 32** live (`16 REST + 16 MCP` endpoints on Base Mainnet `eip155:8453`, primary `EdDSA` JWT settlement with automatic PayAI & Roundhouse failover).
+  - **PayAI Bazaar:** **32 / 32** live (`16 REST + 16 MCP` endpoints on Base Mainnet `eip155:8453`).
   - **Official MCP Registry:** `com.ai-agentz/x402-extract-mcp` live.
   - **Glama:** Both Open-Source Server and Hosted Connector rated **B**.
   - **Settled (`settled.tools`):** Verified delivery on Base Mainnet + claimed seller wallet.
@@ -169,8 +170,8 @@
 
 ## 4. Next 3–5 Tasks (Priority Order)
 
-1. **Activate Coinbase CDP x402 Bazaar (`api.cdp.coinbase.com` / `agentic.market`) with API Key:** Dual-facilitator CDP JWT auth + 32-endpoint circular self-seeder are built and deployed. Once `CDP_API_KEY_ID` and `CDP_API_KEY_SECRET` are set in `.env`, run `.venv/bin/python -m scripts.publish_discovery --probe-cdp-supported` and `.venv/bin/python -m scripts.publish_discovery --seed-cdp-catalog --confirm-live-spend` to syndicate all 32 endpoints into Coinbase CDP Bazaar (`$0.00` net cost).
-2. **Track Lumière PayCheck Grade C → A transitions & Settled weekly scout purchases:** Confirm all 16 endpoints advance from `C (unconfirmed)` to `A (proceed, values checked against known answers)` as queued free paid tests execute.
+1. **Track Lumière PayCheck Grade C → A transitions & Settled weekly scout purchases:** Confirm all 16 endpoints advance from `C (unconfirmed)` to `A (proceed, values checked against known answers)` as queued free paid tests execute.
+2. **Monitor Coinbase CDP + PayAI Bazaar Organic Conversion:** Track third-party agent conversions across the newly indexed 32 Coinbase CDP Bazaar endpoints (`agentic.market` / AWS Bedrock AgentCore x402 connector / `@coinbase/cdp-sdk` buyers).
 3. **Follow up on open directory PRs:** `xpaysh/awesome-x402#2720` and `punkpeye/awesome-mcp-servers#23671` (both `OPEN`, `MERGEABLE`).
 4. **Unlock P2 Affiliate/Partner Recruiting at `>= $1.00/day` organic gross:** Once daily organic third-party settlements cross `1,000,000` atomic USDC (`$1.00/day`), activate outbound 10% `X-X402-Referrer` partner integrations.
 
