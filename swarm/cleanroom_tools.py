@@ -538,6 +538,9 @@ HIPAA_PHI_SCRUBBER_SCHEMA: dict[str, Any] = {
                 "npi_or_dea": {"type": "integer", "minimum": 0},
                 "ipv4": {"type": "integer", "minimum": 0},
                 "patient_name_label": {"type": "integer", "minimum": 0},
+                "url": {"type": "integer", "minimum": 0},
+                "account_or_license": {"type": "integer", "minimum": 0},
+                "street_address": {"type": "integer", "minimum": 0},
             },
             "required": [
                 "ssn",
@@ -549,6 +552,9 @@ HIPAA_PHI_SCRUBBER_SCHEMA: dict[str, Any] = {
                 "npi_or_dea",
                 "ipv4",
                 "patient_name_label",
+                "url",
+                "account_or_license",
+                "street_address",
             ],
             "additionalProperties": False,
         },
@@ -576,6 +582,13 @@ _DATE_RE = re.compile(
 _ZIP5_RE = re.compile(
     r"((?i:\b(?:zip(?:\s+code)?|postal(?:\s+code)?)\s*[:#-]?\s*)|\b[A-Z]{2}\s+)(\d{5})(?:-\d{4})?\b|\b(\d{5})-\d{4}\b"
 )
+_URL_RE = re.compile(r"\bhttps?://[^\s<>\"']+", re.IGNORECASE)
+_ACCT_LIC_RE = re.compile(
+    r"\b(?i:Account(?:\s+Number|\s*#)?|DL(?:\s*#)?|License(?:\s+Number|\s*#)?|VIN)\s*[:#-]?\s*([A-Z0-9-]{5,20})\b"
+)
+_STREET_ADDR_RE = re.compile(
+    r"\b\d{1,6}\s+[A-Z][A-Za-z0-9.\s]{1,35}\s+(?:St|Street|Ave|Avenue|Blvd|Boulevard|Rd|Road|Dr|Drive|Ln|Lane|Ct|Court|Way|Pkwy|Parkway)\b\.?"
+)
 _DEA_RE = re.compile(r"\b[A-Z]{2}\d{7}\b")
 _NPI_RE = re.compile(r"(?i)\bNPI\s*[:#-]?\s*(\d{10})\b")
 _HIPAA_RESTRICTED_ZIP3 = frozenset({"036", "059", "063", "102", "203", "556", "692", "790", "821", "823", "830", "831", "878", "879", "884", "890", "893"})
@@ -586,7 +599,7 @@ def run_cleanroom_hipaa_phi_scrubber(
     clinical_text: str,
     preserve_zip3: bool = True,
 ) -> ToolExecutionResult:
-    """Zero-retention HIPAA Safe Harbor (18 PHI identifiers) clinical text de-identifier."""
+    """Zero-retention HIPAA Safe Harbor (12 text PHI identifier classes) clinical text de-identifier."""
     tool_name = "x402_cleanroom_hipaa_phi_scrubber"
     if not isinstance(clinical_text, str) or not clinical_text.strip():
         return _fail(tool_name, "required", "clinical_text", "Parameter 'clinical_text' must be a non-empty string.")
@@ -603,6 +616,9 @@ def run_cleanroom_hipaa_phi_scrubber(
         "npi_or_dea": 0,
         "ipv4": 0,
         "patient_name_label": 0,
+        "url": 0,
+        "account_or_license": 0,
+        "street_address": 0,
     }
     out = clinical_text
 
@@ -613,6 +629,24 @@ def run_cleanroom_hipaa_phi_scrubber(
         return full.replace(name_val, "[PHI:NAME]")
 
     out = _PATIENT_NAME_RE.sub(_sub_patient, out)
+
+    def _sub_url(_m: re.Match[str]) -> str:
+        counts["url"] += 1
+        return "[PHI:URL]"
+
+    out = _URL_RE.sub(_sub_url, out)
+
+    def _sub_acct(m: re.Match[str]) -> str:
+        counts["account_or_license"] += 1
+        return m.group(0).replace(m.group(1), "[PHI:ACCOUNT_ID]")
+
+    out = _ACCT_LIC_RE.sub(_sub_acct, out)
+
+    def _sub_street(_m: re.Match[str]) -> str:
+        counts["street_address"] += 1
+        return "[PHI:STREET_ADDRESS]"
+
+    out = _STREET_ADDR_RE.sub(_sub_street, out)
 
     def _sub_mrn(m: re.Match[str]) -> str:
         counts["mrn"] += 1

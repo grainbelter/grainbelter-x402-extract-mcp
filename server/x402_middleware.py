@@ -576,6 +576,9 @@ _CURATED_OUTPUT_EXAMPLES: dict[str, dict[str, Any]] = {
             "npi_or_dea": 0,
             "ipv4": 0,
             "patient_name_label": 1,
+            "url": 0,
+            "account_or_license": 0,
+            "street_address": 0,
         },
         "hipaa_safe_harbor_ready": True,
         "zero_retention": True,
@@ -3192,6 +3195,15 @@ class X402PaymentMiddleware:
             elif message["type"] == "http.response.body":
                 body_chunks.append(message.get("body", b""))
 
+        replay, exact_reply_pub_bytes, enc_err_resp = self._maybe_open_encrypted_envelope(
+            rpc_body=rpc_body,
+            spec=spec,
+            replay=replay,
+        )
+        if enc_err_resp is not None:
+            await enc_err_resp(scope, receive, send)
+            return
+
         t0 = time.perf_counter()
         await self.app(scope, replay, _capture_send)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -3553,6 +3565,12 @@ class X402PaymentMiddleware:
         meta_parent["_meta"] = meta_obj
 
         updated_bytes = json.dumps(rpc_response, separators=(",", ":")).encode("utf-8")
+        if exact_reply_pub_bytes is not None:
+            updated_bytes = self._maybe_seal_encrypted_response(
+                updated_bytes=updated_bytes,
+                reply_pub_bytes=exact_reply_pub_bytes,
+                spec=spec,
+            )
         encoded_receipt = encode_x402_header(settlement_receipt)
 
         final_headers = [
@@ -3607,6 +3625,71 @@ class X402PaymentMiddleware:
             cached, _ = load_or_create_x25519_key()
             self._x25519_priv_key = cached
         return cached
+
+    def _maybe_open_encrypted_envelope(
+        self,
+        *,
+        rpc_body: Any,
+        spec: ToolPricingSpec,
+        replay: Receive,
+    ) -> tuple[Receive, bytes | None, JSONResponse | None]:
+        if not (isinstance(rpc_body, dict) and "encrypted_envelope" in rpc_body):
+            return replay, None, None
+        from server.encrypted_payload import (
+            ENCRYPTED_PAYLOAD_MIN_ATOMIC_USDC,
+            open_encrypted_envelope,
+        )
+
+        if spec.price_atomic_usdc < ENCRYPTED_PAYLOAD_MIN_ATOMIC_USDC:
+            return (
+                replay,
+                None,
+                JSONResponse(
+                    status_code=400,
+                    content={
+                        "error": (
+                            f"Encrypted cleanroom payloads require tools priced >= "
+                            f"${ENCRYPTED_PAYLOAD_MIN_ATOMIC_USDC / 1_000_000:.3f} USDC "
+                            f"('{spec.tool_name}' is ${spec.price_atomic_usdc / 1_000_000:.4f})."
+                        )
+                    },
+                ),
+            )
+        try:
+            enc_priv = self._get_x25519_private_key()
+            plain_bytes, reply_pub_bytes = open_encrypted_envelope(
+                rpc_body,
+                recipient_priv=enc_priv,
+                aad=spec.tool_name.encode("ascii"),
+            )
+            return self._replay_receive(plain_bytes), reply_pub_bytes, None
+        except Exception as exc:
+            return (
+                replay,
+                None,
+                JSONResponse(
+                    status_code=400,
+                    content={"error": f"Encrypted cleanroom envelope decryption failed: {exc}"},
+                ),
+            )
+
+    @staticmethod
+    def _maybe_seal_encrypted_response(
+        *,
+        updated_bytes: bytes,
+        reply_pub_bytes: bytes | None,
+        spec: ToolPricingSpec,
+    ) -> bytes:
+        if reply_pub_bytes is None:
+            return updated_bytes
+        from server.encrypted_payload import seal_encrypted_envelope
+
+        sealed_resp = seal_encrypted_envelope(
+            updated_bytes,
+            recipient_pub_bytes=reply_pub_bytes,
+            aad=spec.tool_name.encode("ascii"),
+        )
+        return json.dumps(sealed_resp, separators=(",", ":")).encode("utf-8")
 
     async def _handle_blind_token_payment(
         self,
@@ -3675,42 +3758,14 @@ class X402PaymentMiddleware:
             return
 
         # Phase C: Optional X25519 + XChaCha20-Poly1305 Encrypted Cleanroom Envelope ($0.015 floor)
-        reply_pub_bytes: bytes | None = None
-        if isinstance(rpc_body, dict) and "encrypted_envelope" in rpc_body:
-            from server.encrypted_payload import (
-                ENCRYPTED_PAYLOAD_MIN_ATOMIC_USDC,
-                load_or_create_x25519_key,
-                open_encrypted_envelope,
-            )
-
-            if spec.price_atomic_usdc < ENCRYPTED_PAYLOAD_MIN_ATOMIC_USDC:
-                resp = JSONResponse(
-                    status_code=400,
-                    content={
-                        "error": (
-                            f"Encrypted cleanroom payloads require tools priced >= "
-                            f"${ENCRYPTED_PAYLOAD_MIN_ATOMIC_USDC / 1_000_000:.3f} USDC "
-                            f"('{spec.tool_name}' is ${spec.price_atomic_usdc / 1_000_000:.4f})."
-                        )
-                    },
-                )
-                await resp(scope, receive, send)
-                return
-            try:
-                enc_priv = self._get_x25519_private_key()
-                plain_bytes, reply_pub_bytes = open_encrypted_envelope(
-                    rpc_body,
-                    recipient_priv=enc_priv,
-                    aad=spec.tool_name.encode("ascii"),
-                )
-                replay = self._replay_receive(plain_bytes)
-            except Exception as exc:
-                resp = JSONResponse(
-                    status_code=400,
-                    content={"error": f"Encrypted cleanroom envelope decryption failed: {exc}"},
-                )
-                await resp(scope, receive, send)
-                return
+        replay, reply_pub_bytes, enc_err_resp = self._maybe_open_encrypted_envelope(
+            rpc_body=rpc_body,
+            spec=spec,
+            replay=replay,
+        )
+        if enc_err_resp is not None:
+            await enc_err_resp(scope, receive, send)
+            return
 
         # Execute downstream tool (Zero-Debit-on-Failure: nullifier NOT burned until deterministic PASS!)
         scope["x402_payment_scheme"] = BLIND_SCHEME_NAME
@@ -3794,9 +3849,14 @@ class X402PaymentMiddleware:
             return
 
         # Optional Phase C Stealth 10% Referral Rebate (Tari Stealth address, zero payer linkage)
+        stealth_ref_enabled = os.getenv("X402_ENABLE_STEALTH_REFERRALS", "true").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
         req_headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
         stealth_ref = (req_headers.get("x-x402-referrer-stealth") or "").strip()
-        if stealth_ref and self.config.referrer_bps > 0:
+        if stealth_ref_enabled and stealth_ref and self.config.referrer_bps > 0:
             from server.tari_stealth import is_valid_tari_stealth_address
 
             if is_valid_tari_stealth_address(stealth_ref):
@@ -3860,14 +3920,11 @@ class X402PaymentMiddleware:
 
         updated_bytes = json.dumps(rpc_response, separators=(",", ":")).encode("utf-8")
         if reply_pub_bytes is not None:
-            from server.encrypted_payload import seal_encrypted_envelope
-
-            sealed_resp = seal_encrypted_envelope(
-                updated_bytes,
-                recipient_pub_bytes=reply_pub_bytes,
-                aad=spec.tool_name.encode("ascii"),
+            updated_bytes = self._maybe_seal_encrypted_response(
+                updated_bytes=updated_bytes,
+                reply_pub_bytes=reply_pub_bytes,
+                spec=spec,
             )
-            updated_bytes = json.dumps(sealed_resp, separators=(",", ":")).encode("utf-8")
 
         encoded_receipt = encode_x402_header(settlement_receipt)
         final_headers = [

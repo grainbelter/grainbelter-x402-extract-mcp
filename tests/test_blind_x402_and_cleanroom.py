@@ -309,7 +309,11 @@ def test_cleanroom_hipaa_secret_scanner_and_contract_audit() -> None:
 
     # Tool #20: HIPAA Safe Harbor PHI scrubber
     hipaa = run_cleanroom_hipaa_phi_scrubber(
-        clinical_text="Patient: Jane Doe, MRN: 99887766, SSN 123-45-6789, DOB 04/12/1982, ZIP 94107, NPI 1234567890, ICD-10 E11.9.",
+        clinical_text=(
+            "Patient: Jane Doe, MRN: 99887766, SSN 123-45-6789, DOB 04/12/1982, ZIP 94107, "
+            "NPI 1234567890, ICD-10 E11.9, Account # ACCT-998877, "
+            "portal https://portal.clinic.org/u/123, lives at 123 Oak Street."
+        ),
         preserve_zip3=True,
     )
     assert hipaa.passed, hipaa.verification.errors
@@ -318,6 +322,12 @@ def test_cleanroom_hipaa_secret_scanner_and_contract_audit() -> None:
     assert hipaa.data["hipaa_safe_harbor_ready"] is True
     assert "Jane Doe" not in hipaa.data["deidentified_text"]
     assert "99887766" not in hipaa.data["deidentified_text"]
+    assert "portal.clinic.org" not in hipaa.data["deidentified_text"]
+    assert "ACCT-998877" not in hipaa.data["deidentified_text"]
+    assert "123 Oak Street" not in hipaa.data["deidentified_text"]
+    assert hipaa.data["phi_counts"]["url"] == 1
+    assert hipaa.data["phi_counts"]["account_or_license"] == 1
+    assert hipaa.data["phi_counts"]["street_address"] == 1
     assert "941XX" in hipaa.data["deidentified_text"]
     assert "E11.9" in hipaa.data["deidentified_text"]
 

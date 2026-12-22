@@ -824,10 +824,24 @@ class SwarmLedger:
                     accrued_atomic INTEGER NOT NULL DEFAULT 0,
                     paid_atomic INTEGER NOT NULL DEFAULT 0,
                     settled_count INTEGER NOT NULL DEFAULT 0,
+                    daily_accrued_atomic INTEGER NOT NULL DEFAULT 0,
+                    daily_window_utc TEXT NOT NULL DEFAULT '',
                     updated_at INTEGER NOT NULL
                 );
                 """
             )
+            sr_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(stealth_referrals);").fetchall()
+            }
+            if "daily_accrued_atomic" not in sr_cols:
+                conn.execute(
+                    "ALTER TABLE stealth_referrals ADD COLUMN daily_accrued_atomic INTEGER NOT NULL DEFAULT 0;"
+                )
+            if "daily_window_utc" not in sr_cols:
+                conn.execute(
+                    "ALTER TABLE stealth_referrals ADD COLUMN daily_window_utc TEXT NOT NULL DEFAULT '';"
+                )
             # Coalesce any pre-existing split-brain mixed-case rows in `referrals`
             dup_groups = conn.execute(
                 """
@@ -3734,25 +3748,77 @@ class SwarmLedger:
         *,
         stealth_address: str,
         rebate_atomic: int,
+        max_daily_atomic: int | None = None,
         now: int | None = None,
-    ) -> None:
-        """Accrue a 10% privacy-preserving Tari Stealth referral rebate without storing payer linkage."""
+    ) -> bool:
+        """Accrue a 10% Tari Stealth referral rebate backed atomically by `operating_reinvestment`.
+
+        Enforces:
+          1. Treasury solvency: refuses accrual if `operating_reinvestment < rebate_atomic`.
+          2. Per-address daily anti-Sybil cap (`X402_STEALTH_REFERRAL_DAILY_CAP_ATOMIC`, default $0.25/day).
+        Returns True if accrued and debited from `operating_reinvestment`, False otherwise.
+        """
         clean = str(stealth_address or "").strip()
-        if not clean or int(rebate_atomic) <= 0:
-            return
+        rebate = int(rebate_atomic)
+        if not clean or rebate <= 0:
+            return False
+        cap = (
+            int(max_daily_atomic)
+            if max_daily_atomic is not None
+            else int(os.getenv("X402_STEALTH_REFERRAL_DAILY_CAP_ATOMIC", "250000"))
+        )
         ts = int(now if now is not None else time.time())
+        today_utc = time.strftime("%Y-%m-%d", time.gmtime(ts))
+
         with self._write_tx() as conn:
+            bucket_row = conn.execute(
+                "SELECT balance_atomic FROM treasury_buckets WHERE bucket_name = 'operating_reinvestment'"
+            ).fetchone()
+            avail = int(bucket_row["balance_atomic"]) if bucket_row else 0
+            if avail < rebate:
+                return False
+
+            existing = conn.execute(
+                "SELECT daily_accrued_atomic, daily_window_utc FROM stealth_referrals WHERE stealth_address = ?",
+                (clean,),
+            ).fetchone()
+            prev_daily = (
+                int(existing["daily_accrued_atomic"])
+                if (existing is not None and str(existing["daily_window_utc"] or "") == today_utc)
+                else 0
+            )
+            if cap > 0 and (prev_daily + rebate) > cap:
+                return False
+
             conn.execute(
                 """
-                INSERT INTO stealth_referrals (stealth_address, accrued_atomic, paid_atomic, settled_count, updated_at)
-                VALUES (?, ?, 0, 1, ?)
+                UPDATE treasury_buckets
+                SET balance_atomic = balance_atomic - ?, updated_at = ?
+                WHERE bucket_name = 'operating_reinvestment'
+                """,
+                (rebate, ts),
+            )
+            conn.execute(
+                """
+                INSERT INTO stealth_referrals (
+                    stealth_address, accrued_atomic, paid_atomic, settled_count,
+                    daily_accrued_atomic, daily_window_utc, updated_at
+                )
+                VALUES (?, ?, 0, 1, ?, ?, ?)
                 ON CONFLICT(stealth_address) DO UPDATE SET
                     accrued_atomic = accrued_atomic + excluded.accrued_atomic,
                     settled_count = settled_count + 1,
+                    daily_accrued_atomic = CASE
+                        WHEN stealth_referrals.daily_window_utc = excluded.daily_window_utc
+                        THEN stealth_referrals.daily_accrued_atomic + excluded.daily_accrued_atomic
+                        ELSE excluded.daily_accrued_atomic
+                    END,
+                    daily_window_utc = excluded.daily_window_utc,
                     updated_at = excluded.updated_at
                 """,
-                (clean, int(rebate_atomic), ts),
+                (clean, rebate, rebate, today_utc, ts),
             )
+            return True
 
     def list_stealth_referrals(self) -> list[dict[str, Any]]:
         """List all stealth referral balances ready for batch Tari Stealth payout."""
