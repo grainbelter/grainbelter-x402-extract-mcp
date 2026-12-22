@@ -99,6 +99,9 @@ def test_sentinel_24x7_detects_caddy_errors_slow_latency_auto_warms_ollama_and_d
         caddy_lines = [
             # Random internet scanner noise -> must be ignored
             json.dumps({"status": 404, "duration": 0.001, "request": {"method": "GET", "uri": "/wp-login.php", "headers": {"User-Agent": ["scanner"]}}}),
+            # Expected unauthenticated 401 probes on API-key-gated billing endpoints -> must be ignored
+            json.dumps({"status": 401, "duration": 0.005, "request": {"method": "GET", "uri": "/api/v1/billing/usage", "headers": {"User-Agent": ["Python-urllib/3.12"]}}}),
+            json.dumps({"status": 401, "duration": 0.005, "request": {"method": "POST", "uri": "/api/v1/billing/portal", "headers": {"User-Agent": ["curl/8.5"]}}}),
             # Real MCP client 403 error -> PROBLEM (HIGH)
             json.dumps({"status": 403, "duration": 0.012, "request": {"method": "POST", "uri": "/mcp", "headers": {"User-Agent": ["CustomAgent/1.0"]}}}),
             # Slow 28.5s LLM call -> PROBLEM (HIGH)
@@ -116,6 +119,8 @@ def test_sentinel_24x7_detects_caddy_errors_slow_latency_auto_warms_ollama_and_d
         problem_fps = {p["fingerprint"] for p in snap["open_problems"]}
         opp_fps = {o["fingerprint"] for o in snap["open_opportunities"]}
 
+        assert "caddy_http_error:GET /api/v1/*:401" not in problem_fps
+        assert "caddy_http_error:POST /api/v1/*:401" not in problem_fps
         assert "caddy_http_error:POST /mcp:403" in problem_fps
         assert "caddy_slow_latency:/api/v1/summarize_structured_json" in problem_fps
         assert "new_organic_revenue_milestone:1" in opp_fps

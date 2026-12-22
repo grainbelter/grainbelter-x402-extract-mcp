@@ -517,10 +517,12 @@ def analyze_caddy_json_logs(
         # - 402 (x402 quote challenge)
         # - 405 on GET /mcp (Streamable HTTP stateless SSE probe per MCP spec)
         # - 422 on paid deterministic rejection (zero-debit-on-failure working as designed)
+        # - 401 on API-key-gated billing endpoints (/api/v1/billing/usage, /api/v1/billing/portal)
         is_expected = (
             status in (200, 201, 204, 304, 402, 422)
             or (status == 405 and path.rstrip("/") == "/mcp" and method == "GET")
             or (status == 404 and method == "GET" and "/.well-known/oauth-" in path)
+            or (status == 401 and path.rstrip("/") in ("/api/v1/billing/usage", "/api/v1/billing/portal"))
         )
         if not is_expected and status >= 400:
             norm_path = "/api/v1/*" if path.startswith("/api/v1/") else path

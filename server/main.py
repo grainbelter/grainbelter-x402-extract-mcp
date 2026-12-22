@@ -3580,10 +3580,10 @@ def create_app(
             "```",
             "",
             "## Payment Rails & Zero-Debit Guarantee",
-            f"- Monthly B2B API Key Subscriptions: `$19/mo` Starter (2,500 calls) or `$79/mo` Team (15,000 calls) via `POST {base}/api/v1/billing/subscribe` (`GET {base}/api/v1/billing/plans`). Authenticate with `Authorization: Bearer agz_live_...` (preserves Zero-Debit-on-Failure, XChaCha20 E2E, and ES256 receipts).",
+            f"- Monthly B2B API Key Subscriptions: `$19/mo` Starter (2,500 calls) or `$79/mo` Team (15,000 calls) — POST {base}/api/v1/billing/subscribe and GET {base}/api/v1/billing/plans — authenticate with `Authorization: Bearer agz_live_...` (preserves Zero-Debit-on-Failure, XChaCha20 E2E, and ES256 receipts).",
             f"- x402 v2 Exact USDC: `{active_x402.network}`"
             + (f" + Solana Mainnet USDC (`{active_x402.solana_network}`)" if active_x402.solana_ready else ""),
-            f"- Unlinkable Blind-x402 (RFC 9474/9578, `$0.010`/call): `$1` (100 tokens), `$5` (500 tokens), `$25` (2,500 tokens) via Stripe Card (`POST {base}/api/v1/blind/mint/fiat-checkout` with `{{\"bucket_id\":\"bucket_1\"}}`) or Base/Solana USDC (`POST {base}/api/v1/blind/mint` with `{{\"bucket_id\":\"bucket_1\",\"blinded_messages\":[\"<b64url-256B>\"]}}`). Inspect full schemas via `GET {base}/api/v1/blind/mint`.",
+            f"- Unlinkable Blind-x402 (RFC 9474/9578, `$0.010`/call): `$1` (100 tokens), `$5` (500 tokens), `$25` (2,500 tokens) via Stripe Card POST {base}/api/v1/blind/mint/fiat-checkout with `{{\"bucket_id\":\"bucket_1\"}}` or Base/Solana USDC POST {base}/api/v1/blind/mint with `{{\"bucket_id\":\"bucket_1\",\"blinded_messages\":[\"<b64url-256B>\"]}}` — inspect schemas at GET {base}/api/v1/blind/mint",
             f"- Pay-To Address (Base): `{active_x402.pay_to}`",
             "- Settlement Policy: **Zero-Debit-on-Failure** — `/verify` runs before compute; `/settle` runs strictly AFTER deterministic verification passes (`verified: true`).",
             f"- Hash-Chained Audit Receipts: Every PASS attaches `X-Swarm-Audit-Receipt` (ES256 JWS over RFC 8785 JCS); pass `X-Swarm-Prev-Receipt` to chain calls into Tool #23 `x402_compliance_evidence_pack`. Offline JWKS: {base}/.well-known/agent-card.json",
