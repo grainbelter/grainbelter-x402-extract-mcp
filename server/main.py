@@ -3374,6 +3374,7 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
             Route("/.well-known/ucp", endpoint=ucp_manifest, methods=["GET"]),
             Route("/.well-known/ucp.json", endpoint=ucp_manifest, methods=["GET"]),
             Route("/.well-known/erc-8004.json", endpoint=erc8004_manifest, methods=["GET"]),
+            Route("/.well-known/agent-registration.json", endpoint=erc8004_manifest, methods=["GET"]),
             Route("/api/v1", endpoint=rest_tools_index, methods=["GET"]),
             Route("/api/v1/", endpoint=rest_tools_index, methods=["GET"]),
             Route("/api/v1/blind/mint", endpoint=blind_x402_mint, methods=["POST"]),
