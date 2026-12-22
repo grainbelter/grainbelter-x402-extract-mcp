@@ -215,14 +215,16 @@ def check_cdp_bazaar_status(
     public_base_url: str,
     cdp_facilitator_url: str = CDP_FACILITATOR_URL,
     http_client: httpx.Client | None = None,
-    max_pages: int = 20,
+    max_pages: int = 80,
+    page_limit: int = 1000,
+    expected_count: int | None = None,
 ) -> dict[str, Any]:
     """Query Coinbase CDP x402 Bazaar public `/discovery/resources` catalog for indexed endpoints."""
     fac = cdp_facilitator_url.rstrip("/")
     norm_base = public_base_url.strip().rstrip("/").lower()
     norm_pay_to = pay_to.strip().lower()
     owns = http_client is None
-    client = http_client or httpx.Client(timeout=15.0)
+    client = http_client or httpx.Client(timeout=20.0)
     matched_urls: list[str] = []
     seen_labels: set[str] = set()
     rest_urls: list[str] = []
@@ -230,7 +232,7 @@ def check_cdp_bazaar_status(
     scanned = 0
     last_status = 0
     total_catalog: int | None = None
-    page_limit = 100
+    eff_limit = max(1, int(page_limit))
 
     def _ingest_items(items: list[Any]) -> None:
         nonlocal scanned
@@ -268,7 +270,7 @@ def check_cdp_bazaar_status(
     try:
         resp0 = client.get(
             f"{fac}/discovery/resources",
-            params={"limit": page_limit, "offset": 0},
+            params={"limit": eff_limit, "offset": 0},
         )
         last_status = resp0.status_code
         if resp0.status_code == 200:
@@ -281,27 +283,35 @@ def check_cdp_bazaar_status(
                 if isinstance(raw_total, int) and raw_total > 0:
                     total_catalog = raw_total
 
+                step = max(1, len(items0))
                 remaining_budget = max(0, max_pages - 1)
-                if len(items0) >= page_limit and remaining_budget > 0:
-                    if total_catalog is not None and total_catalog > max_pages * page_limit:
+                done_early = expected_count is not None and len(matched_urls) >= expected_count
+                has_more = (
+                    (total_catalog is not None and total_catalog > step)
+                    or len(items0) >= eff_limit
+                )
+                if not done_early and has_more and remaining_budget > 0:
+                    if total_catalog is not None and total_catalog > max_pages * step:
                         head_pages = max(1, remaining_budget // 4)
                         tail_pages = max(1, remaining_budget - head_pages)
-                        head_offsets = [i * page_limit for i in range(1, head_pages + 1)]
+                        head_offsets = [i * step for i in range(1, head_pages + 1)]
                         tail_start = max(
-                            (head_pages + 1) * page_limit,
-                            ((total_catalog - tail_pages * page_limit) // page_limit) * page_limit,
+                            (head_pages + 1) * step,
+                            ((total_catalog - tail_pages * step) // step) * step,
                         )
-                        tail_offsets = list(range(tail_start, total_catalog + page_limit, page_limit))
+                        tail_offsets = list(range(tail_start, total_catalog + step, step))
                         offsets = sorted(set(head_offsets + tail_offsets))
                     else:
-                        offsets = [i * page_limit for i in range(1, remaining_budget + 1)]
+                        offsets = [i * step for i in range(1, remaining_budget + 1)]
 
                     for offset in offsets:
                         if total_catalog is not None and offset >= total_catalog:
                             break
+                        if expected_count is not None and len(matched_urls) >= expected_count:
+                            break
                         resp = client.get(
                             f"{fac}/discovery/resources",
-                            params={"limit": page_limit, "offset": offset},
+                            params={"limit": eff_limit, "offset": offset},
                         )
                         last_status = resp.status_code
                         if resp.status_code != 200:
@@ -311,7 +321,7 @@ def check_cdp_bazaar_status(
                         if not isinstance(items, list) or not items:
                             break
                         _ingest_items(items)
-                        if len(items) < page_limit:
+                        if len(items) < step:
                             break
 
         return {

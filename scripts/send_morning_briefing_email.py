@@ -114,14 +114,27 @@ def build_morning_briefing_email(
     eco = mk.get("ecosystem_pulse") or {}
     land = mk.get("base_mainnet_mcp_landscape") or {}
     http_land = mk.get("base_mainnet_http_landscape") or {}
+    sol_land = mk.get("solana_mainnet_landscape") or {}
     indexed_mcp = int(land.get("our_indexed_tools_count", 0))
-    target_cnt = int(land.get("our_target_tools_count", 12))
+    target_cnt = int(land.get("our_target_tools_count", 16))
     indexed_http = int(http_land.get("our_indexed_http_count", 0))
     total_base_mcp = int(land.get("total_base_mainnet_mcp_entries", 0))
     total_base_http = int(http_land.get("total_base_mainnet_http_entries", 0))
+    total_solana = int(sol_land.get("total_solana_entries", 0))
     eco_24h = int(eco.get("settlements_24h", 0))
     eco_up = eco.get("ecosystem_uptime_24h_pct")
     eco_up_str = f"{float(eco_up):.1f}%" if eco_up is not None else "n/a"
+
+    m = brief_dict.get("metrics_snapshot") or brief_dict.get("metrics") or {}
+    funnel_ch = m.get("funnel_challenges") or {}
+    rest_ch = int(funnel_ch.get("rest_402_challenge", 0))
+    mcp_ch = int(funnel_ch.get("mcp_402_challenge", 0))
+    by_net = m.get("organic_settled_by_network") or {}
+    net_parts = [
+        f"{net}={int(v.get('settled_count', 0))} calls ({_fmt_usd(int(v.get('gross_atomic_usdc', 0)))})"
+        for net, v in sorted(by_net.items())
+    ]
+    net_breakdown_str = ", ".join(net_parts) if net_parts else "none yet"
 
     hz_findings = list(hz.get("findings") or hz.get("top_findings") or [])[:4]
     mk_plays = list(mk.get("strategic_plays") or [])[:3]
@@ -145,6 +158,11 @@ def build_morning_briefing_email(
         if total_base_http > 0
         else ""
     )
+    sol_market_extra = (
+        f" | Solana catalog={total_solana:,} (median ${float(sol_land.get('median_price_usdc', 0.0)):.4f})"
+        if total_solana > 0
+        else ""
+    )
 
     # Plain-text version
     txt_lines = [
@@ -155,6 +173,8 @@ def build_morning_briefing_email(
         "A. PRIOR 24-HOUR ORGANIC REVENUE, 60/30/10 TREASURY & 24/7 WATCHDOG",
         f"  - Organic 24h Revenue   : {_fmt_usd(gross_24h_atomic)} ({settled_24h} third-party calls, {delta_str})",
         f"  - All-Time Organic      : {_fmt_usd(int(tp.get('gross_usdc_atomic', 0)))} ({int(tp.get('settled_calls', 0))} calls | {failed_24h} 24h zero-debit rejects)",
+        f"  - Organic by Rail       : {net_breakdown_str}",
+        f"  - 402 Quote Funnel      : rest_402_challenge={rest_ch} | mcp_402_challenge={mcp_ch}",
         f"  - Internal Self-Seeds   : {self_seed_total} indexing calls ({_fmt_usd(self_seed_gross_total)} circular, excluded from profit)",
         f"  - Your 10% Owner Sweep  : {_fmt_usd(owner_unswept)} unswept | {_fmt_usd(owner_swept)} swept to Rabby",
         f"  - AI Team (60% / 30%)   : {_fmt_usd(op_bal)} Operating | {_fmt_usd(res_bal)} Swarm Reserve",
@@ -175,7 +195,7 @@ def build_morning_briefing_email(
         [
             "",
             f"C. MARKET & COMPETITIVE STRATEGY — Position: {mk_score:.1f}/100",
-            f"  - PayAI Bazaar Indexed  : {bazaar_line}{http_market_extra}",
+            f"  - PayAI Bazaar Indexed  : {bazaar_line}{http_market_extra}{sol_market_extra}",
             f"  - Ecosystem 24h Pulse   : {eco_24h:,} settlements | Base MCP entries={total_base_mcp} | competitor avg 24h uptime={eco_up_str}",
         ]
     )

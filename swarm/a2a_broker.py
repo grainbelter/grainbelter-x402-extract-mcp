@@ -46,6 +46,12 @@ from swarm.tools import (
     ToolExecutionResult,
     run_audit_x402_endpoint,
     run_base_onchain_intel,
+    run_cleanroom_contract_risk_audit,
+    run_cleanroom_hipaa_phi_scrubber,
+    run_cleanroom_pii_firewall,
+    run_cleanroom_secret_scanner,
+    run_private_financial_guardrail,
+    run_solana_onchain_intel,
     run_classify_content_json,
     run_clean_html_markdown,
     run_compress_fact_preserving,
@@ -487,6 +493,51 @@ class A2ABroker:
                 address=str(arguments.get("address", "")),
                 token_address=arguments.get("token_address"),
                 http_client=self.http_client,
+            )
+
+        if tool_name == "solana_onchain_intel":
+            return await run_solana_onchain_intel(
+                address=str(arguments.get("address", "")),
+                mint_address=arguments.get("mint_address"),
+                http_client=self.http_client,
+            )
+
+        if tool_name == "x402_cleanroom_pii_firewall":
+            return run_cleanroom_pii_firewall(
+                text=str(arguments.get("text", "")),
+                redact_mode=str(arguments.get("redact_mode", "mask")),
+                strip_prompt_injection=bool(arguments.get("strip_prompt_injection", True)),
+            )
+
+        if tool_name == "x402_private_financial_guardrail":
+            return run_private_financial_guardrail(
+                transfers=arguments.get("transfers") or [],
+                currency=str(arguments.get("currency", "USDC")),
+                max_total_spend=arguments.get("max_total_spend", "10000.00"),
+                max_single_transfer=arguments.get("max_single_transfer"),
+                max_counterparty_concentration_pct=float(
+                    arguments.get("max_counterparty_concentration_pct", 50.0)
+                ),
+                blocked_counterparties=arguments.get("blocked_counterparties"),
+                allowed_currencies=arguments.get("allowed_currencies"),
+            )
+
+        if tool_name == "x402_cleanroom_hipaa_phi_scrubber":
+            return run_cleanroom_hipaa_phi_scrubber(
+                clinical_text=str(arguments.get("clinical_text", "")),
+                preserve_zip3=bool(arguments.get("preserve_zip3", True)),
+            )
+
+        if tool_name == "x402_cleanroom_secret_scanner":
+            return run_cleanroom_secret_scanner(
+                content=str(arguments.get("content", "")),
+                check_high_entropy=bool(arguments.get("check_high_entropy", True)),
+            )
+
+        if tool_name == "x402_cleanroom_contract_risk_audit":
+            return run_cleanroom_contract_risk_audit(
+                contract_text=str(arguments.get("contract_text", "")),
+                contract_type=str(arguments.get("contract_type", "saas")),
             )
 
         if tool_name == "crypto_market_brief":

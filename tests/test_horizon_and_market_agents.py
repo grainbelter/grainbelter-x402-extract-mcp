@@ -382,11 +382,11 @@ def test_market_strategist_paginates_multi_page_bazaar_and_renders_dashboard_ops
         )
 
     assert offsets_seen == [0, 200]
-    assert rep["base_mainnet_mcp_landscape"]["our_indexed_tools_count"] == 16
+    assert rep["base_mainnet_mcp_landscape"]["our_indexed_tools_count"] == 22
     assert rep["competitive_position_score"] == 100.0
     # Outlier $999,999 filtered out -> median is 4000 atomic
     assert rep["base_mainnet_mcp_landscape"]["pricing_benchmark"]["competitor_median_atomic"] == 4000
-    # Post-cutover strategic play acknowledges live 16/16 tools on ai-agentz.com
+    # Post-cutover strategic play acknowledges live 22/22 tools on ai-agentz.com
     p1_move = rep["strategic_plays"][0]["strategic_move"]
     assert "ai-agentz.com" in p1_move
     assert "Complete custom domain attachment" not in p1_move
@@ -397,5 +397,5 @@ def test_market_strategist_paginates_multi_page_bazaar_and_renders_dashboard_ops
         r_dash = tc.get("/dashboard", headers={"Authorization": "Bearer ops-secret-token"})
         assert r_dash.status_code == 200
         assert "5. Autonomous Ops: Watchdog, HorizonScout &amp; Market Intel" in r_dash.text
-        assert "16/16 tools in PayAI Bazaar" in r_dash.text
+        assert "22/22 tools in PayAI Bazaar" in r_dash.text
 

@@ -2169,17 +2169,37 @@ def run_compress_fact_preserving(
 
 
 # ---------------------------------------------------------------------------
-# Re-exports: Live External Intelligence Micro-Services (Tools #13-#16)
+# Re-exports: Live External Intelligence Micro-Services (Tools #13-#17)
 # ---------------------------------------------------------------------------
 
 from swarm.live_intel_tools import (  # noqa: E402, F401
     AUDIT_X402_OUTPUT_SCHEMA,
     BASE_ONCHAIN_OUTPUT_SCHEMA,
     CRYPTO_MARKET_BRIEF_OUTPUT_SCHEMA,
+    SOLANA_ONCHAIN_OUTPUT_SCHEMA,
     WEB_RESEARCH_OUTPUT_SCHEMA,
     run_audit_x402_endpoint,
     run_base_onchain_intel,
     run_crypto_market_brief,
+    run_solana_onchain_intel,
     run_web_research_search,
+)
+
+# ---------------------------------------------------------------------------
+# Re-exports: Zero-Retention Blind-x402 Cleanroom Micro-Services (Tools #18-#19)
+# ---------------------------------------------------------------------------
+
+from swarm.cleanroom_tools import (  # noqa: E402, F401
+    CLEANROOM_PII_OUTPUT_SCHEMA,
+    CLEANROOM_TOOL_NAMES,
+    CONTRACT_RISK_AUDIT_SCHEMA,
+    HIPAA_PHI_SCRUBBER_SCHEMA,
+    PRIVATE_FINANCIAL_GUARDRAIL_SCHEMA,
+    SECRET_SCANNER_SCHEMA,
+    run_cleanroom_contract_risk_audit,
+    run_cleanroom_hipaa_phi_scrubber,
+    run_cleanroom_pii_firewall,
+    run_cleanroom_secret_scanner,
+    run_private_financial_guardrail,
 )
 

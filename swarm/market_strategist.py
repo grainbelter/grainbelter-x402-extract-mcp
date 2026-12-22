@@ -304,27 +304,39 @@ class MarketIntelligenceAgent:
             except Exception:
                 pass
 
-            # 2b. Base Mainnet (eip155:8453) HTTP REST census + direct payTo verification for all 24 listings
+            # 2b. Base Mainnet (eip155:8453) HTTP REST census (paginated beyond page 1 up to 1,000 entries)
+            seen_http_urls: set[str] = set()
             try:
-                http_resp = client.get(
-                    f"{fac_base}/discovery/resources",
-                    params={
-                        "type": "http",
-                        "network": "eip155:8453",
-                        "limit": 200,
-                        "offset": 0,
-                    },
-                )
-                if http_resp.status_code == 200:
+                for h_page in range(max_pages):
+                    h_offset = h_page * page_limit
+                    http_resp = client.get(
+                        f"{fac_base}/discovery/resources",
+                        params={
+                            "type": "http",
+                            "network": "eip155:8453",
+                            "limit": page_limit,
+                            "offset": h_offset,
+                        },
+                    )
+                    if http_resp.status_code != 200:
+                        break
                     hbody = http_resp.json()
                     feeds_reachable["payai_base_http"] = True
                     h_items = hbody.get("items") or hbody.get("resources") or []
-                    base_http_total = int((hbody.get("pagination") or {}).get("total") or len(h_items))
+                    reported_http_total = int(
+                        (hbody.get("pagination") or {}).get("total") or len(h_items)
+                    )
+                    if reported_http_total > base_http_total:
+                        base_http_total = reported_http_total
+                    if not h_items:
+                        break
                     for item in h_items:
                         itype = str(item.get("type") or "http").strip().lower()
                         res_url_val = str(item.get("resource") or "").strip()
-                        if itype == "mcp":
+                        if itype == "mcp" or (res_url_val and res_url_val in seen_http_urls):
                             continue
+                        if res_url_val:
+                            seen_http_urls.add(res_url_val)
                         accepts = [acc for acc in (item.get("accepts") or []) if isinstance(acc, dict)]
                         is_ours = any(
                             str(acc.get("payTo") or "").strip().lower() == our_pay_to_lower
@@ -346,6 +358,68 @@ class MarketIntelligenceAgent:
                                 except (TypeError, ValueError):
                                     pass
                                 break
+                    if len(h_items) < page_limit or (h_offset + len(h_items)) >= base_http_total:
+                        break
+            except Exception:
+                pass
+
+            # 2c. Solana Mainnet (solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp) Bazaar census (paginated up to 600 entries)
+            solana_total = 0
+            solana_competitor_prices: list[int] = []
+            our_indexed_solana_urls: list[str] = []
+            our_sol_pay_to = (self.cfg.solana_pay_to or "").strip()
+            solana_usdc_mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+            feeds_reachable["payai_solana"] = False
+            try:
+                seen_sol_urls: set[str] = set()
+                for s_page in range(3):
+                    s_offset = s_page * page_limit
+                    sol_resp = client.get(
+                        f"{fac_base}/discovery/resources",
+                        params={
+                            "type": "http",
+                            "network": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+                            "limit": page_limit,
+                            "offset": s_offset,
+                        },
+                    )
+                    if sol_resp.status_code != 200:
+                        break
+                    sbody = sol_resp.json()
+                    feeds_reachable["payai_solana"] = True
+                    s_items = sbody.get("items") or sbody.get("resources") or []
+                    reported_sol_total = int(
+                        (sbody.get("pagination") or {}).get("total") or len(s_items)
+                    )
+                    if reported_sol_total > solana_total:
+                        solana_total = reported_sol_total
+                    if not s_items:
+                        break
+                    for item in s_items:
+                        res_url_val = str(item.get("resource") or "").strip()
+                        if res_url_val and res_url_val in seen_sol_urls:
+                            continue
+                        if res_url_val:
+                            seen_sol_urls.add(res_url_val)
+                        accepts = [acc for acc in (item.get("accepts") or []) if isinstance(acc, dict)]
+                        is_ours_sol = bool(our_sol_pay_to) and any(
+                            str(acc.get("payTo") or "").strip() == our_sol_pay_to
+                            for acc in accepts
+                        )
+                        if is_ours_sol:
+                            our_indexed_solana_urls.append(res_url_val)
+                            continue
+                        for acc in accepts:
+                            if str(acc.get("asset") or "").strip() == solana_usdc_mint:
+                                try:
+                                    amt = int(acc.get("amount") or acc.get("maxAmountRequired") or 0)
+                                    if 0 < amt <= 100_000_000:
+                                        solana_competitor_prices.append(amt)
+                                except (TypeError, ValueError):
+                                    pass
+                                break
+                    if len(s_items) < page_limit or (s_offset + len(s_items)) >= solana_total:
+                        break
             except Exception:
                 pass
 
@@ -694,6 +768,20 @@ class MarketIntelligenceAgent:
             1,
         )
 
+        sorted_sol_prices = sorted(solana_competitor_prices)
+        sol_p25 = _percentile(sorted_sol_prices, 0.25) if sorted_sol_prices else 0
+        sol_med = _percentile(sorted_sol_prices, 0.50) if sorted_sol_prices else 0
+        sol_p75 = _percentile(sorted_sol_prices, 0.75) if sorted_sol_prices else 0
+        solana_mainnet_landscape = {
+            "total_solana_entries": max(solana_total, len(solana_competitor_prices) + len(set(our_indexed_solana_urls))),
+            "our_indexed_solana_count": len(set(our_indexed_solana_urls)),
+            "sampled_solana_competitor_prices": len(sorted_sol_prices),
+            "p25_price_atomic": sol_p25,
+            "median_price_atomic": sol_med,
+            "median_price_usdc": round(sol_med / 1_000_000, 6),
+            "p75_price_atomic": sol_p75,
+        }
+
         report: dict[str, Any] = {
             "agent": "MarketIntelligenceAgent",
             "role": "Chief Market & Competitive Strategy Analyst",
@@ -714,6 +802,7 @@ class MarketIntelligenceAgent:
                 "top_competitors": top_competitors,
             },
             "base_mainnet_http_landscape": base_mainnet_http_landscape,
+            "solana_mainnet_landscape": solana_mainnet_landscape,
             "unmet_demand_signals": unmet,
             "strategic_plays": [p.as_dict() for p in plays],
         }

@@ -350,7 +350,10 @@ class TreasurySweeper:
                     or ""
                 ).strip()
             if cap_addr:
-                organic_cap = self.ledger.get_organic_owner_sweep_available_atomic(cap_addr)
+                organic_cap = self.ledger.get_organic_owner_sweep_available_atomic(
+                    cap_addr,
+                    network=self.config.network,
+                )
                 available = min(available, organic_cap)
         sweep_amount = available if amount_atomic is None else amount_atomic
         if bucket == "owner_sweep" and amount_atomic is not None and amount_atomic > available:

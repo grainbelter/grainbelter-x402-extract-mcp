@@ -23,8 +23,10 @@ _DEMAND_TARGET_RE = re.compile(r"^[A-Za-z0-9_.:/-]{1,80}$")
 VALID_DEMAND_CHANNELS = frozenset(
     {
         "mcp_unmet",
+        "rest_unmet",
         "a2a_unmet",
         "mcp_402_challenge",
+        "rest_402_challenge",
         "a2a_402_challenge",
     }
 )
@@ -214,27 +216,51 @@ class TreasurySplit:
         return out
 
 
+def normalize_wallet_address(address: str | None, network: str | None = None) -> str:
+    """Normalize wallet addresses chain-aware: lowercase EVM (`0x...`/`eip155:*`), preserve case for Solana Base58."""
+    cleaned = (address or "").strip()
+    if not cleaned:
+        return ""
+    net = (network or "").strip().lower()
+    if net.startswith("solana:") or net == "solana":
+        return cleaned
+    if cleaned.lower().startswith("0x") or net.startswith("eip155:"):
+        return cleaned.lower()
+    # Non-0x Base58 public keys (32–44 chars, alphanumeric) preserve exact case
+    if 32 <= len(cleaned) <= 44 and cleaned.isalnum():
+        return cleaned
+    return cleaned.lower()
+
+
 def resolve_configured_pay_to(pay_to: str | None = None) -> str:
-    """Resolve the normalized lowercase hot-wallet receive address from arg or environment."""
-    return (
+    """Resolve the normalized hot-wallet receive address from arg or environment."""
+    raw = (
         pay_to
         or os.getenv("X402_PAY_TO")
         or os.getenv("X402_PAY_TO_ADDRESS")
         or ""
-    ).strip().lower()
+    ).strip()
+    return normalize_wallet_address(raw)
 
 
 def resolve_configured_self_seed_wallets(pay_to: str | None = None) -> frozenset[str]:
-    """Return normalized lowercase wallets treated as operator self-seed payers (`pay_to` + `BAZAAR_SEED_BUYER_ADDRESS`)."""
+    """Return normalized wallets treated as operator self-seed payers across Base EVM and Solana rails."""
     wallets: set[str] = set()
     primary = resolve_configured_pay_to(pay_to)
     if primary:
         wallets.add(primary)
-    raw_extra = os.getenv("BAZAAR_SEED_BUYER_ADDRESS", "")
-    for item in raw_extra.split(","):
-        cleaned = item.strip().lower()
-        if cleaned:
-            wallets.add(cleaned)
+    sol_pay_to = (os.getenv("X402_SOLANA_PAY_TO") or "").strip()
+    if sol_pay_to:
+        wallets.add(normalize_wallet_address(sol_pay_to, network="solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"))
+    for env_key, hint_net in (
+        ("BAZAAR_SEED_BUYER_ADDRESS", None),
+        ("BAZAAR_SEED_SOLANA_BUYER_ADDRESS", "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"),
+    ):
+        raw_extra = os.getenv(env_key, "")
+        for item in raw_extra.split(","):
+            cleaned = normalize_wallet_address(item, network=hint_net)
+            if cleaned:
+                wallets.add(cleaned)
     return frozenset(wallets)
 
 
@@ -242,20 +268,24 @@ def is_self_seed_settlement(
     payer: str | None,
     metadata: dict[str, Any] | None = None,
     pay_to: str | None = None,
+    network: str | None = None,
 ) -> bool:
-    """Return True when a settlement was self-funded by an operator hot/seed wallet (e.g. Bazaar seeding)."""
+    """Return True when a settlement was self-funded by an operator hot/seed wallet across any rail."""
     if isinstance(metadata, dict) and metadata.get("is_self_seed") is True:
         return True
-    norm_payer = (payer or "").strip().lower()
+    eff_net = network or (str(metadata.get("network") or "") if isinstance(metadata, dict) else "")
+    norm_payer = normalize_wallet_address(payer, network=eff_net)
     if not norm_payer:
         return False
     meta_pay_to = (
-        str(metadata.get("pay_to") or "").strip().lower()
+        normalize_wallet_address(str(metadata.get("pay_to") or ""), network=eff_net)
         if isinstance(metadata, dict)
         else ""
     )
     seed_wallets = resolve_configured_self_seed_wallets(pay_to)
     if norm_payer in seed_wallets:
+        return True
+    if pay_to and norm_payer == normalize_wallet_address(pay_to, network=eff_net):
         return True
     return bool(meta_pay_to and norm_payer == meta_pay_to)
 
@@ -632,7 +662,7 @@ class SwarmLedger:
             """
             CREATE TABLE IF NOT EXISTS demand_signals (
                 signal_key TEXT PRIMARY KEY,
-                channel TEXT NOT NULL CHECK(channel IN ('mcp_unmet', 'a2a_unmet', 'mcp_402_challenge', 'a2a_402_challenge')),
+                channel TEXT NOT NULL CHECK(channel IN ('mcp_unmet', 'rest_unmet', 'a2a_unmet', 'mcp_402_challenge', 'rest_402_challenge', 'a2a_402_challenge')),
                 target_name TEXT NOT NULL,
                 hit_count INTEGER NOT NULL DEFAULT 0 CHECK(hit_count >= 0),
                 verified_buyer_hits INTEGER NOT NULL DEFAULT 0 CHECK(verified_buyer_hits >= 0),
@@ -710,6 +740,94 @@ class SwarmLedger:
                 conn.execute(
                     "ALTER TABLE demand_signals ADD COLUMN verified_buyer_hits INTEGER NOT NULL DEFAULT 0;"
                 )
+            ds_ddl_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'demand_signals';"
+            ).fetchone()
+            ds_ddl = str(ds_ddl_row["sql"] or "") if ds_ddl_row else ""
+            if ds_ddl and "rest_402_challenge" not in ds_ddl:
+                conn.execute(
+                    """
+                    CREATE TABLE demand_signals_v2 (
+                        signal_key TEXT PRIMARY KEY,
+                        channel TEXT NOT NULL CHECK(channel IN ('mcp_unmet', 'rest_unmet', 'a2a_unmet', 'mcp_402_challenge', 'rest_402_challenge', 'a2a_402_challenge')),
+                        target_name TEXT NOT NULL,
+                        hit_count INTEGER NOT NULL DEFAULT 0 CHECK(hit_count >= 0),
+                        verified_buyer_hits INTEGER NOT NULL DEFAULT 0 CHECK(verified_buyer_hits >= 0),
+                        first_seen INTEGER NOT NULL,
+                        last_seen INTEGER NOT NULL
+                    );
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO demand_signals_v2 (
+                        signal_key, channel, target_name, hit_count, verified_buyer_hits, first_seen, last_seen
+                    )
+                    SELECT signal_key, channel, target_name, hit_count, verified_buyer_hits, first_seen, last_seen
+                    FROM demand_signals;
+                    """
+                )
+                conn.execute("DROP TABLE demand_signals;")
+                conn.execute("ALTER TABLE demand_signals_v2 RENAME TO demand_signals;")
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_demand_signals_channel_hits
+                        ON demand_signals (channel, hit_count DESC, last_seen DESC);
+                    """
+                )
+            ledger_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(ledger_entries);").fetchall()
+            }
+            if "network" not in ledger_cols:
+                conn.execute(
+                    "ALTER TABLE ledger_entries ADD COLUMN network TEXT NOT NULL DEFAULT 'eip155:8453';"
+                )
+            if "payment_scheme" not in ledger_cols:
+                conn.execute(
+                    "ALTER TABLE ledger_entries ADD COLUMN payment_scheme TEXT NOT NULL DEFAULT 'exact';"
+                )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_ledger_entries_type_network_time
+                    ON ledger_entries (entry_type, network, created_at);
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS blind_token_nullifiers (
+                    nullifier_hash TEXT PRIMARY KEY,
+                    kid TEXT NOT NULL,
+                    tool_name TEXT NOT NULL,
+                    denomination_atomic_usdc INTEGER NOT NULL,
+                    redeemed_at INTEGER NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS blind_mint_batches (
+                    batch_id TEXT PRIMARY KEY,
+                    bucket_id TEXT NOT NULL,
+                    token_count INTEGER NOT NULL,
+                    gross_atomic_usdc INTEGER NOT NULL,
+                    network TEXT NOT NULL,
+                    tx_hash TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS stealth_referrals (
+                    stealth_address TEXT PRIMARY KEY,
+                    accrued_atomic INTEGER NOT NULL DEFAULT 0,
+                    paid_atomic INTEGER NOT NULL DEFAULT 0,
+                    settled_count INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL
+                );
+                """
+            )
             # Coalesce any pre-existing split-brain mixed-case rows in `referrals`
             dup_groups = conn.execute(
                 """
@@ -1074,6 +1192,8 @@ class SwarmLedger:
         referrer_wallet: str | None = None,
         referrer_bps: int = 0,
         is_self_seed: bool = False,
+        network: str | None = None,
+        payment_scheme: str = "exact",
     ) -> tuple[WorkerRecord, TreasurySplit]:
         """Atomically & idempotently record a verified x402 PASS settlement, conserved split, and ROI update.
 
@@ -1092,12 +1212,23 @@ class SwarmLedger:
                 f"passthrough_vendor_cost_atomic ({passthrough_vendor_cost_atomic}) cannot exceed amount_atomic ({amount_atomic})"
             )
         now = timestamp if timestamp is not None else int(time.time())
-        target_payee = (payee or worker_id).strip().lower()
-        norm_payer = payer.strip().lower()
+        effective_network = (
+            (network or "").strip()
+            or str((metadata or {}).get("network") or "").strip()
+            or "eip155:8453"
+        )
+        effective_scheme = (
+            (payment_scheme or "").strip()
+            or str((metadata or {}).get("payment_scheme") or "").strip()
+            or "exact"
+        )
+        target_payee = normalize_wallet_address(payee or worker_id, network=effective_network)
+        norm_payer = normalize_wallet_address(payer, network=effective_network)
         effective_self_seed = bool(is_self_seed) or is_self_seed_settlement(
             norm_payer,
             metadata,
             str((metadata or {}).get("pay_to") or "").strip() or None,
+            network=effective_network,
         )
 
         distributable_atomic = (
@@ -1159,6 +1290,8 @@ class SwarmLedger:
                     return self._row_to_worker(worker_row), default_split
 
             entry_meta = dict(metadata or {})
+            entry_meta["network"] = effective_network
+            entry_meta["payment_scheme"] = effective_scheme
             split = default_split
 
             if effective_self_seed:
@@ -1177,8 +1310,9 @@ class SwarmLedger:
                     """
                     INSERT INTO ledger_entries (
                         tx_id, entry_type, tool_name, worker_id, payer, payee,
-                        amount_atomic, verified_pass, error_hash, metadata_json, created_at
-                    ) VALUES (?, 'settlement', ?, ?, ?, ?, ?, 1, NULL, ?, ?)
+                        amount_atomic, verified_pass, error_hash, metadata_json,
+                        created_at, network, payment_scheme
+                    ) VALUES (?, 'settlement', ?, ?, ?, ?, ?, 1, NULL, ?, ?, ?, ?)
                     """,
                     (
                         tx_id,
@@ -1189,6 +1323,8 @@ class SwarmLedger:
                         amount_atomic,
                         json.dumps(entry_meta, sort_keys=True),
                         now,
+                        effective_network,
+                        effective_scheme,
                     ),
                 )
                 if auth_key:
@@ -1367,8 +1503,9 @@ class SwarmLedger:
                 """
                 INSERT INTO ledger_entries (
                     tx_id, entry_type, tool_name, worker_id, payer, payee,
-                    amount_atomic, verified_pass, error_hash, metadata_json, created_at
-                ) VALUES (?, 'settlement', ?, ?, ?, ?, ?, 1, NULL, ?, ?)
+                    amount_atomic, verified_pass, error_hash, metadata_json,
+                    created_at, network, payment_scheme
+                ) VALUES (?, 'settlement', ?, ?, ?, ?, ?, 1, NULL, ?, ?, ?, ?)
                 """,
                 (
                     tx_id,
@@ -1379,6 +1516,8 @@ class SwarmLedger:
                     amount_atomic,
                     json.dumps(entry_meta, sort_keys=True),
                     now,
+                    effective_network,
+                    effective_scheme,
                 ),
             )
 
@@ -1519,18 +1658,44 @@ class SwarmLedger:
             "post_balances": post_balances,
         }
 
-    def get_organic_owner_sweep_available_atomic(self, pay_to_address: str) -> int:
+    def get_organic_owner_sweep_available_atomic(
+        self,
+        pay_to_address: str,
+        *,
+        network: str | None = None,
+    ) -> int:
         """Compute maximum sweepable owner_sweep USDC backed strictly by non-self-seed third-party inflows."""
-        norm_pay_to = pay_to_address.strip().lower()
+        eff_net = (network or "").strip() or None
+        norm_pay_to = normalize_wallet_address(pay_to_address, network=eff_net)
         organic_owner_accrued = 0
         with self._read_conn() as conn:
-            rows = conn.execute(
-                """
-                SELECT payer, amount_atomic, metadata_json
-                FROM ledger_entries
-                WHERE entry_type = 'settlement'
-                """
-            ).fetchall()
+            is_sol_filter = eff_net is not None and (
+                eff_net.lower().startswith("solana:") or eff_net.lower() == "solana"
+            )
+            if eff_net is not None and is_sol_filter:
+                rows = conn.execute(
+                    """
+                    SELECT payer, amount_atomic, metadata_json, network
+                    FROM ledger_entries
+                    WHERE entry_type = 'settlement' AND network LIKE 'solana:%'
+                    """
+                ).fetchall()
+            elif eff_net is not None:
+                rows = conn.execute(
+                    """
+                    SELECT payer, amount_atomic, metadata_json, network
+                    FROM ledger_entries
+                    WHERE entry_type = 'settlement' AND network NOT LIKE 'solana:%'
+                    """
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT payer, amount_atomic, metadata_json, network
+                    FROM ledger_entries
+                    WHERE entry_type = 'settlement'
+                    """
+                ).fetchall()
             for r in rows:
                 try:
                     meta = json.loads(r["metadata_json"] or "{}")
@@ -1538,7 +1703,8 @@ class SwarmLedger:
                         meta = {}
                 except Exception:
                     meta = {}
-                if is_self_seed_settlement(r["payer"], meta, norm_pay_to):
+                row_net = str(r["network"] or meta.get("network") or "eip155:8453")
+                if is_self_seed_settlement(r["payer"], meta, norm_pay_to, network=row_net):
                     continue
                 tsplit = meta.get("treasury_split") if isinstance(meta.get("treasury_split"), dict) else {}
                 if "owner_sweep" in tsplit:
@@ -1546,15 +1712,95 @@ class SwarmLedger:
                 else:
                     organic_owner_accrued += compute_treasury_split(int(r["amount_atomic"] or 0)).owner_sweep_atomic
 
-            swept_row = conn.execute(
-                """
-                SELECT COALESCE(SUM(amount_atomic), 0) AS total_swept
-                FROM treasury_sweeps
-                WHERE bucket_name = 'owner_sweep' AND status IN ('pending', 'confirmed')
-                """
-            ).fetchone()
+            if eff_net is not None and is_sol_filter:
+                swept_row = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(amount_atomic), 0) AS total_swept
+                    FROM treasury_sweeps
+                    WHERE bucket_name = 'owner_sweep' AND status IN ('pending', 'confirmed')
+                      AND network LIKE 'solana:%'
+                    """
+                ).fetchone()
+            elif eff_net is not None:
+                swept_row = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(amount_atomic), 0) AS total_swept
+                    FROM treasury_sweeps
+                    WHERE bucket_name = 'owner_sweep' AND status IN ('pending', 'confirmed')
+                      AND network NOT LIKE 'solana:%'
+                    """
+                ).fetchone()
+            else:
+                swept_row = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(amount_atomic), 0) AS total_swept
+                    FROM treasury_sweeps
+                    WHERE bucket_name = 'owner_sweep' AND status IN ('pending', 'confirmed')
+                    """
+                ).fetchone()
             already_swept = int(swept_row["total_swept"]) if swept_row else 0
         return max(0, organic_owner_accrued - already_swept)
+
+    def get_organic_breakdown_by_network(
+        self,
+        *,
+        since_timestamp: int | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Aggregate organic third-party settlements and atomic USDC separated by CAIP-2 network."""
+        pay_to_norm = resolve_configured_pay_to()
+        by_net: dict[str, dict[str, Any]] = {}
+        with self._read_conn() as conn:
+            if since_timestamp is not None:
+                rows = conn.execute(
+                    """
+                    SELECT payer, amount_atomic, metadata_json, network, payment_scheme
+                    FROM ledger_entries
+                    WHERE entry_type = 'settlement' AND created_at >= ?
+                    """,
+                    (int(since_timestamp),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT payer, amount_atomic, metadata_json, network, payment_scheme
+                    FROM ledger_entries
+                    WHERE entry_type = 'settlement'
+                    """
+                ).fetchall()
+        for r in rows:
+            try:
+                meta = json.loads(r["metadata_json"] or "{}")
+                if not isinstance(meta, dict):
+                    meta = {}
+            except Exception:
+                meta = {}
+            row_net = str(r["network"] or meta.get("network") or "eip155:8453")
+            if is_self_seed_settlement(r["payer"], meta, pay_to_norm, network=row_net):
+                continue
+            scheme = str(r["payment_scheme"] or meta.get("payment_scheme") or "exact")
+            amt = int(r["amount_atomic"] or 0)
+            tsplit = meta.get("treasury_split") if isinstance(meta.get("treasury_split"), dict) else {}
+            owner_sweep_amt = (
+                int(tsplit["owner_sweep"])
+                if "owner_sweep" in tsplit
+                else compute_treasury_split(amt).owner_sweep_atomic
+            )
+            bucket = by_net.setdefault(
+                row_net,
+                {
+                    "settled_count": 0,
+                    "gross_atomic_usdc": 0,
+                    "gross_usd": 0.0,
+                    "owner_sweep_atomic_usdc": 0,
+                    "schemes": {},
+                },
+            )
+            bucket["settled_count"] += 1
+            bucket["gross_atomic_usdc"] += amt
+            bucket["gross_usd"] = round(bucket["gross_atomic_usdc"] / 1_000_000, 6)
+            bucket["owner_sweep_atomic_usdc"] += owner_sweep_amt
+            bucket["schemes"][scheme] = bucket["schemes"].get(scheme, 0) + 1
+        return by_net
 
     def list_referrals(self) -> list[dict[str, Any]]:
         """Return referral rebate accounts sorted by accrued balance descending."""
@@ -3075,6 +3321,7 @@ class SwarmLedger:
             "cache_hits_total": cache_hits_total,
             "treasury_atomic_usdc": treasury,
             "treasury_total_atomic_usdc": sum(treasury.values()),
+            "organic_settled_by_network": self.get_organic_breakdown_by_network(),
         }
 
     # ------------------------------------------------------------------
@@ -3327,4 +3574,156 @@ class SwarmLedger:
                 (capped,),
             ).fetchall()
             return [self._row_to_growth_brief(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Blind-x402 (RFC 9474 / RFC 9578) SQLite WAL Nullifiers & Mint Batches
+    # ------------------------------------------------------------------
+
+    def is_blind_nullifier_spent(self, nullifier_hash: str) -> bool:
+        """Read-only <1ms check whether a Blind-x402 nullifier has already been redeemed."""
+        clean = str(nullifier_hash or "").strip().lower()
+        if not clean:
+            return True
+        with self._read_conn() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM blind_token_nullifiers WHERE nullifier_hash = ? LIMIT 1",
+                (clean,),
+            ).fetchone()
+            return row is not None
+
+    def burn_blind_nullifier(
+        self,
+        *,
+        nullifier_hash: str,
+        kid: str,
+        tool_name: str,
+        denomination_atomic_usdc: int = 25_000,
+        now: int | None = None,
+    ) -> bool:
+        """Atomically burn a single-use Blind-x402 nullifier strictly AFTER deterministic PASS.
+
+        Returns True if newly burned, False if already spent (double-spend prevented).
+        """
+        clean = str(nullifier_hash or "").strip().lower()
+        if not clean:
+            return False
+        ts = int(now if now is not None else time.time())
+        with self._write_tx() as conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO blind_token_nullifiers (
+                    nullifier_hash, kid, tool_name, denomination_atomic_usdc, redeemed_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (clean, str(kid), str(tool_name), int(denomination_atomic_usdc), ts),
+            )
+            return cur.rowcount == 1
+
+    def record_blind_mint_batch(
+        self,
+        *,
+        batch_id: str,
+        bucket_id: str,
+        token_count: int,
+        gross_atomic_usdc: int,
+        network: str,
+        tx_hash: str,
+        now: int | None = None,
+    ) -> None:
+        """Record a paid Blind-x402 bucket mint (stores zero blinded messages or payer linkage)."""
+        ts = int(now if now is not None else time.time())
+        with self._write_tx() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO blind_mint_batches (
+                    batch_id, bucket_id, token_count, gross_atomic_usdc, network, tx_hash, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(batch_id),
+                    str(bucket_id),
+                    int(token_count),
+                    int(gross_atomic_usdc),
+                    str(network),
+                    str(tx_hash),
+                    ts,
+                ),
+            )
+
+    def get_blind_x402_stats(self) -> dict[str, Any]:
+        """Return aggregate Blind-x402 mint & redemption telemetry (zero privacy linkage)."""
+        with self._read_conn() as conn:
+            mint_row = conn.execute(
+                """
+                SELECT COUNT(*) AS batches,
+                       COALESCE(SUM(token_count), 0) AS minted_tokens,
+                       COALESCE(SUM(gross_atomic_usdc), 0) AS minted_atomic_usdc
+                FROM blind_mint_batches
+                """
+            ).fetchone()
+            burn_row = conn.execute(
+                """
+                SELECT COUNT(*) AS redeemed_tokens,
+                       COALESCE(SUM(denomination_atomic_usdc), 0) AS redeemed_atomic_usdc
+                FROM blind_token_nullifiers
+                """
+            ).fetchone()
+            minted = int(mint_row["minted_tokens"]) if mint_row else 0
+            redeemed = int(burn_row["redeemed_tokens"]) if burn_row else 0
+            return {
+                "mint_batches": int(mint_row["batches"]) if mint_row else 0,
+                "minted_tokens": minted,
+                "minted_atomic_usdc": int(mint_row["minted_atomic_usdc"]) if mint_row else 0,
+                "redeemed_tokens": redeemed,
+                "redeemed_atomic_usdc": int(burn_row["redeemed_atomic_usdc"]) if burn_row else 0,
+                "outstanding_tokens": max(0, minted - redeemed),
+            }
+
+    def accrue_stealth_referral(
+        self,
+        *,
+        stealth_address: str,
+        rebate_atomic: int,
+        now: int | None = None,
+    ) -> None:
+        """Accrue a 10% privacy-preserving Tari Stealth referral rebate without storing payer linkage."""
+        clean = str(stealth_address or "").strip()
+        if not clean or int(rebate_atomic) <= 0:
+            return
+        ts = int(now if now is not None else time.time())
+        with self._write_tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO stealth_referrals (stealth_address, accrued_atomic, paid_atomic, settled_count, updated_at)
+                VALUES (?, ?, 0, 1, ?)
+                ON CONFLICT(stealth_address) DO UPDATE SET
+                    accrued_atomic = accrued_atomic + excluded.accrued_atomic,
+                    settled_count = settled_count + 1,
+                    updated_at = excluded.updated_at
+                """,
+                (clean, int(rebate_atomic), ts),
+            )
+
+    def list_stealth_referrals(self) -> list[dict[str, Any]]:
+        """List all stealth referral balances ready for batch Tari Stealth payout."""
+        with self._read_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT stealth_address, accrued_atomic, paid_atomic, settled_count, updated_at
+                FROM stealth_referrals
+                ORDER BY (accrued_atomic - paid_atomic) DESC, updated_at DESC
+                """
+            ).fetchall()
+            return [
+                {
+                    "stealth_address": str(r["stealth_address"]),
+                    "accrued_atomic": int(r["accrued_atomic"]),
+                    "paid_atomic": int(r["paid_atomic"]),
+                    "unpaid_atomic": max(0, int(r["accrued_atomic"]) - int(r["paid_atomic"])),
+                    "settled_count": int(r["settled_count"]),
+                    "updated_at": int(r["updated_at"]),
+                }
+                for r in rows
+            ]
+
 

@@ -1046,3 +1046,279 @@ async def run_web_research_search(
     finally:
         if owns_client:
             await client.aclose()
+
+
+# ---------------------------------------------------------------------------
+# Tool #17: solana_onchain_intel
+# ---------------------------------------------------------------------------
+
+CANONICAL_SOLANA_MAINNET_USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+DEFAULT_SOLANA_RPC_URLS: tuple[str, ...] = (
+    "https://api.mainnet-beta.solana.com",
+    "https://solana-rpc.publicnode.com",
+)
+_SOLANA_BASE58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+
+SOLANA_ONCHAIN_OUTPUT_SCHEMA: dict[str, Any] = {
+    "$schema": DRAFT_2020_12_DIALECT,
+    "type": "object",
+    "properties": {
+        "network": {"type": "string", "const": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"},
+        "address": {"type": "string", "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"},
+        "is_executable": {"type": "boolean"},
+        "owner_program": {"type": "string", "minLength": 1},
+        "account_data_bytes": {"type": "integer", "minimum": 0},
+        "sol_balance_lamports": {"type": "string", "minLength": 1},
+        "sol_balance": {"type": "number", "minimum": 0},
+        "usdc_ata_initialized": {"type": "boolean"},
+        "usdc_ata_address": {"type": ["string", "null"]},
+        "usdc_balance_atomic": {"type": "string", "minLength": 1},
+        "usdc_balance": {"type": "number", "minimum": 0},
+        "mint_address": {"type": "string", "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"},
+        "mint_balance_raw": {"type": "string", "minLength": 1},
+        "recent_tx_count": {"type": "integer", "minimum": 0},
+        "latest_block_time": {"type": ["integer", "null"]},
+        "slot": {"type": "integer", "minimum": 1},
+        "x402_ready": {"type": "boolean"},
+        "rpc_source": {"type": "string", "minLength": 1},
+    },
+    "required": [
+        "network",
+        "address",
+        "is_executable",
+        "owner_program",
+        "account_data_bytes",
+        "sol_balance_lamports",
+        "sol_balance",
+        "usdc_ata_initialized",
+        "usdc_ata_address",
+        "usdc_balance_atomic",
+        "usdc_balance",
+        "mint_address",
+        "mint_balance_raw",
+        "recent_tx_count",
+        "latest_block_time",
+        "slot",
+        "x402_ready",
+        "rpc_source",
+    ],
+    "additionalProperties": False,
+}
+
+
+def _configured_solana_rpc_urls() -> tuple[str, ...]:
+    custom = os.getenv("SOLANA_MAINNET_RPC_URLS", "").strip()
+    if custom:
+        parts = tuple(u.strip() for u in custom.split(",") if u.strip())
+        if parts:
+            return parts
+    single = os.getenv("SOLANA_RPC_URL", os.getenv("SOLANA_MAINNET_RPC_URL", "")).strip()
+    if single:
+        dedup = [single] + [u for u in DEFAULT_SOLANA_RPC_URLS if u != single]
+        return tuple(dedup)
+    return DEFAULT_SOLANA_RPC_URLS
+
+
+def _extract_spl_token_summary(rpc_result: Any) -> tuple[bool, str | None, int]:
+    """Return `(initialized, first_ata_pubkey, total_atomic_amount)` from getTokenAccountsByOwner."""
+    val = rpc_result.get("value") if isinstance(rpc_result, dict) else []
+    if not isinstance(val, list) or not val:
+        return False, None, 0
+    first_pk: str | None = None
+    total_raw = 0
+    for acct in val:
+        if not isinstance(acct, dict):
+            continue
+        if first_pk is None and acct.get("pubkey"):
+            first_pk = str(acct["pubkey"])
+        try:
+            amt_str = (
+                acct.get("account", {})
+                .get("data", {})
+                .get("parsed", {})
+                .get("info", {})
+                .get("tokenAmount", {})
+                .get("amount", "0")
+            )
+            total_raw += int(amt_str or 0)
+        except (TypeError, ValueError, AttributeError):
+            pass
+    return True, first_pk, max(0, total_raw)
+
+
+async def run_solana_onchain_intel(
+    *,
+    address: str,
+    mint_address: str | None = None,
+    http_client: httpx.AsyncClient | None = None,
+) -> ToolExecutionResult:
+    """Query live Solana Mainnet (solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp) wallet, USDC ATA, and SPL state."""
+    tool_name = "solana_onchain_intel"
+    addr = str(address or "").strip()
+    if not _SOLANA_BASE58_RE.match(addr):
+        return _fail(
+            tool_name,
+            "format",
+            "solana_address",
+            "Parameter 'address' must be a valid Base58 Solana public key (32-44 chars).",
+        )
+
+    mint = str(mint_address or CANONICAL_SOLANA_MAINNET_USDC).strip()
+    if not _SOLANA_BASE58_RE.match(mint):
+        return _fail(
+            tool_name,
+            "format",
+            "mint_address",
+            "Parameter 'mint_address' must be a valid Base58 Solana SPL token mint (32-44 chars).",
+        )
+
+    cache_key = f"solana_onchain:{addr}:{mint}"
+    if http_client is None:
+        cached = _cache_get(cache_key, ttl_seconds=30.0)
+        if cached is not None:
+            ver = verify_payload(cached, SOLANA_ONCHAIN_OUTPUT_SCHEMA)
+            if ver.passed and isinstance(ver.data, dict):
+                return ToolExecutionResult(
+                    passed=True,
+                    tool_name=tool_name,
+                    data=ver.data,
+                    verification=ver,
+                    cache_hit=True,
+                )
+
+    batch_rpc: list[dict[str, Any]] = [
+        {"jsonrpc": "2.0", "id": 1, "method": "getSlot", "params": [{"commitment": "confirmed"}]},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "getAccountInfo",
+            "params": [addr, {"encoding": "base64", "commitment": "confirmed"}],
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "getTokenAccountsByOwner",
+            "params": [
+                addr,
+                {"mint": CANONICAL_SOLANA_MAINNET_USDC},
+                {"encoding": "jsonParsed", "commitment": "confirmed"},
+            ],
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "getSignaturesForAddress",
+            "params": [addr, {"limit": 5, "commitment": "confirmed"}],
+        },
+    ]
+    custom_mint = mint != CANONICAL_SOLANA_MAINNET_USDC
+    if custom_mint:
+        batch_rpc.append(
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "getTokenAccountsByOwner",
+                "params": [
+                    addr,
+                    {"mint": mint},
+                    {"encoding": "jsonParsed", "commitment": "confirmed"},
+                ],
+            }
+        )
+
+    owns_client = http_client is None
+    client = http_client or httpx.AsyncClient(timeout=10.0, headers={"User-Agent": _USER_AGENT})
+    last_err = "No Solana RPC URLs configured"
+    try:
+        for rpc_url in _configured_solana_rpc_urls():
+            try:
+                resp = await client.post(rpc_url, json=batch_rpc)
+                if resp.status_code != 200:
+                    last_err = f"RPC {rpc_url} returned HTTP {resp.status_code}"
+                    continue
+                items = resp.json()
+                if not isinstance(items, list):
+                    last_err = f"RPC {rpc_url} returned non-list batch payload"
+                    continue
+                by_id = {int(it["id"]): it for it in items if isinstance(it, dict) and "id" in it}
+                if any(req_id not in by_id or "error" in by_id[req_id] for req_id in (1, 2, 3)):
+                    bad = [i for i in (1, 2, 3) if i not in by_id or "error" in by_id[i]]
+                    last_err = f"RPC {rpc_url} error on batch ids {bad}"
+                    continue
+
+                slot = int(by_id[1].get("result") or 0)
+                acct_val = (by_id[2].get("result") or {}).get("value")
+                if isinstance(acct_val, dict):
+                    lamports = int(acct_val.get("lamports") or 0)
+                    is_exec = bool(acct_val.get("executable", False))
+                    owner_prog = str(acct_val.get("owner") or "11111111111111111111111111111111")
+                    raw_space = acct_val.get("space")
+                    if isinstance(raw_space, int):
+                        data_bytes = max(0, raw_space)
+                    else:
+                        data_field = acct_val.get("data")
+                        if isinstance(data_field, list) and data_field and isinstance(data_field[0], str):
+                            import base64 as _b64
+
+                            try:
+                                data_bytes = len(_b64.b64decode(data_field[0]))
+                            except Exception:
+                                data_bytes = 0
+                        else:
+                            data_bytes = 0
+                else:
+                    lamports = 0
+                    is_exec = False
+                    owner_prog = "11111111111111111111111111111111"
+                    data_bytes = 0
+
+                usdc_init, usdc_ata, usdc_atomic = _extract_spl_token_summary(by_id[3].get("result"))
+                if custom_mint and 5 in by_id and "error" not in by_id[5]:
+                    _, _, mint_raw = _extract_spl_token_summary(by_id[5].get("result"))
+                else:
+                    mint_raw = usdc_atomic
+
+                sigs_raw = by_id.get(4, {}).get("result") if (4 in by_id and "error" not in by_id[4]) else []
+                sigs = sigs_raw if isinstance(sigs_raw, list) else []
+                latest_bt: int | None = None
+                if sigs and isinstance(sigs[0], dict) and sigs[0].get("blockTime") is not None:
+                    try:
+                        latest_bt = int(sigs[0]["blockTime"])
+                    except (TypeError, ValueError):
+                        latest_bt = None
+
+                payload = {
+                    "network": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+                    "address": addr,
+                    "is_executable": is_exec,
+                    "owner_program": owner_prog,
+                    "account_data_bytes": data_bytes,
+                    "sol_balance_lamports": str(lamports),
+                    "sol_balance": round(lamports / 1_000_000_000, 9),
+                    "usdc_ata_initialized": usdc_init,
+                    "usdc_ata_address": usdc_ata,
+                    "usdc_balance_atomic": str(usdc_atomic),
+                    "usdc_balance": round(usdc_atomic / 1_000_000, 6),
+                    "mint_address": mint,
+                    "mint_balance_raw": str(mint_raw),
+                    "recent_tx_count": len(sigs),
+                    "latest_block_time": latest_bt,
+                    "slot": max(1, slot),
+                    "x402_ready": bool(usdc_init and (usdc_atomic > 0 or lamports > 0)),
+                    "rpc_source": rpc_url,
+                }
+                ver = verify_payload(payload, SOLANA_ONCHAIN_OUTPUT_SCHEMA)
+                if not ver.passed or not isinstance(ver.data, dict):
+                    return ToolExecutionResult(passed=False, tool_name=tool_name, data=None, verification=ver)
+                if http_client is None:
+                    _cache_set(cache_key, ver.data)
+                return ToolExecutionResult(passed=True, tool_name=tool_name, data=ver.data, verification=ver)
+            except Exception as exc:
+                last_err = f"RPC {rpc_url} failed: {type(exc).__name__}: {exc}"
+                continue
+
+        return _fail(tool_name, "fetch_error", "solana_rpc", f"All Solana Mainnet RPCs failed: {last_err}")
+    finally:
+        if owns_client:
+            await client.aclose()
+

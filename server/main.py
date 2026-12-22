@@ -567,6 +567,139 @@ def create_app(
                 {"address": address, "token_address": token_address},
             )
 
+    if active_registry.get_active("solana_onchain_intel") is not None:
+
+        @mcp.tool(
+            name="solana_onchain_intel",
+            description=(
+                "Live Solana Mainnet (solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp) wallet, SOL balance, "
+                "SPL USDC ATA initialization & balance, custom SPL mint balance, program owner, "
+                "recent tx activity, and slot height intelligence. Settles x402 ONLY on PASS."
+            ),
+            annotations=_ann_url,
+        )
+        async def solana_onchain_intel(
+            address: str,
+            mint_address: str | None = None,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "solana_onchain_intel",
+                {"address": address, "mint_address": mint_address},
+            )
+
+    if active_registry.get_active("x402_cleanroom_pii_firewall") is not None:
+
+        @mcp.tool(
+            name="x402_cleanroom_pii_firewall",
+            description=(
+                "Zero-retention cleanroom PII, credential/secret, and prompt-injection redaction firewall. "
+                "Supports Blind-x402 (RFC 9578) anonymous tokens and emits ES256 zero_retention audit receipts."
+            ),
+            annotations=_ann_local,
+        )
+        async def x402_cleanroom_pii_firewall(
+            text: str,
+            redact_mode: str = "mask",
+            strip_prompt_injection: bool = True,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "x402_cleanroom_pii_firewall",
+                {
+                    "text": text,
+                    "redact_mode": redact_mode,
+                    "strip_prompt_injection": strip_prompt_injection,
+                },
+            )
+
+    if active_registry.get_active("x402_private_financial_guardrail") is not None:
+
+        @mcp.tool(
+            name="x402_private_financial_guardrail",
+            description=(
+                "Zero-retention exact-Decimal financial transfer, spend-cap, replay, sanction, and "
+                "counterparty concentration guardrail. Supports Blind-x402 (RFC 9578) anonymous tokens."
+            ),
+            annotations=_ann_local,
+        )
+        async def x402_private_financial_guardrail(
+            transfers: list[dict[str, Any]],
+            currency: str = "USDC",
+            max_total_spend: str | float | int = "10000.00",
+            max_single_transfer: str | float | int | None = None,
+            max_counterparty_concentration_pct: float = 50.0,
+            blocked_counterparties: list[str] | None = None,
+            allowed_currencies: list[str] | None = None,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "x402_private_financial_guardrail",
+                {
+                    "transfers": transfers,
+                    "currency": currency,
+                    "max_total_spend": max_total_spend,
+                    "max_single_transfer": max_single_transfer,
+                    "max_counterparty_concentration_pct": max_counterparty_concentration_pct,
+                    "blocked_counterparties": blocked_counterparties,
+                    "allowed_currencies": allowed_currencies,
+                },
+            )
+
+    if active_registry.get_active("x402_cleanroom_hipaa_phi_scrubber") is not None:
+
+        @mcp.tool(
+            name="x402_cleanroom_hipaa_phi_scrubber",
+            description=(
+                "Zero-retention HIPAA Safe Harbor (18 PHI identifiers) clinical text de-identifier. "
+                "Supports Blind-x402 (RFC 9578) anonymous tokens and XChaCha20-Poly1305 encrypted envelopes."
+            ),
+            annotations=_ann_local,
+        )
+        async def x402_cleanroom_hipaa_phi_scrubber(
+            clinical_text: str,
+            preserve_zip3: bool = True,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "x402_cleanroom_hipaa_phi_scrubber",
+                {"clinical_text": clinical_text, "preserve_zip3": preserve_zip3},
+            )
+
+    if active_registry.get_active("x402_cleanroom_secret_scanner") is not None:
+
+        @mcp.tool(
+            name="x402_cleanroom_secret_scanner",
+            description=(
+                "Zero-retention DevSecOps & AI agent code/config/prompt secret leak scanner (AWS, OpenAI, "
+                "Anthropic, GitHub, Stripe, PEM, EVM keys, DB URIs, high-entropy tokens)."
+            ),
+            annotations=_ann_local,
+        )
+        async def x402_cleanroom_secret_scanner(
+            content: str,
+            check_high_entropy: bool = True,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "x402_cleanroom_secret_scanner",
+                {"content": content, "check_high_entropy": check_high_entropy},
+            )
+
+    if active_registry.get_active("x402_cleanroom_contract_risk_audit") is not None:
+
+        @mcp.tool(
+            name="x402_cleanroom_contract_risk_audit",
+            description=(
+                "Zero-retention confidential legal/NDA/SaaS contract risk clause auditor detecting unlimited "
+                "liability, AI data-training rights, IP assignment, auto-renewal, and missing DPA/caps."
+            ),
+            annotations=_ann_local,
+        )
+        async def x402_cleanroom_contract_risk_audit(
+            contract_text: str,
+            contract_type: str = "saas",
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "x402_cleanroom_contract_risk_audit",
+                {"contract_text": contract_text, "contract_type": contract_type},
+            )
+
     if active_registry.get_active("crypto_market_brief") is not None:
 
         @mcp.tool(
@@ -636,6 +769,9 @@ def create_app(
     # Free Discovery, Health, and A2A Broker Endpoints
     # ------------------------------------------------------------------
 
+    default_es256_path = active_ledger.db_path.parent / "agent_card_es256.pem"
+    signing_bundle = load_or_create_signing_key(default_key_path=default_es256_path)
+
     async def health(_request: Request) -> JSONResponse:
         active_tools = [spec.tool_name for spec in active_registry.list_active()]
         return JSONResponse(
@@ -667,12 +803,261 @@ def create_app(
                     else ("cdp_primary" if active_x402.cdp_signer is not None else "single_or_fallback")
                 ),
                 "cdp_bazaar_auth_ready": active_x402.cdp_signer is not None,
+                "solana_enabled": active_x402.solana_ready,
+                "solana_network": active_x402.solana_network if active_x402.solana_ready else None,
+                "audit_receipt_enabled": signing_bundle is not None,
+                "audit_receipt_header": "X-Swarm-Audit-Receipt",
+                "blind_x402_enabled": True,
+                "blind_x402_discovery": f"{active_x402.public_base_url}/.well-known/blind-x402.json",
+                "blind_x402": active_ledger.get_blind_x402_stats(),
+                "tari_ootle": await anyio.to_thread.run_sync(
+                    lambda: __import__("server.tari_stealth", fromlist=["TariOotleWalletdClient"]).TariOotleWalletdClient().get_status_summary()
+                ),
                 "ledger": active_ledger.get_summary(),
             }
         )
 
-    default_es256_path = active_ledger.db_path.parent / "agent_card_es256.pem"
-    signing_bundle = load_or_create_signing_key(default_key_path=default_es256_path)
+    async def blind_x402_discovery(_request: Request) -> JSONResponse:
+        from server.blind_x402 import build_blind_discovery_document, load_or_create_blind_rsa_key
+
+        _, blind_pub = load_or_create_blind_rsa_key()
+        doc = build_blind_discovery_document(
+            public_base_url=active_x402.public_base_url,
+            public_key=blind_pub,
+        )
+        return JSONResponse(doc)
+
+    async def blind_x402_mint(request: Request) -> JSONResponse:
+        """Paid Blind-x402 (RFC 9474 / RFC 9578) token minting endpoint (`POST /api/v1/blind/mint`).
+
+        Accepts fixed USDC funding buckets (`bucket_1`=$1/40 tokens, `bucket_5`=$5/200 tokens,
+        `bucket_25`=$25/1000 tokens) paid via x402 v2 (Base or Solana). Blind-signs each
+        256-byte blinded message strictly AFTER on-chain /settle succeeds, without storing
+        the blinded messages or linking mints to subsequent token redemptions.
+        """
+        import base64 as _b64
+        import uuid as _uuid
+
+        from server.blind_x402 import (
+            BLIND_BUCKETS,
+            BLIND_DENOMINATION_ATOMIC_USDC,
+            BLIND_RSA_KEY_BYTES,
+            blind_public_key_to_jwk,
+            issuer_blind_sign,
+            load_or_create_blind_rsa_key,
+        )
+        from server.x402_middleware import (
+            ToolPricingSpec,
+            decode_x402_header,
+            encode_x402_header,
+        )
+
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "Request body must be a JSON object."}, status_code=400)
+
+        bucket_id = str(body.get("bucket_id") or "").strip()
+        bucket = BLIND_BUCKETS.get(bucket_id)
+        if bucket is None:
+            return JSONResponse(
+                {
+                    "error": f"Unknown bucket_id '{bucket_id}'. Must be one of: {', '.join(BLIND_BUCKETS.keys())}.",
+                    "buckets": [b.as_dict() for b in BLIND_BUCKETS.values()],
+                },
+                status_code=400,
+            )
+
+        blinded_b64_list = body.get("blinded_messages")
+        if (
+            not isinstance(blinded_b64_list, list)
+            or not (1 <= len(blinded_b64_list) <= bucket.token_count)
+        ):
+            return JSONResponse(
+                {
+                    "error": f"blinded_messages must be a list of 1..{bucket.token_count} base64url-encoded 256-byte blinded messages.",
+                },
+                status_code=400,
+            )
+
+        decoded_blinded: list[bytes] = []
+        for idx, raw_b64 in enumerate(blinded_b64_list):
+            if not isinstance(raw_b64, str) or not raw_b64.strip():
+                return JSONResponse({"error": f"blinded_messages[{idx}] must be a base64url string."}, status_code=400)
+            try:
+                s = raw_b64.strip()
+                pad = "=" * ((4 - (len(s) % 4)) % 4)
+                raw_bytes = _b64.urlsafe_b64decode(s + pad)
+            except Exception as exc:
+                return JSONResponse({"error": f"blinded_messages[{idx}] invalid base64url: {exc}"}, status_code=400)
+            if len(raw_bytes) != BLIND_RSA_KEY_BYTES:
+                return JSONResponse(
+                    {"error": f"blinded_messages[{idx}] must be exactly {BLIND_RSA_KEY_BYTES} bytes."},
+                    status_code=400,
+                )
+            decoded_blinded.append(raw_bytes)
+
+        bucket_spec = ToolPricingSpec(
+            tool_name=f"blind_mint_{bucket.bucket_id}",
+            price_atomic_usdc=bucket.price_atomic_usdc,
+            description=bucket.label,
+            input_schema={"type": "object"},
+            output_schema={"type": "object"},
+            active=True,
+            category="privacy-cleanroom",
+            tags=("x402", "blind-x402", "privacy"),
+        )
+
+        mw = getattr(request.app.state, "x402_middleware", None)
+        if mw is None:
+            return JSONResponse({"error": "Payment middleware unavailable."}, status_code=503)
+
+        if active_x402.solana_ready and not mw._solana_discovery_attempted:
+            await mw.discover_solana_support()
+
+        raw_payment = (
+            request.headers.get("payment-signature")
+            or request.headers.get("x-payment")
+            or ""
+        ).strip()
+        if not raw_payment:
+            return mw._payment_required_response(
+                bucket_spec,
+                rpc_body=body,
+                error=f"Payment required: {bucket.price_atomic_usdc} atomic USDC for {bucket.label}.",
+                request_path="/api/v1/blind/mint",
+                is_a2a=False,
+            )
+
+        try:
+            payment_payload = decode_x402_header(raw_payment)
+        except Exception as exc:
+            return mw._payment_required_response(
+                bucket_spec,
+                rpc_body=body,
+                error=f"Malformed PAYMENT-SIGNATURE header: {exc}",
+                request_path="/api/v1/blind/mint",
+                is_a2a=False,
+            )
+
+        requirements, pinned_fac_url, match_err = mw._match_payment_requirements(payment_payload, bucket_spec)
+        if requirements is None or match_err is not None:
+            return mw._payment_required_response(
+                bucket_spec,
+                rpc_body=body,
+                error=match_err or "Payment requirements mismatch.",
+                request_path="/api/v1/blind/mint",
+                is_a2a=False,
+            )
+
+        verify_resp = await mw._post_facilitator(
+            "/verify",
+            {"x402Version": 2, "paymentPayload": payment_payload, "paymentRequirements": requirements},
+            pinned_url=pinned_fac_url,
+        )
+        if not verify_resp.get("isValid"):
+            return mw._payment_required_response(
+                bucket_spec,
+                rpc_body=body,
+                error=f"Payment rejected: {verify_resp.get('invalidReason', 'invalid_payment')}",
+                request_path="/api/v1/blind/mint",
+                is_a2a=False,
+            )
+
+        settle_resp = await mw._post_facilitator(
+            "/settle",
+            {"x402Version": 2, "paymentPayload": payment_payload, "paymentRequirements": requirements},
+            pinned_url=pinned_fac_url,
+        )
+        if not settle_resp.get("success"):
+            fail_receipt = {
+                "x402Version": 2,
+                "success": False,
+                "errorReason": str(settle_resp.get("errorReason") or "settlement_failed"),
+                "network": str(requirements.get("network") or active_x402.network),
+            }
+            resp_402 = mw._payment_required_response(
+                bucket_spec,
+                rpc_body=body,
+                error=f"Settlement failed: {fail_receipt['errorReason']}",
+                request_path="/api/v1/blind/mint",
+                is_a2a=False,
+            )
+            resp_402.headers["PAYMENT-RESPONSE"] = encode_x402_header(fail_receipt)
+            return resp_402
+
+        # On-chain settlement succeeded -> blind-sign all blinded messages (never persist blinded_messages!)
+        blind_priv, blind_pub = load_or_create_blind_rsa_key()
+        jwk = blind_public_key_to_jwk(blind_pub)
+        try:
+            blind_sigs = [
+                _b64.urlsafe_b64encode(issuer_blind_sign(bm, blind_priv)).rstrip(b"=").decode("ascii")
+                for bm in decoded_blinded
+            ]
+        except Exception as exc:
+            return JSONResponse({"error": f"Blind signing error: {exc}"}, status_code=400)
+
+        tx_hash = str(settle_resp.get("transaction") or "")
+        settled_network = str(settle_resp.get("network") or requirements.get("network") or active_x402.network)
+        batch_id = f"bmint-{_uuid.uuid4().hex[:16]}"
+        await anyio.to_thread.run_sync(
+            lambda: active_ledger.record_blind_mint_batch(
+                batch_id=batch_id,
+                bucket_id=bucket.bucket_id,
+                token_count=len(blind_sigs),
+                gross_atomic_usdc=bucket.price_atomic_usdc,
+                network=settled_network,
+                tx_hash=tx_hash,
+            )
+        )
+
+        receipt_obj = {
+            "x402Version": 2,
+            "success": True,
+            "transaction": tx_hash,
+            "network": settled_network,
+            "payer": str(settle_resp.get("payer") or verify_resp.get("payer") or ""),
+        }
+        return JSONResponse(
+            {
+                "batch_id": batch_id,
+                "bucket_id": bucket.bucket_id,
+                "kid": jwk["kid"],
+                "denomination_atomic_usdc": BLIND_DENOMINATION_ATOMIC_USDC,
+                "token_count": len(blind_sigs),
+                "blind_signatures": blind_sigs,
+                "network": settled_network,
+                "tx_hash": tx_hash,
+            },
+            headers={"PAYMENT-RESPONSE": encode_x402_header(receipt_obj)},
+        )
+
+    def _build_audit_receipt_metadata(base_url: str) -> dict[str, Any]:
+        return {
+            "enabled": signing_bundle is not None,
+            "header": "X-Swarm-Audit-Receipt",
+            "format": "jws-compact-es256-rfc8785",
+            "alg": "ES256",
+            "typ": "x402-audit+jwt",
+            "jcs": "RFC8785",
+            "jwksSource": f"{base_url}/.well-known/agent-card.json",
+            "keyId": signing_bundle[1] if signing_bundle is not None else None,
+            "claims": [
+                "receipt_version",
+                "tool",
+                "network",
+                "payment_scheme",
+                "schema_sha256",
+                "input_sha256",
+                "output_sha256",
+                "policy_verdict",
+                "zero_retention",
+                "timestamp_utc",
+                "tx_hash",
+            ],
+        }
 
     def _safe_referral_threshold() -> int:
         try:
@@ -759,8 +1144,15 @@ def create_app(
                         else active_x402.facilitator_url
                     ),
                     "settlementPolicy": "verify_before_compute_settle_only_on_deterministic_pass",
+                    "supportedNetworks": (
+                        [active_x402.network, active_x402.solana_network]
+                        if active_x402.solana_ready
+                        else [active_x402.network]
+                    ),
+                    "auditReceipt": _build_audit_receipt_metadata(base),
                 },
             },
+            "auditReceipt": _build_audit_receipt_metadata(base),
             "partnerProgram": _build_partner_program_metadata(base),
             "skills": [
                 {
@@ -1263,6 +1655,12 @@ def create_app(
                 "publicBaseUrl": base,
                 "eip712Domain": {"name": eip_name, "version": eip_version},
                 "settlementPolicy": "verify_before_compute_settle_only_on_deterministic_pass",
+                "supportedNetworks": (
+                    [active_x402.network, active_x402.solana_network]
+                    if active_x402.solana_ready
+                    else [active_x402.network]
+                ),
+                "auditReceipt": _build_audit_receipt_metadata(base),
                 "partnerProgram": _build_partner_program_metadata(base),
                 "discoveryEndpoints": {
                     "landing": f"{base}/",
@@ -1701,11 +2099,17 @@ def create_app(
                 "x-x402": {
                     "version": 2,
                     "network": active_x402.network,
+                    "supportedNetworks": (
+                        [active_x402.network, active_x402.solana_network]
+                        if active_x402.solana_ready
+                        else [active_x402.network]
+                    ),
                     "asset": active_x402.asset,
                     "payTo": active_x402.pay_to,
                     "facilitatorUrl": active_x402.facilitator_url,
                     "mcpEndpoint": f"{base}{active_x402.mcp_path}",
                     "a2aEndpoint": f"{base}/a2a",
+                    "auditReceipt": _build_audit_receipt_metadata(base),
                 },
                 "paths": paths,
             }
@@ -1721,11 +2125,13 @@ def create_app(
             f"> Deterministic Draft 2020-12 JSON extraction, validation, checkout guardrails, prompt-injection firewall, consensus reconciliation, and fact-preserving compression API & MCP server paid per verified call via x402 v2 USDC on {net_label}.",
             "",
             "## Payment & Settlement Guarantee",
-            f"- Protocol: x402 v2 (exact EIP-3009 USDC) on `{active_x402.network}`",
+            f"- Protocol: x402 v2 (exact EIP-3009 USDC) on `{active_x402.network}`"
+            + (f" + Solana USDC (`{active_x402.solana_network}`)" if active_x402.solana_ready else ""),
             f"- Asset Contract: `{active_x402.asset}`",
             f"- Pay-To Address: `{active_x402.pay_to}`",
             f"- Facilitator: `{active_x402.facilitator_url}`",
             "- Settlement Policy: **Zero-Debit-on-Failure** — `/verify` runs before compute; `/settle` runs strictly AFTER deterministic verification passes (`verified: true`). Failed calls return HTTP 422 (REST) or `isError: true` (MCP) with `0` atomic USDC debited.",
+            f"- Cryptographic Audit Receipt: Every paid PASS response attaches `X-Swarm-Audit-Receipt` (compact ES256 JWS over RFC 8785 canonical JSON with `schema_sha256`, `input_sha256`, `output_sha256`, `policy_verdict`, `zero_retention`, and `tx_hash`), verifiable offline via {base}/.well-known/agent-card.json",
             f"- Programmatic Referral Rebate: `{active_x402.referrer_bps / 100:.1f}%` USDC rebate via `X-X402-Referrer` header or `referrer_wallet` body field.",
             "",
             "## Machine-Readable Discovery",
@@ -1897,6 +2303,10 @@ def create_app(
                 {"path": "$.verified", "equals": True},
                 {"path": "$.data.network", "equals": "eip155:8453"},
                 {"path": "$.data.is_contract", "equals": True},
+            ],
+            "solana_onchain_intel": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.network", "equals": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"},
             ],
             "crypto_market_brief": [
                 {"path": "$.verified", "equals": True},
@@ -2071,17 +2481,35 @@ def create_app(
             },
             indent=2,
         )
+        audit_verify_example = (
+            'import { compactVerify, createLocalJWKSet } from "jose";\n'
+            f'const card = await fetch("{base}/.well-known/agent-card.json").then((r) => r.json());\n'
+            'const receipt = res.headers.get("X-Swarm-Audit-Receipt"); // or MCP _meta["swarm/audit-receipt"]\n'
+            'const { payload } = await compactVerify(receipt, createLocalJWKSet(card.jwks));\n'
+            'console.log(JSON.parse(new TextDecoder().decode(payload)));\n'
+            '// { tool, network, payment_scheme, schema_sha256, input_sha256, output_sha256, policy_verdict: "PASS", tx_hash }'
+        )
+        solana_badge = (
+            '<span class="badge ok">Solana Mainnet USDC</span>'
+            if active_x402.solana_ready
+            else ""
+        )
+        solana_footer = (
+            f" | Solana Pay-To: <code>{_html_escape(active_x402.solana_pay_to)}</code>"
+            if active_x402.solana_ready and active_x402.solana_pay_to
+            else ""
+        )
         html = f"""<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ai-agentz.com — x402 Deterministic AI Micro-Services ({_html_escape(net_label)})</title>
-<meta name="description" content="Pay-per-verified-call deterministic JSON extraction, schema validation, checkout guardrails, and prompt-injection firewall over HTTP REST, MCP, and A2A on {_html_escape(net_label)} via x402 v2.">
+<meta name="description" content="Pay-per-verified-call deterministic JSON extraction, schema validation, checkout guardrails, Base &amp; Solana on-chain intel, and prompt-injection firewall over HTTP REST, MCP, and A2A via x402 v2.">
 <style>
 :root{{--bg:#0b1120;--panel:#111c33;--border:#233252;--text:#e2e8f0;--muted:#94a3b8;--accent:#38bdf8;--ok:#4ade80}}
 *{{box-sizing:border-box}} body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);margin:0;line-height:1.55}}
 .wrap{{max-width:1080px;margin:0 auto;padding:32px 20px 64px}}
 header{{margin-bottom:28px}} h1{{font-size:28px;margin:0 0 8px}} h2{{font-size:18px;margin:24px 0 12px;color:var(--accent)}} h3{{font-size:14px;margin:16px 0 8px;color:var(--text)}}
-.badge{{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:#0f2942;color:var(--accent);border:1px solid #1e4b75;margin-right:8px}}
+.badge{{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:#0f2942;color:var(--accent);border:1px solid #1e4b75;margin-right:8px;margin-bottom:6px}}
 .badge.ok{{background:#0d2d20;color:var(--ok);border-color:#1c5d41}}
 .panel{{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:18px 20px;margin-bottom:18px}}
 table{{width:100%;border-collapse:collapse;font-size:13.5px}} th,td{{text-align:left;padding:9px 10px;border-bottom:1px solid var(--border);vertical-align:top}}
@@ -2092,18 +2520,20 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
 .muted{{color:var(--muted);font-size:13px}}
 </style></head><body><div class="wrap">
 <header>
-  <div><span class="badge ok">{_html_escape(net_label)}</span><span class="badge">x402 v2 USDC</span><span class="badge">Zero-Debit-on-Failure</span></div>
+  <div><span class="badge ok">{_html_escape(net_label)}</span>{solana_badge}<span class="badge">x402 v2 USDC</span><span class="badge">Blind-x402 (RFC 9578)</span><span class="badge">Zero-Debit-on-Failure</span><span class="badge">ES256 Audit Receipts</span></div>
   <h1>x402-extract-mcp — Deterministic AI Micro-Services</h1>
-  <p class="muted">Direct HTTP REST (<code>/api/v1/&lt;tool&gt;</code>), stateless MCP (<code>/mcp</code>), and A2A (<code>/a2a</code>) micro-services hard-gated by Draft 2020-12 JSON Schema verification. Payment settles on-chain strictly <strong>after</strong> deterministic checks PASS; failed checks return <code>422</code> / <code>isError: true</code> with <strong>0 atomic USDC debited</strong>.</p>
+  <p class="muted">Direct HTTP REST (<code>/api/v1/&lt;tool&gt;</code>), stateless MCP (<code>/mcp</code>), and A2A (<code>/a2a</code>) micro-services hard-gated by Draft 2020-12 JSON Schema verification. Payment settles on-chain strictly <strong>after</strong> deterministic checks PASS; failed checks return <code>422</code> / <code>isError: true</code> with <strong>0 atomic USDC debited</strong>. Every paid PASS response includes an offline-verifiable <code>X-Swarm-Audit-Receipt</code> (ES256 JWS over RFC 8785 JCS).</p>
 </header>
 <section class="panel">
   <h2>Machine-Readable Discovery</h2>
   <div class="links">
     <a href="/.well-known/x402">x402 Discovery (/.well-known/x402)</a>
     <a href="/.well-known/x402.json">x402 Manifest (/.well-known/x402.json)</a>
+    <a href="/.well-known/blind-x402.json">Blind-x402 Privacy Tokens (/.well-known/blind-x402.json)</a>
     <a href="/api/v1">REST Index (/api/v1)</a>
     <a href="/openapi.json">OpenAPI 3.1 (/openapi.json)</a>
-    <a href="/.well-known/agent.json">A2A Agent Card (/.well-known/agent.json)</a>
+    <a href="/.well-known/agent-card.json">A2A Agent Card &amp; JWKS (/.well-known/agent-card.json)</a>
+    <a href="/.well-known/paycheck.json">PayCheck (/.well-known/paycheck.json)</a>
     <a href="/llms.txt">llms.txt</a>
     <a href="/agents.json">agents.json</a>
     <a href="/.well-known/glama.json">glama.json</a>
@@ -2116,14 +2546,16 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
   <tbody>{rows}</tbody></table>
 </section>
 <section class="panel">
-  <h2>Quickstart: REST (@x402/fetch), curl &amp; MCP</h2>
+  <h2>Quickstart: REST (@x402/fetch), curl, MCP &amp; Audit Receipt Verification</h2>
   <h3>1. Autonomous Paid REST Client (TypeScript <code>@x402/fetch</code>)</h3>
   <pre>{_html_escape(ts_example)}</pre>
   <h3>2. Inspect 402 Payment Challenge (<code>curl</code>)</h3>
   <pre>{_html_escape(curl_example)}</pre>
   <h3>3. Stateless MCP Client Config (Claude / Cursor / LangChain)</h3>
   <pre>{_html_escape(mcp_example)}</pre>
-  <p class="muted">Pay-To: <code>{_html_escape(active_x402.pay_to)}</code> | USDC Asset: <code>{_html_escape(active_x402.asset)}</code> | Facilitator: <code>{_html_escape(active_x402.facilitator_url)}</code> | Referral Rebate: <code>{active_x402.referrer_bps / 100:.1f}%</code> via <code>X-X402-Referrer</code></p>
+  <h3>4. Verify <code>X-Swarm-Audit-Receipt</code> Offline (ES256 + RFC 8785 JCS)</h3>
+  <pre>{_html_escape(audit_verify_example)}</pre>
+  <p class="muted">Base Pay-To: <code>{_html_escape(active_x402.pay_to)}</code>{solana_footer} | USDC Asset: <code>{_html_escape(active_x402.asset)}</code> | Facilitator: <code>{_html_escape(active_x402.facilitator_url)}</code> | Referral Rebate: <code>{active_x402.referrer_bps / 100:.1f}%</code> via <code>X-X402-Referrer</code></p>
 </section>
 </div></body></html>"""
         return HTMLResponse(html)
@@ -2466,6 +2898,9 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
 
     @asynccontextmanager
     async def lifespan(_app: Starlette):
+        mw = getattr(_app.state, "x402_middleware", None)
+        if mw is not None and active_x402.solana_ready:
+            await mw.discover_solana_support()
         async with mcp.session_manager.run():
             yield
 
@@ -2494,8 +2929,10 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
             Route("/favicon.svg", endpoint=favicon_svg, methods=["GET"]),
             Route("/favicon.ico", endpoint=favicon_svg, methods=["GET"]),
             Route("/favicon.png", endpoint=favicon_svg, methods=["GET"]),
+            Route("/.well-known/blind-x402.json", endpoint=blind_x402_discovery, methods=["GET"]),
             Route("/api/v1", endpoint=rest_tools_index, methods=["GET"]),
             Route("/api/v1/", endpoint=rest_tools_index, methods=["GET"]),
+            Route("/api/v1/blind/mint", endpoint=blind_x402_mint, methods=["POST"]),
             Route("/api/v1/{tool_name:str}", endpoint=rest_tool_endpoint, methods=["GET", "POST"]),
             Route("/api/v1/{tool_name:str}/", endpoint=rest_tool_endpoint, methods=["GET", "POST"]),
             Route("/metrics", endpoint=metrics_endpoint, methods=["GET"]),
@@ -2522,7 +2959,9 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
         facilitator_client=facilitator_client,
         metrics=metrics_collector,
         broker=broker,
+        audit_signing_bundle=signing_bundle,
     )
+    inner_app.state.x402_middleware = wrapped
     inner_app.state.ledger = active_ledger
     inner_app.state.extractor = active_extractor
     inner_app.state.pricing_registry = active_registry

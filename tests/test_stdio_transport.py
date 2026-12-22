@@ -62,7 +62,7 @@ def test_stdio_transport_handshake_and_tools_list(tmp_path: Path) -> None:
         tools_resp = json.loads(tools_line)
         assert tools_resp["id"] == 2
         tools = tools_resp["result"]["tools"]
-        assert len(tools) == 16
+        assert len(tools) == 22
         tool_names = {t["name"] for t in tools}
         assert "extract_structured_json" in tool_names
         assert "firewall_payload" in tool_names
@@ -75,6 +75,7 @@ def test_stdio_transport_handshake_and_tools_list(tmp_path: Path) -> None:
             "classify_content_json",
             "summarize_structured_json",
             "base_onchain_intel",
+            "solana_onchain_intel",
             "crypto_market_brief",
             "audit_x402_endpoint",
             "web_research_search",

@@ -447,6 +447,13 @@ def _collect_economy_telemetry(
         a2a_unmet: list[dict[str, Any]] = []
         mcp_crawlers: list[dict[str, Any]] = []
         a2a_crawlers: list[dict[str, Any]] = []
+        rest_unmet: list[dict[str, Any]] = []
+        rest_crawlers: list[dict[str, Any]] = []
+        funnel_challenges: dict[str, int] = {
+            "rest_402_challenge": 0,
+            "mcp_402_challenge": 0,
+            "a2a_402_challenge": 0,
+        }
         if _table_exists(conn, "demand_signals"):
             for drow in conn.execute(
                 "SELECT channel, target_name, hit_count, last_seen FROM demand_signals ORDER BY hit_count DESC, last_seen DESC"
@@ -461,12 +468,18 @@ def _collect_economy_telemetry(
                         mcp_crawlers.append(rec)
                     else:
                         mcp_unmet.append(rec)
+                elif ch == "rest_unmet":
+                    if is_synthetic_crawler_probe(tgt):
+                        rest_crawlers.append(rec)
+                    else:
+                        rest_unmet.append(rec)
                 elif ch == "a2a_unmet":
                     if is_synthetic_crawler_probe(tgt):
                         a2a_crawlers.append(rec)
                     else:
                         a2a_unmet.append(rec)
-                elif ch in ("mcp_402_challenge", "a2a_402_challenge"):
+                elif ch in ("rest_402_challenge", "mcp_402_challenge", "a2a_402_challenge"):
+                    funnel_challenges[ch] = funnel_challenges.get(ch, 0) + hits
                     ts_rec = tool_stats[tgt]
                     ts_rec["tool_name"] = tgt
                     ts_rec["challenges_402"] += hits
@@ -691,6 +704,34 @@ def _collect_economy_telemetry(
             "by_tool_24h": by_tool_24h,
         }
 
+        # Per-network organic breakdown (multi-rail telemetry)
+        organic_settled_by_network: dict[str, dict[str, Any]] = {}
+        if _table_exists(conn, "ledger_entries"):
+            le_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(ledger_entries)").fetchall()}
+            has_net_col = "network" in le_cols
+            q = (
+                "SELECT payer, amount_atomic, metadata_json, network FROM ledger_entries WHERE entry_type = 'settlement'"
+                if has_net_col
+                else "SELECT payer, amount_atomic, metadata_json FROM ledger_entries WHERE entry_type = 'settlement'"
+            )
+            for nrow in conn.execute(q).fetchall():
+                try:
+                    nmeta = json.loads(nrow["metadata_json"] or "{}") if nrow["metadata_json"] else {}
+                    if not isinstance(nmeta, dict):
+                        nmeta = {}
+                except Exception:
+                    nmeta = {}
+                net_id = str((nrow["network"] if has_net_col else None) or nmeta.get("network") or "eip155:8453")
+                if is_self_seed_settlement(nrow["payer"], nmeta, configured_pay_to, network=net_id):
+                    continue
+                nb = organic_settled_by_network.setdefault(
+                    net_id,
+                    {"settled_count": 0, "gross_atomic_usdc": 0, "gross_usd": 0.0},
+                )
+                nb["settled_count"] += 1
+                nb["gross_atomic_usdc"] += int(nrow["amount_atomic"] or 0)
+                nb["gross_usd"] = round(nb["gross_atomic_usdc"] / ATOMIC_USDC_PER_USDC, 6)
+
         return {
             "settled_total": settled_total,
             "settled_24h": settled_24h,
@@ -698,6 +739,8 @@ def _collect_economy_telemetry(
             "gross_total_atomic": gross_total_atomic,
             "gross_24h_atomic": gross_24h_atomic,
             "gross_prev_24h_atomic": gross_prev_24h_atomic,
+            "organic_settled_by_network": organic_settled_by_network,
+            "funnel_challenges": funnel_challenges,
             "self_seed_calls_total": self_seed_calls_total,
             "self_seed_calls_24h": self_seed_calls_24h,
             "self_seed_gross_total_atomic": self_seed_gross_total_atomic,
@@ -747,10 +790,12 @@ def _collect_economy_telemetry(
             "top_error_clusters": top_errors,
             "unmet_demand": {
                 "mcp": mcp_unmet[:10],
+                "rest": rest_unmet[:10],
                 "a2a": a2a_unmet[:10],
             },
             "crawler_probes": {
                 "mcp": mcp_crawlers[:10],
+                "rest": rest_crawlers[:10],
                 "a2a": a2a_crawlers[:10],
             },
             "active_catalog_tools": active_tool_count_hint,

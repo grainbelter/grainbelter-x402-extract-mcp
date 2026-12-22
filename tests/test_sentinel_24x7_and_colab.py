@@ -357,7 +357,7 @@ async def test_coinbase_bazaar_discovery_2026_protocol_and_trailing_backtick_res
             )
             assert r_disc.status_code == 200
             disc_tools = r_disc.json()["result"]["tools"]
-            assert len(disc_tools) == 16
+            assert len(disc_tools) == 22
 
             # 2. Future Mcp-Protocol-Version on tools/list also succeeds (no HTTP 400)
             r_list = await client.post(
@@ -370,7 +370,7 @@ async def test_coinbase_bazaar_discovery_2026_protocol_and_trailing_backtick_res
                 json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
             )
             assert r_list.status_code == 200
-            assert len(r_list.json()["result"]["tools"]) == 16
+            assert len(r_list.json()["result"]["tools"]) == 22
 
             # 3. Trailing backtick (%60) on GET /api/v1/<tool> returns 200 OK instead of 404
             r_tick = await client.get("/api/v1/extract_structured_json%60")
@@ -382,3 +382,31 @@ async def test_coinbase_bazaar_discovery_2026_protocol_and_trailing_backtick_res
             assert r_llms.status_code == 200
             assert "`POST https://ai-agentz.com/api/v1/" not in r_llms.text
             assert "POST https://ai-agentz.com/api/v1/extract_structured_json " in r_llms.text
+
+
+def test_sentinel_filters_x402station_uptime_probe_quotes() -> None:
+    from swarm.sentinel_24x7 import analyze_caddy_json_logs
+
+    lines = [
+        json.dumps(
+            {
+                "status": 402,
+                "duration": 0.012,
+                "request": {
+                    "method": "POST",
+                    "uri": "/api/v1/validate_json_schema",
+                    "headers": {
+                        "User-Agent": [
+                            "x402station/0.1 (+https://x402station.io) uptime-probe"
+                        ]
+                    },
+                },
+            }
+        )
+        for _ in range(25)
+    ]
+    summary = analyze_caddy_json_logs(lines)
+    assert summary["monitored_requests"] == 25
+    assert summary["quotes_402_by_ua"] == {}
+    assert summary["quotes_402_by_uri"] == {}
+

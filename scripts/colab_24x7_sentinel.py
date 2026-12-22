@@ -131,6 +131,8 @@ def run_external_e2e_probe(
     t0 = time.perf_counter()
     pay_to = ""
     facilitator_mode = "unknown"
+    solana_enabled = False
+    audit_receipt_enabled = False
 
     try:
         # 1. /health check
@@ -141,6 +143,8 @@ def run_external_e2e_probe(
             else:
                 hj = r_health.json()
                 facilitator_mode = str(hj.get("facilitator_mode") or "unknown")
+                solana_enabled = bool(hj.get("solana_enabled"))
+                audit_receipt_enabled = bool(hj.get("audit_receipt_enabled"))
                 if hj.get("status") != "ok":
                     failures.append(f"health_status_{hj.get('status')}")
                 if len(hj.get("active_tools") or []) < 16:
@@ -199,7 +203,7 @@ def run_external_e2e_probe(
         except Exception as exc:
             failures.append(f"mcp_quote_err:{type(exc).__name__}")
 
-        # 4. REST HTTP 402 + PAYMENT-REQUIRED + extensions.bazaar check
+        # 4. REST HTTP 402 + PAYMENT-REQUIRED + extensions.bazaar + Solana rail check
         try:
             r_rest = http.post(
                 f"{base}/api/v1/validate_json_schema",
@@ -210,14 +214,24 @@ def run_external_e2e_probe(
                 failures.append(f"rest_402_invalid_{r_rest.status_code}")
             else:
                 pr = _decode_b64_json(r_rest.headers["payment-required"])
-                pay_to = pay_to or str((pr.get("accepts") or [{}])[0].get("payTo") or "")
+                accepts_list = pr.get("accepts") or []
+                pay_to = pay_to or str((accepts_list[0] if accepts_list else {}).get("payTo") or "")
                 if "bazaar" not in (pr.get("extensions") or {}):
                     failures.append("rest_402_missing_bazaar_extension")
+                if solana_enabled:
+                    sol_acc = [
+                        a for a in accepts_list
+                        if isinstance(a, dict) and str(a.get("network") or "").startswith("solana:")
+                    ]
+                    if not sol_acc:
+                        failures.append("rest_402_missing_solana_accepts")
+                    elif not str((sol_acc[0].get("extra") or {}).get("feePayer") or "").strip():
+                        failures.append("rest_402_missing_solana_feepayer")
         except Exception as exc:
             failures.append(f"rest_402_err:{type(exc).__name__}")
 
         # 5. Discovery manifests check
-        for wk in ("/.well-known/x402", "/.well-known/paycheck.json", "/.well-known/mcp.json"):
+        for wk in ("/.well-known/x402", "/.well-known/paycheck.json", "/.well-known/mcp.json", "/.well-known/agent-card.json"):
             try:
                 rw = http.get(f"{base}{wk}", headers=UA_HEADER)
                 if rw.status_code != 200:
@@ -230,6 +244,8 @@ def run_external_e2e_probe(
             "failures": failures,
             "latency_ms": health_latency_ms,
             "facilitator_mode": facilitator_mode,
+            "solana_enabled": solana_enabled,
+            "audit_receipt_enabled": audit_receipt_enabled,
             "pay_to": pay_to,
         }
     finally:

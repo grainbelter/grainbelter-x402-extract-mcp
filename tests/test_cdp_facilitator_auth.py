@@ -597,3 +597,54 @@ async def test_bazaar_seed_buyer_address_isolation_and_cdp_400_buyer_rejection_n
                 assert ledger.get_treasury_balances()["owner_sweep"] == 0
     finally:
         await fac_client.aclose()
+
+
+def test_cdp_bazaar_middle_catalog_pagination_and_early_exit() -> None:
+    seller = Account.create().address
+    requested_offsets: list[int] = []
+
+    def paged_mock(request: httpx.Request) -> httpx.Response:
+        limit = int(request.url.params.get("limit", "100"))
+        offset = int(request.url.params.get("offset", "0"))
+        assert limit == 1000
+        requested_offsets.append(offset)
+        items: list[dict[str, Any]] = [
+            {
+                "type": "http",
+                "resource": f"https://other.example.com/item/{offset + i}",
+                "accepts": [{"payTo": "0x1111111111111111111111111111111111111111"}],
+            }
+            for i in range(limit)
+        ]
+        if offset == 5000:
+            items[0] = {
+                "type": "http",
+                "resource": "https://ai-agentz.com/api/v1/validate_json_schema",
+                "accepts": [{"payTo": seller}],
+            }
+        elif offset == 30000:
+            items[0] = {
+                "type": "mcp",
+                "resource": "https://ai-agentz.com/mcp#validate_json_schema",
+                "accepts": [{"payTo": seller}],
+            }
+        return httpx.Response(
+            200,
+            json={"pagination": {"limit": limit, "offset": offset, "total": 51200}, "items": items},
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(paged_mock)) as client:
+        res = check_cdp_bazaar_status(
+            pay_to=seller,
+            public_base_url="https://ai-agentz.com",
+            http_client=client,
+            expected_count=2,
+        )
+    assert res["indexed_count_for_service"] == 2
+    assert res["indexed_rest_count"] == 1
+    assert res["indexed_mcp_count"] == 1
+    assert res["catalog_total_resources"] == 51200
+    # Stopped immediately after offset 30000 instead of scanning all 52 pages
+    assert requested_offsets[-1] == 30000
+    assert len(requested_offsets) == 31
+

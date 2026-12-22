@@ -5,14 +5,18 @@
 [![Settled Verified Seller](https://settled.tools/badge/seller/0xf3e5e55b49f7b00c7c40147208ceb49b8333fa6e.svg)](https://settled.tools/claim?wallet=0xf3e5e55b49f7b00c7c40147208ceb49b8333fa6e)
 [![Lumière PayCheck](https://lumierepaycheck.org/badge?url=https%3A%2F%2Fai-agentz.com%2Fapi%2Fv1%2Fvalidate_json_schema)](https://lumierepaycheck.org/e?url=https%3A%2F%2Fai-agentz.com%2Fapi%2Fv1%2Fvalidate_json_schema)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Network: Base Mainnet](https://img.shields.io/badge/x402_v2-Base_Mainnet_(eip155:8453)-0052FF.svg)](https://ai-agentz.com/.well-known/x402)
+[![Network: Base + Solana Mainnet](https://img.shields.io/badge/x402_v2-Base_%2B_Solana_USDC-0052FF.svg)](https://ai-agentz.com/.well-known/x402)
+[![Blind-x402: RFC 9578 + XChaCha20](https://img.shields.io/badge/Privacy_Cleanroom-Blind--x402_%2B_XChaCha20-7c3aed.svg)](https://ai-agentz.com/.well-known/blind-x402.json)
+[![Audit Receipts: ES256 + RFC 8785](https://img.shields.io/badge/Audit_Receipt-ES256_%2B_RFC_8785-16a34a.svg)](https://ai-agentz.com/.well-known/agent-card.json)
 
-Production **x402 v2 AI Intelligence, Research & Guardrail Micro-Service Swarm & MCP Server** on **Base Mainnet (`eip155:8453`)** exposing **16 verified micro-services** across **32 live PayAI Bazaar endpoints** (**16 Direct HTTP REST** `POST /api/v1/<tool>` + **16 Stateless Streamable HTTP MCP** `POST /mcp`) plus an **ES256-signed A2A v1.0 Task Broker** (`/a2a`).
+Production **x402 v2 Privacy-First AI Cleanroom, Intelligence & Guardrail Micro-Service Swarm & MCP Server** on **Base Mainnet (`eip155:8453`)** and **Solana Mainnet (`solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`)** exposing **22 verified micro-services** (including a **5-Tool Zero-Retention Privacy Cleanroom Suite**) across **Direct HTTP REST** (`POST /api/v1/<tool>`), **Stateless Streamable HTTP MCP** (`POST /mcp`), and an **ES256-signed A2A v1.0 Task Broker** (`/a2a`).
 
-Every paid request enforces **Zero-Debit-on-Failure**:
-1. x402 v2 `/verify` runs **before** compute (no unauthenticated LLM/CPU burn).
-2. Output is validated against strict **Draft 2020-12 JSON Schema** and deterministic financial/fact-retention invariants.
-3. On-chain `/settle` executes **strictly AFTER deterministic PASS**. Any verification failure returns HTTP `422` (REST) or `isError: true` (MCP) with **`0` atomic USDC debited** and no `PAYMENT-RESPONSE` header.
+Every paid request enforces **Zero-Debit-on-Failure**, **Privacy-Preserving Execution**, and **Cryptographic Auditability**:
+1. x402 v2 `/verify` (or `<2ms` local **Blind-x402 `RFC 9578`** RSA blind-token verification) runs **before** compute (no unauthenticated LLM/CPU burn).
+2. Output is validated against strict **Draft 2020-12 JSON Schema** and deterministic financial/compliance invariants.
+3. On-chain `/settle` (or atomic SQLite WAL blind nullifier burn) executes **strictly AFTER deterministic PASS**. Any verification failure returns HTTP `422` (REST) or `isError: true` (MCP) with **`0` atomic USDC debited** and unspent blind tokens preserved.
+4. Every paid PASS response attaches an offline-verifiable **`X-Swarm-Audit-Receipt`** header (and MCP `_meta["swarm/audit-receipt"]`) — a compact **ES256 JWS** over **RFC 8785 canonical JSON** committing to `schema_sha256`, `input_sha256`, `output_sha256`, `policy_verdict`, `zero_retention`, and `tx_hash`.
+5. All 5 Zero-Retention Cleanroom tools (`$0.0250` USDC) support **Blind-x402 (`RFC 9578`)** anonymous tokens (`$1/$5/$25` buckets → uniform `$0.025` tokens), **`X25519 + XChaCha20-Poly1305`** end-to-end encrypted request/response envelopes (`$0.015` floor), and **Tari Ootle Stealth** (`X-X402-Referrer-Stealth`, live Esmeralda `tari_ootle_walletd` integration).
 
 ---
 
@@ -22,7 +26,7 @@ Browse our live listings on Glama:
 - **Open-Source MCP Server Listing:** [grainbelter/grainbelter-x402-extract-mcp on Glama](https://glama.ai/mcp/servers/grainbelter/grainbelter-x402-extract-mcp)
 - **Hosted MCP Connector (`https://ai-agentz.com/mcp`):** [com.ai-agentz/x402-extract-mcp on Glama](https://glama.ai/mcp/connectors/com.ai-agentz/x402-extract-mcp)
 
-You can browse all 16 tool definitions, inspect their quality score, and test the server online using [Glama MCP Inspector](https://glama.ai/mcp/inspector).
+You can browse all 22 tool definitions, inspect their quality score, and test the server online using [Glama MCP Inspector](https://glama.ai/mcp/inspector).
 
 ---
 
@@ -32,19 +36,21 @@ You can browse all 16 tool definitions, inspect their quality score, and test th
 |---|---|---|
 | Landing & Quickstart | `GET https://ai-agentz.com/` | Free |
 | x402 Domain Discovery (`x402scan`) | `GET https://ai-agentz.com/.well-known/x402` | Free |
-| x402 Full Manifest (16 MCP + 16 REST) | `GET https://ai-agentz.com/.well-known/x402.json` | Free |
+| x402 Full Manifest (22 MCP + 22 REST) | `GET https://ai-agentz.com/.well-known/x402.json` | Free |
+| Blind-x402 Privacy Tokens & X25519 Cleanroom Key | `GET https://ai-agentz.com/.well-known/blind-x402.json` | Free |
+| Blind-x402 Token Mint (`$1`/`$5`/`$25` buckets) | `POST https://ai-agentz.com/api/v1/blind/mint` | x402 v2 USDC (Base + Solana) |
 | Lumière PayCheck Wallet & Known-Answer Tests | `GET https://ai-agentz.com/.well-known/paycheck.json` | Free |
 | MCP Server Card | `GET https://ai-agentz.com/.well-known/mcp.json` | Free |
 | OpenAPI 3.1.0 Spec | `GET https://ai-agentz.com/openapi.json` | Free |
 | Direct HTTP REST Index | `GET https://ai-agentz.com/api/v1` | Free |
-| Direct HTTP REST Tool Execution | `POST https://ai-agentz.com/api/v1/<tool_name>` | x402 v2 USDC (Base Mainnet) |
+| Direct HTTP REST Tool Execution | `POST https://ai-agentz.com/api/v1/<tool_name>` | x402 v2 (Base + Solana) or Blind-x402 token |
 | Stateless MCP Streamable HTTP | `POST https://ai-agentz.com/mcp` | Free discovery; x402 v2 on `tools/call` |
-| ES256-Signed A2A Agent Card | `GET https://ai-agentz.com/.well-known/agent.json` | Free |
+| ES256-Signed A2A Agent Card & JWKS | `GET https://ai-agentz.com/.well-known/agent-card.json` | Free |
 | AI Crawlers & Directories | `/llms.txt`, `/agents.json`, `/.well-known/glama.json`, `/sitemap.xml`, `/robots.txt` | Free |
 
 ---
 
-## 16 Active Micro-Services (Direct REST & MCP)
+## 22 Active Micro-Services (Direct REST & MCP)
 
 | # | Tool Name | REST Endpoint | Price (USDC) | Execution & Hard Gate |
 |---:|---|---|---:|---|
@@ -62,18 +68,26 @@ You can browse all 16 tool definitions, inspect their quality score, and test th
 | 12 | `compress_fact_preserving` | `POST /api/v1/compress_fact_preserving` | `$0.0040` | Budgeted context compression with deterministic verbatim `required_facts` gate |
 | 13 | `base_onchain_intel` | `POST /api/v1/base_onchain_intel` | `$0.0080` | Live Base Mainnet wallet, USDC/ERC-20 balance, bytecode, tx count & gas intel |
 | 14 | `crypto_market_brief` | `POST /api/v1/crypto_market_brief` | `$0.0080` | Cross-source reconciled USD spot crypto quotes (DefiLlama + Coinbase) & DeFi chain TVL |
-| 15 | `audit_x402_endpoint` | `POST /api/v1/audit_x402_endpoint` | `$0.0050` | SSRF-safe live x402 v1/v2/MCP quote decoder, Base USDC check & pre-pay risk auditor |
+| 15 | `audit_x402_endpoint` | `POST /api/v1/audit_x402_endpoint` | `$0.0050` | SSRF-safe live x402 v1/v2/MCP quote decoder, Base/Solana USDC check & pre-pay risk auditor |
 | 16 | `web_research_search` | `POST /api/v1/web_research_search` | `$0.0060` | Concurrent multi-source research search across Wikipedia, GitHub, Hacker News & arXiv |
+| 17 | `solana_onchain_intel` | `POST /api/v1/solana_onchain_intel` | `$0.0080` | Live Solana Mainnet wallet, SOL balance, SPL USDC ATA & custom mint balance, recent tx & x402 readiness intel |
+| 18 | `x402_cleanroom_pii_firewall` | `POST /api/v1/x402_cleanroom_pii_firewall` | `$0.0250` | **Zero-Retention Cleanroom** PII, Luhn CC, SSN, IBAN, API secret & prompt-injection firewall |
+| 19 | `x402_private_financial_guardrail` | `POST /api/v1/x402_private_financial_guardrail` | `$0.0250` | **Zero-Retention Cleanroom** exact-`Decimal` treasury spend-cap, replay, sanction & concentration guardrail |
+| 20 | `x402_cleanroom_hipaa_phi_scrubber` | `POST /api/v1/x402_cleanroom_hipaa_phi_scrubber` | `$0.0250` | **Zero-Retention Cleanroom** HIPAA Safe Harbor (18 PHI identifiers) clinical text de-identifier |
+| 21 | `x402_cleanroom_secret_scanner` | `POST /api/v1/x402_cleanroom_secret_scanner` | `$0.0250` | **Zero-Retention Cleanroom** DevSecOps & AI agent code/config/prompt secret leak scanner |
+| 22 | `x402_cleanroom_contract_risk_audit` | `POST /api/v1/x402_cleanroom_contract_risk_audit` | `$0.0250` | **Zero-Retention Cleanroom** confidential legal/NDA/SaaS contract risk clause auditor |
 
 ---
 
 ## Quickstart for External Agents
 
-### Inspect Live x402 Challenge (`curl`, Free)
+### Inspect Live Multi-Rail x402 Challenge (`curl`, Free)
 ```bash
-curl -i -X POST https://ai-agentz.com/api/v1/validate_json_schema \
-  -H "Content-Type: application/json" -d '{}'
+curl -i -X POST https://ai-agentz.com/api/v1/solana_onchain_intel \
+  -H "Content-Type: application/json" \
+  -d '{"address":"GVpAGnqJKDib4C8jnrpB6NHwq616wzyCie2r7cpcfxkn"}'
 ```
+The `402 Payment Required` response advertises both **Base Mainnet** (`eip155:8453`) and **Solana Mainnet** (`solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`) in `accepts[]`.
 
 ### TypeScript / Node.js (`@x402/fetch` — see [`examples/x402_fetch_demo.mjs`](examples/x402_fetch_demo.mjs))
 ```ts
@@ -92,7 +106,37 @@ const res = await fetchWithPay("https://ai-agentz.com/api/v1/firewall_payload", 
     json_schema: { type: "object", properties: { title: { type: "string" } }, required: ["title"] },
   }),
 });
-console.log(res.status, await res.json()); // 200 + PAYMENT-RESPONSE on PASS, or 422 (0 USDC) on FAIL
+console.log(res.status, await res.json()); // 200 + PAYMENT-RESPONSE + X-Swarm-Audit-Receipt on PASS, or 422 (0 USDC) on FAIL
+```
+
+### Verify `X-Swarm-Audit-Receipt` Offline (TypeScript / Node.js)
+Every paid `PASS` response includes an ES256-signed compact JWS in `X-Swarm-Audit-Receipt` (exposed via CORS) and MCP `_meta["swarm/audit-receipt"]`. Verify it offline against the Agent Card JWKS:
+
+```ts
+import { compactVerify, createLocalJWKSet } from "jose";
+
+const card = await fetch("https://ai-agentz.com/.well-known/agent-card.json").then((r) => r.json());
+const jwks = createLocalJWKSet(card.jwks);
+
+const receiptJws = res.headers.get("X-Swarm-Audit-Receipt")!;
+const { protectedHeader, payload } = await compactVerify(receiptJws, jwks);
+const claims = JSON.parse(new TextDecoder().decode(payload));
+
+console.log({ alg: protectedHeader.alg, kid: protectedHeader.kid, ...claims });
+// claims: { receipt_version, tool, network, payment_scheme, schema_sha256,
+//           input_sha256, output_sha256, policy_verdict: "PASS", zero_retention, timestamp_utc, tx_hash }
+```
+
+### Verify `X-Swarm-Audit-Receipt` Offline (Python)
+```python
+import urllib.request, json
+from server.audit_receipt import verify_audit_receipt
+
+with urllib.request.urlopen("https://ai-agentz.com/.well-known/agent-card.json", timeout=10) as r:
+    card = json.loads(r.read().decode("utf-8"))
+
+ok, claims, err = verify_audit_receipt(receipt_jws, jwks=card["jwks"])
+assert ok and claims["policy_verdict"] == "PASS", err
 ```
 
 ### Python Drop-In Client ([`examples/x402_agent_client_demo.py`](examples/x402_agent_client_demo.py))
@@ -114,7 +158,7 @@ AGENT_BUYER_PRIVATE_KEY=0x... .venv/bin/python examples/x402_agent_client_demo.p
 
 ---
 
-## Local Development, Security & Operations
+## Local Development, Security & 24/7 Autonomous Operations
 
 ```bash
 python3 -m venv .venv
@@ -129,7 +173,8 @@ cp .env.example .env
 - **Self-Seed Reconciliation & Treasury Sweep (Dry-Run):**
   - `.venv/bin/python -m finance.treasury_sweep --reconcile-self-seeds`
   - `.venv/bin/python -m finance.treasury_sweep --dry-run --sweep-referrals`
-- **Autonomous VPS Operations (`deploy/systemd/`):** `x402-watchdog.timer`, `x402-horizon-scout.timer`, `x402-market-intel.timer`, `x402-growth-strategist.timer`, `x402-optimizer.timer`, `x402-morning-email.timer`, and `x402-treasury-sweep.timer` with privilege isolation (`x402swarm` runtime user, root-only `/etc/x402-treasury.env`, `chmod 600`).
+- **24/7 Autonomous L1/L2 Repair Agent + L3 Escalation:** `swarm/sentinel_24x7.py` + `swarm/repair_agent.py` (9 playbooks documented in [`docs/REPAIR_PLAYBOOK.md`](docs/REPAIR_PLAYBOOK.md)) automatically remediate known L1/L2 operational faults (cold Ollama RAM, worker restarts, Bazaar listing drift, service blips) with a 2-repairs/6h flapping circuit breaker and escalate novel L3 incidents with structured diagnostic bundles.
+- **Autonomous VPS Timers (`deploy/systemd/`):** `x402-sentinel.timer`, `x402-watchdog.timer`, `x402-horizon-scout.timer`, `x402-market-intel.timer`, `x402-growth-strategist.timer`, `x402-optimizer.timer`, `x402-morning-email.timer`, and `x402-treasury-sweep.timer` with privilege isolation (`x402swarm` runtime user, root-only `/etc/x402-treasury.env`, `chmod 600`).
 
 ## License
 

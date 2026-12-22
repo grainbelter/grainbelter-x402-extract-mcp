@@ -39,7 +39,7 @@ import subprocess
 import sys
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html import escape as _esc
 from pathlib import Path
 from typing import Any, Callable
@@ -59,6 +59,7 @@ from scripts.publish_discovery import (  # noqa: E402
 )
 from scripts.send_morning_briefing_email import dispatch_briefing_email  # noqa: E402
 from server.x402_middleware import X402Config, build_full_pricing_registry  # noqa: E402
+from swarm.repair_agent import AutonomousRepairAgent  # noqa: E402
 
 DEFAULT_ALERT_COOLDOWN_SECONDS = 14_400  # 4h dedup cooldown per fingerprint
 DEFAULT_MARKETPLACE_AUDIT_INTERVAL_SECONDS = 1_800  # 30m marketplace catalog check
@@ -97,6 +98,11 @@ _SYNTHETIC_UA_TOKENS = (
     "agentic-router/",
     "coinbasebazaardiscovery",
     "mirendilbot",
+    "x402station/",
+    "uptime-probe",
+    "carbonmonitor",
+    "agora402-sondeo",
+    "alalanet-prober",
 )
 
 
@@ -142,10 +148,14 @@ class SentinelEvent:
     status: str = "open"  # "open" | "acknowledged"
     acknowledged_at: int | None = None
     resolution_note: str | None = None
+    escalation_level: str = "NONE"  # "NONE" | "L3_ANTIGRAVITY"
+    repair_playbook: str | None = None
+    repair_log: list[str] = field(default_factory=list)
+    diagnostic_bundle: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         ts = self.created_at or int(time.time())
-        return {
+        out: dict[str, Any] = {
             "event_id": self.event_id or f"evt-{uuid.uuid4().hex[:12]}",
             "fingerprint": self.fingerprint,
             "kind": self.kind,
@@ -160,7 +170,15 @@ class SentinelEvent:
             "status": self.status,
             "acknowledged_at": self.acknowledged_at,
             "resolution_note": self.resolution_note,
+            "escalation_level": self.escalation_level,
         }
+        if self.repair_playbook:
+            out["repair_playbook"] = self.repair_playbook
+        if self.repair_log:
+            out["repair_log"] = list(self.repair_log)
+        if self.diagnostic_bundle is not None:
+            out["diagnostic_bundle"] = self.diagnostic_bundle
+        return out
 
 
 class SentinelQueueStore:
@@ -236,6 +254,12 @@ class SentinelQueueStore:
             fp = ev.fingerprint.strip()
             if not fp:
                 continue
+            if ev.status != "open":
+                ev.created_at = ev.created_at or ts
+                ev.updated_at = ts
+                ev.acknowledged_at = ev.acknowledged_at or ts
+                events.append(ev.as_dict())
+                continue
             existing = open_by_fp.get(fp)
             prev_sent_at = last_notified.get(fp, 0)
             cooldown_expired = (ts - prev_sent_at) >= cooldown_seconds
@@ -248,6 +272,16 @@ class SentinelQueueStore:
                 existing["evidence"] = ev.evidence
                 existing["recommended_action"] = ev.recommended_action
                 existing["title"] = ev.title
+                if ev.escalation_level != "NONE":
+                    existing["escalation_level"] = ev.escalation_level
+                if ev.repair_playbook:
+                    existing["repair_playbook"] = ev.repair_playbook
+                if ev.repair_log:
+                    existing["repair_log"] = list(ev.repair_log)
+                if ev.diagnostic_bundle is not None:
+                    existing["diagnostic_bundle"] = ev.diagnostic_bundle
+                if ev.resolution_note:
+                    existing["resolution_note"] = ev.resolution_note
                 if escalated:
                     existing["severity"] = new_sev
                 if escalated or cooldown_expired:
@@ -386,6 +420,10 @@ class SentinelQueueStore:
             "open_problems": [e for e in open_events if e.get("kind") == "PROBLEM"],
             "open_issues": [e for e in open_events if e.get("kind") == "ISSUE"],
             "open_opportunities": [e for e in open_events if e.get("kind") == "OPPORTUNITY"],
+            "l3_escalations": [
+                e for e in open_events if e.get("escalation_level") == "L3_ANTIGRAVITY"
+            ],
+            "recent_auto_repairs": [e for e in events if e.get("auto_fixed") is True][-10:],
             "recent_acknowledged": [e for e in events if e.get("status") != "open"][-10:],
             "colab_heartbeat": data.get("colab_heartbeat"),
             "latest_scan_summary": data.get("latest_scan_summary"),
@@ -561,6 +599,8 @@ class Sentinel24x7:
         caddy_log_lines: list[str] | None = None,
         http_client: httpx.Client | None = None,
         email_dispatcher: Callable[..., dict[str, Any]] | None = None,
+        enable_auto_repair: bool = True,
+        repair_agent: AutonomousRepairAgent | None = None,
     ) -> dict[str, Any]:
         ts = int(now if now is not None else time.time())
         prev_state = self._load_state()
@@ -723,6 +763,7 @@ class Sentinel24x7:
                     pay_to=self.cfg.pay_to,
                     public_base_url=self.cfg.public_base_url,
                     http_client=client,
+                    expected_count=expected_total_endpoints,
                 )
                 payai_fac = (
                     self.cfg.facilitator_url
@@ -854,7 +895,7 @@ class Sentinel24x7:
             for k, v in (prev_state.get("known_unmet_hits") or {}).items()
             if isinstance(v, (int, float))
         }
-        for channel in ("mcp_unmet", "a2a_unmet"):
+        for channel in ("mcp_unmet", "rest_unmet", "a2a_unmet"):
             for sig in ledger.list_demand_signals(channel=channel, limit=10):
                 tname = str(sig.target_name or "").strip()
                 hits = int(sig.hit_count or 0)
@@ -906,6 +947,76 @@ class Sentinel24x7:
                     )
                 )
 
+        # ------------------------------------------------------------------
+        # 5b. SQLite WAL Pressure Check (>64 MB triggers safe online truncate)
+        # ------------------------------------------------------------------
+        wal_path = Path(f"{self.db_path}-wal")
+        if wal_path.is_file():
+            try:
+                wal_mb = wal_path.stat().st_size / (1024 * 1024)
+                if wal_mb >= 64.0:
+                    findings.append(
+                        SentinelEvent(
+                            fingerprint="wal_or_disk_pressure",
+                            kind="ISSUE",
+                            severity="MEDIUM",
+                            source="vps_sentinel",
+                            title=f"SQLite WAL File Grew Large ({wal_mb:.1f} MB)",
+                            evidence=f"{wal_path.name} is {wal_mb:.1f} MB (threshold 64 MB).",
+                            recommended_action="Run online `PRAGMA wal_checkpoint(TRUNCATE)` on finance/ledger.db.",
+                            created_at=ts,
+                        )
+                    )
+            except OSError:
+                pass
+
+        # ------------------------------------------------------------------
+        # 5c. Autonomous L1/L2 Repair Agent + L3 Antigravity Escalation Gate
+        # ------------------------------------------------------------------
+        repair_history: dict[str, list[int]] = {
+            str(k): [int(x) for x in v if isinstance(x, (int, float))]
+            for k, v in (prev_state.get("repair_history") or {}).items()
+            if isinstance(v, list)
+        }
+        auto_repaired_count = 0
+        l3_escalated_count = 0
+        active_repair_agent = repair_agent or AutonomousRepairAgent(
+            db_path=self.db_path,
+            public_base_url=self.cfg.public_base_url,
+            ollama_base_url=self.ollama_base_url,
+            ollama_model=self.ollama_model,
+            http_client=http_client,
+        )
+        if enable_auto_repair:
+            for ev in findings:
+                if ev.kind == "OPPORTUNITY" or ev.auto_fixed:
+                    continue
+                decision = active_repair_agent.evaluate_and_repair(
+                    fingerprint=ev.fingerprint,
+                    kind=ev.kind,
+                    severity=ev.severity,
+                    evidence=ev.evidence,
+                    repair_history=repair_history,
+                    now=ts,
+                )
+                if decision.outcome in ("resolved", "suppressed_benign"):
+                    ev.auto_fixed = True
+                    ev.status = "acknowledged"
+                    ev.acknowledged_at = ts
+                    ev.resolution_note = decision.resolution_note
+                    ev.repair_playbook = decision.playbook_id
+                    ev.repair_log = decision.repair_log
+                    auto_repaired_count += 1
+                elif decision.outcome == "escalated_l3":
+                    ev.escalation_level = "L3_ANTIGRAVITY"
+                    ev.repair_playbook = decision.playbook_id
+                    ev.repair_log = decision.repair_log
+                    ev.diagnostic_bundle = decision.diagnostic_bundle
+                    if decision.resolution_note:
+                        ev.resolution_note = decision.resolution_note
+                    l3_escalated_count += 1
+        prev_state["repair_history"] = repair_history
+
         # Persist merged queue + scan summary
         scan_summary = {
             "scanned_at": ts,
@@ -915,6 +1026,10 @@ class Sentinel24x7:
             "error_clusters_12m": len(log_forensics["error_clusters"]),
             "slow_requests_12m": len(log_forensics["slow_requests"]),
             "ollama_warm_in_ram": ollama_warm_in_ram,
+            "auto_repaired_count": auto_repaired_count,
+            "l3_escalated_count": l3_escalated_count,
+            "repair_kb_playbooks": len(AutonomousRepairAgent.list_knowledge_base()),
+            "organic_settled_by_network": summary.get("organic_settled_by_network", {}),
             "organic_settled_transactions": cur_organic_calls,
             "marketplace_snapshot": marketplace_snapshot,
         }
