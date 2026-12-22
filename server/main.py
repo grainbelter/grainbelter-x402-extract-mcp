@@ -4227,6 +4227,55 @@ h1{{
 .pillar p{{margin:0;font-size:13.5px;color:var(--ink-2);line-height:1.58}}
 .pillar code{{font-size:11.8px;background:var(--surface-alt);padding:1px 5px;border-radius:4px;white-space:nowrap}}
 
+/* Plain-English Overview: What We Provide & Who We Serve */
+.overview-lead{{
+  display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1.15fr);
+  gap:28px;align-items:start;margin-bottom:28px;
+}}
+@media (max-width:860px){{.overview-lead{{grid-template-columns:minmax(0,1fr);gap:20px}}}}
+.overview-copy p{{margin:0 0 12px;font-size:15px;line-height:1.66;color:var(--ink-2)}}
+.overview-copy p:last-child{{margin-bottom:0}}
+.overview-copy strong{{color:var(--ink);font-weight:650}}
+.flow-steps{{
+  background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--radius);padding:18px 20px;box-shadow:var(--shadow-sm);
+  display:flex;flex-direction:column;gap:14px;min-width:0;
+}}
+.flow-step{{
+  display:flex;gap:13px;align-items:flex-start;
+  padding-bottom:13px;border-bottom:1px solid var(--line);
+}}
+.flow-step:last-child{{padding-bottom:0;border-bottom:none}}
+.flow-num{{
+  width:24px;height:24px;border-radius:7px;flex-shrink:0;
+  background:var(--emerald-bg);color:var(--emerald);border:1px solid var(--emerald-line);
+  font-family:var(--font-mono);font-size:12px;font-weight:700;
+  display:inline-flex;align-items:center;justify-content:center;margin-top:1px;
+}}
+.flow-step strong{{display:block;font-size:13.8px;color:var(--ink);margin-bottom:2px}}
+.flow-step span{{display:block;font-size:13px;color:var(--ink-2);line-height:1.5}}
+.audience-title{{
+  font-family:var(--font-mono);font-size:11.5px;font-weight:650;
+  letter-spacing:0.07em;text-transform:uppercase;color:var(--muted);
+  margin:0 0 14px;
+}}
+.audience-grid{{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;
+}}
+@media (max-width:760px){{.audience-grid{{grid-template-columns:minmax(0,1fr)}}}}
+.aud-card{{
+  background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--radius);padding:18px 20px;box-shadow:var(--shadow-sm);
+  min-width:0;
+}}
+.aud-kicker{{
+  font-family:var(--font-mono);font-size:11px;font-weight:650;
+  letter-spacing:0.06em;text-transform:uppercase;color:var(--emerald);
+  margin-bottom:5px;
+}}
+.aud-card h3{{margin:0 0 6px;font-size:15.5px;font-weight:720;letter-spacing:-0.015em;color:var(--ink)}}
+.aud-card p{{margin:0;font-size:13.5px;color:var(--ink-2);line-height:1.58}}
+
 /* Section Rhythm */
 section.block{{padding:52px 0;border-bottom:1px solid var(--line)}}
 section.block:last-of-type{{border-bottom:none}}
@@ -4492,6 +4541,7 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
       <span class="brand-ver">v2.2</span>
     </a>
     <div class="nav-links">
+      <a href="#overview">Overview</a>
       <a href="#playground">Playground</a>
       <a href="#b2b-subscriptions">Pricing</a>
       <a href="#tools">Tools ({len(active_specs)})</a>
@@ -4556,6 +4606,70 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
       <p>Every pass emits a signed <code>X-Swarm-Audit-Receipt</code> over canonical JSON. Chain calls via <code>X-Swarm-Prev-Receipt</code> and compile auditor bundles with Tool #23.</p>
     </div>
   </div>
+
+  <section class="block" id="overview">
+    <div class="sec-head">
+      <div>
+        <p class="sec-kicker">What We Provide &amp; Who We Serve</p>
+        <h2>Safe AI data pipelines without storing your data.</h2>
+      </div>
+    </div>
+
+    <div class="overview-lead">
+      <div class="overview-copy">
+        <p><strong>What we provide:</strong> ai-agentz is a zero-retention privacy, security, and compliance gateway that sits in front of your AI models and autonomous agents. Before sensitive text reaches a third-party LLM—or before an AI agent executes a financial or operational action—our deterministic API strips regulated personal data, catches leaked credentials, enforces business rules in RAM, and returns a signed proof for compliance teams.</p>
+        <p>Every call is processed strictly in memory with <strong>zero payload storage on disk</strong>. You can use a standard monthly API key, buy unlinkable privacy token packs with a corporate card, or let autonomous agents pay per call in USDC on Base or Solana—and if a check fails validation, you pay nothing.</p>
+      </div>
+
+      <div class="flow-steps" aria-label="How ai-agentz works">
+        <div class="flow-step">
+          <span class="flow-num">1</span>
+          <div>
+            <strong>Route prompts, documents, or agent actions</strong>
+            <span>Send clinical notes, customer chats, source code, contracts, or payment intents via REST API, Python/TypeScript SDK, or MCP.</span>
+          </div>
+        </div>
+        <div class="flow-step">
+          <span class="flow-num">2</span>
+          <div>
+            <strong>Scrub &amp; check deterministically in RAM</strong>
+            <span>Our cleanroom removes PII, HIPAA PHI, secrets, and prompt injections or evaluates contract &amp; spending policies without saving a single byte.</span>
+          </div>
+        </div>
+        <div class="flow-step">
+          <span class="flow-num">3</span>
+          <div>
+            <strong>Receive safe output + verifiable audit proof</strong>
+            <span>Forward clean data safely to any LLM and keep the offline-verifiable ES256 audit receipt for HIPAA, SOC 2, or EU AI Act Art. 12 reviews.</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <p class="audience-title">Who We Serve</p>
+    <div class="audience-grid">
+      <div class="aud-card">
+        <div class="aud-kicker">Healthcare &amp; Clinical AI</div>
+        <h3>Medical scribes, intake &amp; patient apps</h3>
+        <p>Automatically de-identify all 12 HIPAA Safe Harbor PHI categories—including patients aged 90+—before transcripts or records ever reach external AI models.</p>
+      </div>
+      <div class="aud-card">
+        <div class="aud-kicker">Fintech, Legal &amp; Compliance</div>
+        <h3>Risk, treasury &amp; legal operations teams</h3>
+        <p>Enforce hard spending and counterparty guardrails on AI workflows, flag high-risk contract clauses, and compile hash-chained EU AI Act Art. 12 evidence bundles.</p>
+      </div>
+      <div class="aud-card">
+        <div class="aud-kicker">AI Engineering &amp; DevSecOps</div>
+        <h3>SaaS teams shipping production LLM features</h3>
+        <p>Block API keys, private keys, SSNs, and prompt injections in CI/CD or live LLM proxies with a 3-line SDK and predictable monthly API key plans—no crypto setup needed.</p>
+      </div>
+      <div class="aud-card">
+        <div class="aud-kicker">Autonomous Agents &amp; MCP Builders</div>
+        <h3>Multi-agent fleets &amp; x402 developers</h3>
+        <p>Equip agents with {len(active_specs)} verified REST, MCP, and A2A tools covering privacy scrubbing, structured extraction, and Base/Solana on-chain intelligence with pay-per-call USDC or unlinkable Blind-x402 tokens.</p>
+      </div>
+    </div>
+  </section>
 
   <div id="fiat-redeem-banner" class="banner">
     <strong>Stripe Checkout Complete!</strong> Session ID: <code id="fiat-redeem-session"></code>
