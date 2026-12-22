@@ -3249,9 +3249,12 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
         return JSONResponse(snap)
 
     async def operator_sentinel_ingest(request: Request) -> JSONResponse:
-        denied = _check_sentinel_patrol_auth(request)
-        if denied is not None:
-            return denied
+        colab_token = os.getenv("COLAB_SENTINEL_TOKEN", "").strip()
+        auth_hdr = request.headers.get("authorization", "")
+        if not (colab_token and _constant_time_bearer_match(auth_hdr, colab_token)):
+            denied = _check_sentinel_patrol_auth(request)
+            if denied is not None:
+                return denied
         body, err = await _read_json_dict(request)
         if body is None:
             return JSONResponse({"error": err}, status_code=400)
