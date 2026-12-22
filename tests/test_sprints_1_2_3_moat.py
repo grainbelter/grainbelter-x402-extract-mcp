@@ -1,0 +1,317 @@
+"""End-to-end tests for Sprints 1, 2, and 3 Competitive Moat features:
+- Sprint 1: /.well-known/ucp, server.json, keyless X-Cleanroom-Sandbox rate-limited preview, Cache-Control: no-store
+- Sprint 2: Hash-chained X-Swarm-Prev-Receipt -> Tool #23 x402_compliance_evidence_pack, Five-Attack x402 Security Auditor
+- Sprint 3: Stripe/AP2 Fiat-to-Blind-Token Mint Bridge & /.well-known/erc-8004.json manifest
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import secrets
+from pathlib import Path
+
+import httpx
+import pytest
+from starlette.testclient import TestClient
+
+from finance.ledger import SwarmLedger
+from scripts.register_erc8004 import validate_erc8004_manifest
+from server.audit_receipt import (
+    AUDIT_RECEIPT_HEADER_NAME,
+    PREV_RECEIPT_HEADER_NAME,
+    verify_audit_receipt,
+)
+from server.blind_x402 import (
+    BLIND_TOKEN_HEADER,
+    client_blind_message,
+    client_finalize_token,
+    jwk_to_blind_public_numbers,
+)
+from server.main import create_app
+from server.x402_middleware import X402Config, build_full_pricing_registry
+from swarm.live_intel_tools import CANONICAL_BASE_MAINNET_USDC, run_audit_x402_endpoint
+
+
+def _make_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fetch_client: httpx.AsyncClient | None = None):
+    ledger = SwarmLedger(tmp_path / "ledger.db")
+    monkeypatch.setenv("A2A_SIGNING_KEY_PATH", str(tmp_path / "a2a_es256.pem"))
+    monkeypatch.setenv("BLIND_X402_KEY_PATH", str(tmp_path / "blind_rsa2048.pem"))
+    monkeypatch.setenv("CLEANROOM_X25519_KEY_PATH", str(tmp_path / "cleanroom_x25519.pem"))
+    cfg = X402Config(
+        network="eip155:8453",
+        asset=CANONICAL_BASE_MAINNET_USDC,
+        pay_to="0xf3e5e55b49f7b00c7c40147208ceb49b8333fa6e",
+        facilitator_url="https://facilitator.example.test",
+        public_base_url="https://ai-agentz.com",
+    )
+    app = create_app(
+        ledger=ledger,
+        x402_config=cfg,
+        pricing_registry=build_full_pricing_registry(),
+        fetch_client=fetch_client,
+    )
+    return app, ledger
+
+
+def test_sprint1_ucp_erc8004_server_json_and_sandbox_trial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("X402_SANDBOX_DAILY_LIMIT", "2")
+    monkeypatch.setenv("X402_SANDBOX_MAX_BODY_BYTES", "512")
+    app, _ledger = _make_app(tmp_path, monkeypatch)
+
+    # Verify Official MCP Registry server.json exists and is valid JSON
+    srv_json = json.loads((Path(__file__).resolve().parents[1] / "server.json").read_text(encoding="utf-8"))
+    assert srv_json["name"] == "com.ai-agentz/x402-extract-mcp"
+    assert srv_json["remotes"][0]["url"] == "https://ai-agentz.com/mcp"
+
+    with TestClient(app) as client:
+        # 1. /.well-known/ucp
+        r_ucp = client.get("/.well-known/ucp")
+        assert r_ucp.status_code == 200
+        ucp = r_ucp.json()["ucp"]
+        assert ucp["catalogCount"] == 23
+        assert any(s["sku"] == "x402_compliance_evidence_pack" for s in ucp["catalog"])
+        assert any(h["id"] == "ap2_stripe_fiat_blind_mint" for h in ucp["paymentHandlers"])
+
+        # 2. /.well-known/erc-8004.json
+        r_erc = client.get("/.well-known/erc-8004.json")
+        assert r_erc.status_code == 200
+        erc_doc = r_erc.json()
+        assert validate_erc8004_manifest(erc_doc) == []
+        assert erc_doc["activeToolCount"] == 23
+
+        # 3. 402 response includes Cache-Control: no-store, private (Five-Attack defense)
+        r_402 = client.post("/api/v1/x402_cleanroom_pii_firewall", json={"text": "hello@acme.io"})
+        assert r_402.status_code == 402
+        assert "no-store" in (r_402.headers.get("cache-control") or "").lower()
+
+        # 4. Keyless X-Cleanroom-Sandbox trial works for 2 calls & chains ES256 receipts!
+        card = client.get("/.well-known/agent-card.json").json()
+        r_sb1 = client.post(
+            "/api/v1/x402_cleanroom_pii_firewall",
+            headers={"X-Cleanroom-Sandbox": "true"},
+            json={"text": "Contact alice@corp.io"},
+        )
+        assert r_sb1.status_code == 200, r_sb1.text
+        assert r_sb1.headers.get("x-cleanroom-sandbox") == "active"
+        assert r_sb1.headers.get("x-cleanroom-sandbox-remaining") == "1"
+        assert "no-store" in (r_sb1.headers.get("cache-control") or "").lower()
+        assert "[REDACTED:EMAIL]" in r_sb1.json()["data"]["redacted_text"]
+        rec1 = r_sb1.headers[AUDIT_RECEIPT_HEADER_NAME]
+        ok1, c1, err1 = verify_audit_receipt(rec1, jwks=card["jwks"])
+        assert ok1, err1
+        assert c1["payment_scheme"] == "sandbox_trial"
+
+        # 2nd sandbox call links via X-Swarm-Prev-Receipt
+        r_sb2 = client.post(
+            "/api/v1/x402_cleanroom_hipaa_phi_scrubber",
+            headers={
+                "X-Cleanroom-Sandbox": "true",
+                PREV_RECEIPT_HEADER_NAME: rec1,
+            },
+            json={"clinical_text": "Patient: Jane Doe, SSN 123-45-6789"},
+        )
+        assert r_sb2.status_code == 200, r_sb2.text
+        assert r_sb2.headers.get("x-cleanroom-sandbox-remaining") == "0"
+        rec2 = r_sb2.headers[AUDIT_RECEIPT_HEADER_NAME]
+        ok2, c2, err2 = verify_audit_receipt(rec2, jwks=card["jwks"])
+        assert ok2, err2
+        assert "prev_receipt_sha256" in c2
+
+        # 3rd sandbox call exceeds daily quota (2) -> cleanly falls back to HTTP 402
+        r_sb3 = client.post(
+            "/api/v1/x402_cleanroom_pii_firewall",
+            headers={"X-Cleanroom-Sandbox": "true"},
+            json={"text": "Quota exceeded"},
+        )
+        assert r_sb3.status_code == 402
+
+        # Non-cleanroom tool cannot use sandbox -> HTTP 402
+        r_non = client.post(
+            "/api/v1/validate_json_schema",
+            headers={"X-Cleanroom-Sandbox": "true"},
+            json={"payload": {}, "json_schema": {"type": "object"}},
+        )
+        assert r_non.status_code == 402
+
+        # Tool #23: Verify the hash-chained sandbox receipts into an EU AI Act Art. 12 + HIPAA Evidence Pack!
+        from swarm.cleanroom_tools import run_cleanroom_compliance_evidence_pack
+
+        pack = run_cleanroom_compliance_evidence_pack(
+            receipts=[rec1, rec2],
+            framework="combined",
+            jwks=card["jwks"],
+            organization_id="acme-health-ai",
+        )
+        assert pack.passed, pack.verification.errors
+        assert pack.data["compliance_ready"] is True
+        assert pack.data["strictly_hash_chained"] is True
+        assert pack.data["all_zero_retention"] is True
+        assert pack.data["all_policy_pass"] is True
+        assert pack.data["valid_signature_count"] == 2
+        assert all(c["status"] == "SATISFIED" for c in pack.data["controls_mapped"])
+
+        # Reversing receipt order breaks the hash chain -> EU-AI-ACT-ART-12 drops from SATISFIED
+        broken = run_cleanroom_compliance_evidence_pack(
+            receipts=[rec2, rec1],
+            framework="eu_ai_act_art12",
+            jwks=card["jwks"],
+        )
+        assert broken.passed
+        assert broken.data["strictly_hash_chained"] is False
+
+
+@pytest.mark.anyio
+async def test_sprint2_five_attack_x402_security_auditor() -> None:
+    good_env = {
+        "x402Version": 2,
+        "accepts": [
+            {
+                "scheme": "exact",
+                "network": "eip155:8453",
+                "asset": CANONICAL_BASE_MAINNET_USDC,
+                "payTo": "0xF3e5E55b49f7B00C7C40147208ceb49b8333Fa6E",
+                "amount": "1000",
+                "maxTimeoutSeconds": 300,
+            }
+        ],
+    }
+    good_hdr = base64.b64encode(json.dumps(good_env).encode("utf-8")).decode("ascii")
+
+    weak_env = {
+        "x402Version": 2,
+        "accepts": [
+            {
+                "scheme": "exact",
+                "network": "eip155:8453",
+                "asset": CANONICAL_BASE_MAINNET_USDC,
+                "payTo": "0xF3e5E55b49f7B00C7C40147208ceb49b8333Fa6E",
+                "amount": "1000",
+            }
+        ],
+    }
+    weak_hdr = base64.b64encode(json.dumps(weak_env).encode("utf-8")).decode("ascii")
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if "hardened" in str(request.url):
+            return httpx.Response(
+                402,
+                json=good_env,
+                headers={
+                    "PAYMENT-REQUIRED": good_hdr,
+                    "Cache-Control": "no-store, private",
+                    "Access-Control-Expose-Headers": "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-Swarm-Audit-Receipt",
+                },
+            )
+        return httpx.Response(402, json=weak_env, headers={"PAYMENT-REQUIRED": weak_hdr})
+
+    def _fake_dns(_host: str, _port: int) -> list[str]:
+        return ["93.184.216.34"]
+
+    from swarm.extractor import ExtractorConfig, StructuredExtractor
+
+    ext = StructuredExtractor(config=ExtractorConfig(), dns_resolver=_fake_dns)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_handler)) as hc:
+        r_good = await run_audit_x402_endpoint(
+            url="https://hardened.example.com/api/v1/tool",
+            extractor=ext,
+            http_client=hc,
+        )
+        assert r_good.passed, r_good.verification.errors
+        assert r_good.data["security_grade"] == "A+"
+        assert r_good.data["security_score"] == 100
+        assert r_good.data["five_attack_checks"]["cache_leakage_mitigated"] is True
+        assert r_good.data["five_attack_checks"]["bounded_settlement_timeout"] is True
+
+        r_weak = await run_audit_x402_endpoint(
+            url="https://weak.example.com/api/v1/tool",
+            extractor=ext,
+            http_client=hc,
+        )
+        assert r_weak.passed
+        assert r_weak.data["security_score"] < 80
+        assert "missing_cache_control_no_store" in r_weak.data["risk_flags"]
+        assert "unbounded_or_missing_timeout" in r_weak.data["risk_flags"]
+
+
+def test_sprint3_stripe_fiat_to_blind_token_mint_and_replay_protection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _stripe_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/v1/checkout/sessions":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "cs_test_a1b2c3d4e5f6",
+                    "url": "https://checkout.stripe.com/c/pay/cs_test_a1b2c3d4e5f6",
+                },
+            )
+        if request.method == "GET" and request.url.path == "/v1/checkout/sessions/cs_test_a1b2c3d4e5f6":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "cs_test_a1b2c3d4e5f6",
+                    "payment_status": "paid",
+                    "amount_total": 100,
+                    "metadata": {"bucket_id": "bucket_1"},
+                },
+            )
+        return httpx.Response(404, json={"error": "not found"})
+
+    stripe_mock = httpx.AsyncClient(transport=httpx.MockTransport(_stripe_handler))
+    app, ledger = _make_app(tmp_path, monkeypatch, fetch_client=stripe_mock)
+
+    with TestClient(app) as client:
+        # 1. Without STRIPE_SECRET_KEY -> clean 503 with crypto fallback
+        monkeypatch.delenv("STRIPE_SECRET_KEY", raising=False)
+        r_unconf = client.post("/api/v1/blind/mint/fiat-checkout", json={"bucket_id": "bucket_1"})
+        assert r_unconf.status_code == 503
+        assert r_unconf.json()["status"] == "stripe_key_not_configured"
+
+        # 2. With STRIPE_SECRET_KEY -> creates Checkout session, redeems for valid blind token!
+        monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_mock_key")
+        r_co = client.post("/api/v1/blind/mint/fiat-checkout", json={"bucket_id": "bucket_1"})
+        assert r_co.status_code == 200, r_co.text
+        session_id = r_co.json()["session_id"]
+        assert session_id == "cs_test_a1b2c3d4e5f6"
+
+        # Blind 1 nonce locally using discovery JWK
+        disc = client.get("/.well-known/blind-x402.json").json()
+        assert disc["fiatMint"]["enabled"] is True
+        pub_n, pub_e, kid = jwk_to_blind_public_numbers(disc["jwks"]["keys"][0])
+        nonce = secrets.token_bytes(32)
+        bm, inv_r = client_blind_message(nonce, pub_n=pub_n, pub_e=pub_e)
+        bm_b64 = base64.urlsafe_b64encode(bm).rstrip(b"=").decode("ascii")
+
+        r_red = client.post(
+            "/api/v1/blind/mint/fiat-redeem",
+            json={"session_id": session_id, "bucket_id": "bucket_1", "blinded_messages": [bm_b64]},
+        )
+        assert r_red.status_code == 200, r_red.text
+        red_body = r_red.json()
+        assert red_body["network"] == "fiat:stripe"
+        assert red_body["token_count"] == 1
+
+        # 3. Replay of same Stripe session_id is atomically rejected with 409 Conflict!
+        r_dup = client.post(
+            "/api/v1/blind/mint/fiat-redeem",
+            json={"session_id": session_id, "bucket_id": "bucket_1", "blinded_messages": [bm_b64]},
+        )
+        assert r_dup.status_code == 409
+
+        # 4. Unblind & spend the fiat-minted token on Tool #23 / Cleanroom PII Firewall!
+        sig_b64 = red_body["blind_signatures"][0]
+        sig_bytes = base64.urlsafe_b64decode(sig_b64 + "=" * ((4 - len(sig_b64) % 4) % 4))
+        tok = client_finalize_token(
+            msg=nonce, blind_sig=sig_bytes, inv_r=inv_r, pub_n=pub_n, pub_e=pub_e, kid=kid
+        )
+        r_spend = client.post(
+            "/api/v1/x402_cleanroom_pii_firewall",
+            headers={BLIND_TOKEN_HEADER: tok},
+            json={"text": "Enterprise secret ceo@fortune500.com"},
+        )
+        assert r_spend.status_code == 200, r_spend.text
+        assert "[REDACTED:EMAIL]" in r_spend.json()["data"]["redacted_text"]
+        assert ledger.get_treasury_balances()["operating_reinvestment"] == 600_000

@@ -30,7 +30,9 @@ from finance.ledger import (
 )
 from server.audit_receipt import (
     AUDIT_RECEIPT_HEADER_NAME,
+    PREV_RECEIPT_HEADER_NAME,
     build_audit_receipt_payload,
+    compute_receipt_chain_digest,
     sha256_canonical_hex,
     sign_audit_receipt,
 )
@@ -255,6 +257,11 @@ _CURATED_TOOL_EXAMPLES: dict[str, dict[str, Any]] = {
         "contract_text": "Vendor may train its AI models on customer data and reserves unlimited liability with automatic renewal.",
         "contract_type": "saas",
     },
+    "x402_compliance_evidence_pack": {
+        "receipts": ["eyJhbGciOiJFUzI1NiJ9.eyJ0b29sIjoieDQwMl9jbGVhbnJvb21fcGlpX2ZpcmV3YWxsIn0.sig"],
+        "framework": "eu_ai_act_art12",
+        "organization_id": "acme-ai-ops",
+    },
 }
 
 
@@ -272,6 +279,7 @@ def _load_authoritative_output_data_schemas() -> dict[str, dict[str, Any]]:
         CHECKOUT_GUARDRAIL_OUTPUT_SCHEMA,
         CLEAN_HTML_OUTPUT_SCHEMA,
         CLEANROOM_PII_OUTPUT_SCHEMA,
+        COMPLIANCE_EVIDENCE_PACK_SCHEMA,
         COMPRESS_OUTPUT_SCHEMA,
         CONTRACT_RISK_AUDIT_SCHEMA,
         CRYPTO_MARKET_BRIEF_OUTPUT_SCHEMA,
@@ -336,6 +344,7 @@ def _load_authoritative_output_data_schemas() -> dict[str, dict[str, Any]]:
         "x402_cleanroom_hipaa_phi_scrubber": _strip_nested_schema_dialect(HIPAA_PHI_SCRUBBER_SCHEMA),
         "x402_cleanroom_secret_scanner": _strip_nested_schema_dialect(SECRET_SCANNER_SCHEMA),
         "x402_cleanroom_contract_risk_audit": _strip_nested_schema_dialect(CONTRACT_RISK_AUDIT_SCHEMA),
+        "x402_compliance_evidence_pack": _strip_nested_schema_dialect(COMPLIANCE_EVIDENCE_PACK_SCHEMA),
     }
 
 
@@ -516,6 +525,18 @@ _CURATED_OUTPUT_EXAMPLES: dict[str, dict[str, Any]] = {
         "bazaar_schema_valid": True,
         "can_pay": True,
         "risk_flags": [],
+        "security_score": 100,
+        "security_grade": "A+",
+        "cache_control_safe": True,
+        "cors_headers_exposed": True,
+        "has_expiry_timeout": True,
+        "five_attack_checks": {
+            "cache_leakage_mitigated": True,
+            "unpaid_spoof_absent": True,
+            "bounded_settlement_timeout": True,
+            "canonical_asset_and_payee": True,
+            "transport_tls_enforced": True,
+        },
     },
     "web_research_search": {
         "query": "JSON Schema specification",
@@ -613,6 +634,46 @@ _CURATED_OUTPUT_EXAMPLES: dict[str, dict[str, Any]] = {
         "missing_protections": ["MISSING_CONFIDENTIALITY_CLAUSE"],
         "zero_retention": True,
         "audit_policy_hash": "0" * 64,
+    },
+    "x402_compliance_evidence_pack": {
+        "framework": "eu_ai_act_art12",
+        "organization_id": "acme-ai-ops",
+        "compliance_ready": True,
+        "zero_retention": True,
+        "receipt_count": 1,
+        "valid_signature_count": 1,
+        "strictly_hash_chained": True,
+        "all_zero_retention": True,
+        "all_policy_pass": True,
+        "chain_root_sha256": "0" * 64,
+        "first_timestamp_utc": "2026-12-21T00:00:00Z",
+        "last_timestamp_utc": "2026-12-21T00:00:00Z",
+        "tools_audited": ["x402_cleanroom_pii_firewall"],
+        "networks": ["blind:rfc9578"],
+        "controls_mapped": [
+            {
+                "control_id": "EU-AI-ACT-ART-12",
+                "requirement": "Tamper-evident automatic event logging with cryptographic non-repudiation",
+                "status": "SATISFIED",
+            }
+        ],
+        "receipt_summaries": [
+            {
+                "index": 0,
+                "receipt_sha256": "0" * 64,
+                "signature_valid": True,
+                "chain_link_valid": True,
+                "tool": "x402_cleanroom_pii_firewall",
+                "network": "blind:rfc9578",
+                "payment_scheme": "blind_v1_rsa",
+                "policy_verdict": "PASS",
+                "zero_retention": True,
+                "timestamp_utc": "2026-12-21T00:00:00Z",
+                "tx_hash": "blind:0000000000000000",
+            }
+        ],
+        "verification_errors": [],
+        "evidence_bundle_sha256": "0" * 64,
     },
 }
 
@@ -1570,6 +1631,45 @@ def build_full_pricing_registry() -> ToolPricingRegistry:
         )
     )
 
+    registry.register(
+        ToolPricingSpec(
+            tool_name="x402_compliance_evidence_pack",
+            price_atomic_usdc=int(os.getenv("X402_CLEANROOM_EVIDENCE_PRICE_ATOMIC_USDC", "25000")),
+            description=(
+                "Verify a chronological sequence of ES256 X-Swarm-Audit-Receipt JWS tokens and hash-chain "
+                "links into an auditor-ready EU AI Act Art. 12 / HIPAA Safe Harbor / SOC2 evidence bundle."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "receipts": {
+                        "type": "array",
+                        "items": {"type": "string", "minLength": 20},
+                        "minItems": 1,
+                        "maxItems": 200,
+                    },
+                    "framework": {
+                        "type": "string",
+                        "enum": ["eu_ai_act_art12", "hipaa_safe_harbor", "soc2_privacy", "combined"],
+                    },
+                    "jwks": {"type": "object"},
+                    "organization_id": {"type": "string", "maxLength": 120},
+                },
+                "required": ["receipts"],
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="privacy-cleanroom",
+            tags=("mcp", "x402", "privacy", "eu-ai-act", "hipaa", "compliance", "audit"),
+        )
+    )
+
     return registry
 
 
@@ -2256,7 +2356,10 @@ class X402PaymentMiddleware:
             request_path=request_path,
             is_a2a=is_a2a,
         )
-        resp_headers: dict[str, str] = {"PAYMENT-REQUIRED": encode_x402_header(envelope)}
+        resp_headers: dict[str, str] = {
+            "PAYMENT-REQUIRED": encode_x402_header(envelope),
+            "Cache-Control": "no-store, private",
+        }
         if payment_response_failure is not None:
             resp_headers["PAYMENT-RESPONSE"] = encode_x402_header(payment_response_failure)
         if self._use_mcp_jsonrpc_signaling(request_path=request_path, is_a2a=is_a2a, rpc_body=rpc_body):
@@ -3021,6 +3124,23 @@ class X402PaymentMiddleware:
             )
             return
 
+        # Fast-path: Keyless rate-limited Free Sandbox Preview for deterministic Privacy Cleanroom tools
+        if (headers_map.get("x-cleanroom-sandbox") or "").strip().lower() in ("1", "true", "yes"):
+            handled = await self._handle_sandbox_trial_call(
+                scope=scope,
+                receive=receive,
+                send=send,
+                replay=replay,
+                raw_body=raw_body,
+                rpc_body=rpc_body,
+                spec=spec,
+                endpoint_label=endpoint_label,
+                is_jsonrpc=is_jsonrpc,
+                is_a2a=is_a2a,
+            )
+            if handled:
+                return
+
         # Paid tool/skill call: check for payment signature header
         raw_payment = self._extract_payment_header(scope, rpc_body)
         if not raw_payment:
@@ -3529,6 +3649,7 @@ class X402PaymentMiddleware:
         if self.audit_signing_bundle is not None:
             try:
                 priv_key, key_id = self.audit_signing_bundle
+                prev_receipt_sha = self._extract_prev_receipt_sha256(scope)
                 audit_payload = build_audit_receipt_payload(
                     tool=spec.tool_name,
                     network=str(settlement_receipt.get("network") or selected_network),
@@ -3548,6 +3669,7 @@ class X402PaymentMiddleware:
                         )
                     ),
                     tx_hash=str(settlement_receipt.get("transaction") or ""),
+                    prev_receipt_sha256=prev_receipt_sha,
                 )
                 audit_receipt_jws = sign_audit_receipt(audit_payload, priv_key, key_id=key_id)
             except Exception:
@@ -3579,12 +3701,14 @@ class X402PaymentMiddleware:
             if k.lower()
             not in (
                 b"content-length",
+                b"cache-control",
                 b"payment-response",
                 b"x-payment-response",
                 AUDIT_RECEIPT_HEADER_NAME.lower().encode("ascii"),
             )
         ]
         final_headers.append((b"content-length", str(len(updated_bytes)).encode("ascii")))
+        final_headers.append((b"cache-control", b"no-store, private"))
         final_headers.append((b"payment-response", encoded_receipt.encode("ascii")))
         if audit_receipt_jws is not None:
             final_headers.append(
@@ -3884,6 +4008,7 @@ class X402PaymentMiddleware:
         if self.audit_signing_bundle is not None:
             try:
                 priv_key, key_id = self.audit_signing_bundle
+                prev_receipt_sha = self._extract_prev_receipt_sha256(scope)
                 audit_payload = build_audit_receipt_payload(
                     tool=spec.tool_name,
                     network="blind:rfc9578",
@@ -3903,6 +4028,7 @@ class X402PaymentMiddleware:
                         )
                     ),
                     tx_hash=blind_tx_ref,
+                    prev_receipt_sha256=prev_receipt_sha,
                 )
                 audit_receipt_jws = sign_audit_receipt(audit_payload, priv_key, key_id=key_id)
             except Exception:
@@ -3933,12 +4059,14 @@ class X402PaymentMiddleware:
             if k.lower()
             not in (
                 b"content-length",
+                b"cache-control",
                 b"payment-response",
                 b"x-payment-response",
                 AUDIT_RECEIPT_HEADER_NAME.lower().encode("ascii"),
             )
         ]
         final_headers.append((b"content-length", str(len(updated_bytes)).encode("ascii")))
+        final_headers.append((b"cache-control", b"no-store, private"))
         final_headers.append((b"payment-response", encoded_receipt.encode("ascii")))
         if audit_receipt_jws is not None:
             final_headers.append(
@@ -3947,3 +4075,168 @@ class X402PaymentMiddleware:
 
         await send({"type": "http.response.start", "status": 200, "headers": final_headers})
         await send({"type": "http.response.body", "body": updated_bytes, "more_body": False})
+
+    @staticmethod
+    def _extract_prev_receipt_sha256(scope: Scope) -> str | None:
+        headers_map = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        raw_prev = (headers_map.get(PREV_RECEIPT_HEADER_NAME.lower()) or "").strip()
+        if not raw_prev:
+            return None
+        # Accept either a compact 3-part JWS (hash it) or a direct 64-char lowercase SHA-256 hex digest
+        if len(raw_prev) == 64 and all(c in "0123456789abcdefABCDEF" for c in raw_prev):
+            return raw_prev.lower()
+        if len(raw_prev.split(".")) == 3 and len(raw_prev) <= 4096:
+            return compute_receipt_chain_digest(raw_prev)
+        return None
+
+    _SANDBOX_ALLOWED_TOOLS = frozenset(
+        {
+            "x402_cleanroom_pii_firewall",
+            "x402_private_financial_guardrail",
+            "x402_cleanroom_hipaa_phi_scrubber",
+            "x402_cleanroom_secret_scanner",
+            "x402_cleanroom_contract_risk_audit",
+        }
+    )
+
+    def _consume_sandbox_quota(self, client_key: str) -> tuple[bool, int]:
+        daily_limit = max(0, int(os.getenv("X402_SANDBOX_DAILY_LIMIT", "10")))
+        if daily_limit <= 0:
+            return False, 0
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        counters: dict[tuple[str, str], int] = getattr(self, "_sandbox_daily_counts", None)  # type: ignore[assignment]
+        if counters is None:
+            counters = {}
+            self._sandbox_daily_counts = counters
+        # Prune stale days periodically so memory stays bounded
+        if len(counters) > 4096:
+            stale = [k for k in counters if k[0] != today]
+            for k in stale:
+                counters.pop(k, None)
+        used = counters.get((today, client_key), 0)
+        if used >= daily_limit:
+            return False, 0
+        counters[(today, client_key)] = used + 1
+        return True, max(0, daily_limit - (used + 1))
+
+    async def _handle_sandbox_trial_call(
+        self,
+        *,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+        replay: Receive,
+        raw_body: bytes,
+        rpc_body: Any,
+        spec: ToolPricingSpec,
+        endpoint_label: str,
+        is_jsonrpc: bool,
+        is_a2a: bool,
+    ) -> bool:
+        """Serve up to X402_SANDBOX_DAILY_LIMIT keyless preview calls/IP/day on deterministic Cleanroom tools.
+
+        Returns True if the request was served under sandbox mode, False to fall through to normal x402 402 flow.
+        """
+        if spec.tool_name not in self._SANDBOX_ALLOWED_TOOLS:
+            return False
+        max_sandbox_bytes = int(os.getenv("X402_SANDBOX_MAX_BODY_BYTES", "2048"))
+        if len(raw_body) > max_sandbox_bytes:
+            return False
+        client_key = self._extract_client_key(scope)
+        allowed, remaining = self._consume_sandbox_quota(client_key)
+        if not allowed:
+            return False
+
+        scope["x402_payment_scheme"] = "sandbox_trial"
+        captured_status = 200
+        captured_headers: list[tuple[bytes, bytes]] = []
+        captured_chunks: list[bytes] = []
+
+        async def capture_send(message: Message) -> None:
+            nonlocal captured_status, captured_headers
+            if message["type"] == "http.response.start":
+                captured_status = int(message["status"])
+                captured_headers = list(message.get("headers", []))
+            elif message["type"] == "http.response.body":
+                chunk = message.get("body", b"")
+                if chunk:
+                    captured_chunks.append(chunk)
+
+        await self.app(scope, replay, capture_send)
+        response_bytes = b"".join(captured_chunks)
+        if captured_status >= 400:
+            await send({"type": "http.response.start", "status": captured_status, "headers": captured_headers})
+            await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
+            return True
+
+        try:
+            rpc_response = json.loads(response_bytes.decode("utf-8")) if response_bytes else None
+        except Exception:
+            rpc_response = None
+        if not isinstance(rpc_response, dict):
+            await send({"type": "http.response.start", "status": captured_status, "headers": captured_headers})
+            await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
+            return True
+
+        tool_payload = (
+            self._extract_tool_payload(rpc_response, is_a2a=is_a2a)
+            if (is_jsonrpc or is_a2a)
+            else rpc_response
+        )
+        audit_receipt_jws: str | None = None
+        if self.audit_signing_bundle is not None:
+            try:
+                priv_key, key_id = self.audit_signing_bundle
+                prev_receipt_sha = self._extract_prev_receipt_sha256(scope)
+                audit_payload = build_audit_receipt_payload(
+                    tool=spec.tool_name,
+                    network="sandbox:free_tier",
+                    payment_scheme="sandbox_trial",
+                    schema_sha256=sha256_canonical_hex(spec.output_data_schema()),
+                    input_sha256=sha256_canonical_hex(rpc_body if isinstance(rpc_body, dict) else raw_body),
+                    output_sha256=sha256_canonical_hex(tool_payload),
+                    policy_verdict="PASS",
+                    zero_retention=True,
+                    tx_hash="sandbox:free_trial",
+                    prev_receipt_sha256=prev_receipt_sha,
+                )
+                audit_receipt_jws = sign_audit_receipt(audit_payload, priv_key, key_id=key_id)
+            except Exception:
+                audit_receipt_jws = None
+
+        meta_parent = rpc_response["result"] if is_jsonrpc else rpc_response
+        meta_obj = meta_parent.get("_meta")
+        if not isinstance(meta_obj, dict):
+            meta_obj = {}
+        meta_obj["x402/sandbox"] = {
+            "active": True,
+            "remaining_today": remaining,
+            "upgrade_url": f"{self.config.public_base_url}/.well-known/blind-x402.json",
+        }
+        if audit_receipt_jws is not None:
+            meta_obj["swarm/audit-receipt"] = audit_receipt_jws
+        meta_parent["_meta"] = meta_obj
+
+        updated_bytes = json.dumps(rpc_response, separators=(",", ":")).encode("utf-8")
+        final_headers = [
+            (k, v)
+            for k, v in captured_headers
+            if k.lower()
+            not in (
+                b"content-length",
+                b"cache-control",
+                AUDIT_RECEIPT_HEADER_NAME.lower().encode("ascii"),
+            )
+        ]
+        final_headers.append((b"content-length", str(len(updated_bytes)).encode("ascii")))
+        final_headers.append((b"cache-control", b"no-store, private"))
+        final_headers.append((b"x-cleanroom-sandbox", b"active"))
+        final_headers.append((b"x-cleanroom-sandbox-remaining", str(remaining).encode("ascii")))
+        if audit_receipt_jws is not None:
+            final_headers.append(
+                (AUDIT_RECEIPT_HEADER_NAME.lower().encode("ascii"), audit_receipt_jws.encode("ascii"))
+            )
+        self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="sandbox_trial_pass")
+        await send({"type": "http.response.start", "status": 200, "headers": final_headers})
+        await send({"type": "http.response.body", "body": updated_bytes, "more_body": False})
+        return True

@@ -2192,10 +2192,12 @@ from swarm.live_intel_tools import (  # noqa: E402, F401
 from swarm.cleanroom_tools import (  # noqa: E402, F401
     CLEANROOM_PII_OUTPUT_SCHEMA,
     CLEANROOM_TOOL_NAMES,
+    COMPLIANCE_EVIDENCE_PACK_SCHEMA,
     CONTRACT_RISK_AUDIT_SCHEMA,
     HIPAA_PHI_SCRUBBER_SCHEMA,
     PRIVATE_FINANCIAL_GUARDRAIL_SCHEMA,
     SECRET_SCANNER_SCHEMA,
+    run_cleanroom_compliance_evidence_pack,
     run_cleanroom_contract_risk_audit,
     run_cleanroom_hipaa_phi_scrubber,
     run_cleanroom_pii_firewall,

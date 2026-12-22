@@ -700,6 +700,32 @@ def create_app(
                 {"contract_text": contract_text, "contract_type": contract_type},
             )
 
+    if active_registry.get_active("x402_compliance_evidence_pack") is not None:
+
+        @mcp.tool(
+            name="x402_compliance_evidence_pack",
+            description=(
+                "Verify a chronological sequence of ES256 X-Swarm-Audit-Receipt JWS tokens and hash-chain "
+                "links into an auditor-ready EU AI Act Art. 12 / HIPAA Safe Harbor / SOC2 evidence bundle."
+            ),
+            annotations=_ann_local,
+        )
+        async def x402_compliance_evidence_pack(
+            receipts: list[str],
+            framework: str = "eu_ai_act_art12",
+            jwks: dict[str, Any] | None = None,
+            organization_id: str | None = None,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "x402_compliance_evidence_pack",
+                {
+                    "receipts": receipts,
+                    "framework": framework,
+                    "jwks": jwks,
+                    "organization_id": organization_id,
+                },
+            )
+
     if active_registry.get_active("crypto_market_brief") is not None:
 
         @mcp.tool(
@@ -1061,7 +1087,392 @@ def create_app(
                 "network": settled_network,
                 "tx_hash": tx_hash,
             },
-            headers={"PAYMENT-RESPONSE": encode_x402_header(receipt_obj)},
+            headers={"PAYMENT-RESPONSE": encode_x402_header(receipt_obj), "Cache-Control": "no-store, private"},
+        )
+
+    async def blind_x402_fiat_checkout(request: Request) -> JSONResponse:
+        """Create a Stripe Checkout Session (or AP2-compatible fiat checkout) to fund a Blind-x402 token bucket."""
+        import httpx as _httpx
+
+        from server.blind_x402 import BLIND_BUCKETS
+
+        mw = getattr(request.app.state, "x402_middleware", None)
+        if mw is not None:
+            allowed, retry_after = mw.rate_limiter.allow(mw._extract_client_key(request.scope))
+            if not allowed:
+                return JSONResponse(
+                    {"error": "Rate limit exceeded on /api/v1/blind/mint/fiat-checkout.", "retryAfter": retry_after},
+                    status_code=429,
+                    headers={"Retry-After": str(retry_after)},
+                )
+
+        body, err = await _read_json_dict(request)
+        if body is None:
+            return JSONResponse({"error": err}, status_code=400)
+
+        bucket_id = str(body.get("bucket_id") or "").strip()
+        bucket = BLIND_BUCKETS.get(bucket_id)
+        if bucket is None:
+            return JSONResponse(
+                {
+                    "error": f"Unknown bucket_id '{bucket_id}'. Must be one of: {', '.join(BLIND_BUCKETS.keys())}.",
+                    "buckets": [b.as_dict() for b in BLIND_BUCKETS.values()],
+                },
+                status_code=400,
+            )
+
+        stripe_key = os.getenv("STRIPE_SECRET_KEY", "").strip()
+        base = active_x402.public_base_url.rstrip("/")
+        if not stripe_key:
+            return JSONResponse(
+                {
+                    "status": "stripe_key_not_configured",
+                    "error": (
+                        "Fiat Stripe Checkout minting is ready and awaiting operator STRIPE_SECRET_KEY. "
+                        "Use Base/Solana USDC at /api/v1/blind/mint or X-Cleanroom-Sandbox: true for keyless preview."
+                    ),
+                    "bucket": bucket.as_dict(),
+                    "crypto_mint_url": f"{base}/api/v1/blind/mint",
+                    "sandbox_header": "X-Cleanroom-Sandbox: true",
+                },
+                status_code=503,
+                headers={"Cache-Control": "no-store, private"},
+            )
+
+        amount_cents = max(100, int(bucket.price_atomic_usdc // 10_000))
+        success_url = str(body.get("success_url") or f"{base}/?fiat_mint_session={{CHECKOUT_SESSION_ID}}").strip()
+        cancel_url = str(body.get("cancel_url") or f"{base}/").strip()
+        stripe_base = os.getenv("STRIPE_API_BASE_URL", "https://api.stripe.com").rstrip("/")
+
+        form_data = {
+            "mode": "payment",
+            "success_url": success_url,
+            "cancel_url": cancel_url,
+            "line_items[0][quantity]": "1",
+            "line_items[0][price_data][currency]": "usd",
+            "line_items[0][price_data][unit_amount]": str(amount_cents),
+            "line_items[0][price_data][product_data][name]": f"ai-agentz Blind-x402 Privacy Pack ({bucket.label})",
+            "metadata[bucket_id]": bucket.bucket_id,
+            "metadata[token_count]": str(bucket.token_count),
+            "metadata[price_atomic_usdc]": str(bucket.price_atomic_usdc),
+        }
+        client = fetch_client
+        owns = client is None
+        if client is None:
+            client = _httpx.AsyncClient(timeout=15.0)
+        try:
+            resp = await client.post(
+                f"{stripe_base}/v1/checkout/sessions",
+                data=form_data,
+                headers={"Authorization": f"Bearer {stripe_key}"},
+            )
+            data = resp.json()
+        except Exception as exc:
+            return JSONResponse({"error": f"Stripe API error: {exc}"}, status_code=502)
+        finally:
+            if owns:
+                await client.aclose()
+
+        if resp.status_code >= 400 or not isinstance(data, dict) or not data.get("id"):
+            return JSONResponse(
+                {"error": "Stripe Checkout session creation failed.", "details": data},
+                status_code=502,
+            )
+
+        return JSONResponse(
+            {
+                "provider": "stripe_checkout",
+                "session_id": str(data["id"]),
+                "checkout_url": str(data.get("url") or ""),
+                "bucket_id": bucket.bucket_id,
+                "token_count": bucket.token_count,
+                "amount_usd_cents": amount_cents,
+                "redeem_endpoint": f"{base}/api/v1/blind/mint/fiat-redeem",
+            },
+            headers={"Cache-Control": "no-store, private"},
+        )
+
+    async def blind_x402_fiat_redeem(request: Request) -> JSONResponse:
+        """Redeem a paid Stripe Checkout session for unlinkable Blind-x402 (RFC 9474) tokens."""
+        import base64 as _b64
+        import math as _math
+        import httpx as _httpx
+
+        from server.blind_x402 import (
+            BLIND_BUCKETS,
+            BLIND_DENOMINATION_ATOMIC_USDC,
+            BLIND_RSA_KEY_BYTES,
+            blind_public_key_to_jwk,
+            issuer_blind_sign,
+            load_or_create_blind_rsa_key,
+        )
+
+        mw = getattr(request.app.state, "x402_middleware", None)
+        if mw is not None:
+            allowed, retry_after = mw.rate_limiter.allow(mw._extract_client_key(request.scope))
+            if not allowed:
+                return JSONResponse(
+                    {"error": "Rate limit exceeded on /api/v1/blind/mint/fiat-redeem.", "retryAfter": retry_after},
+                    status_code=429,
+                    headers={"Retry-After": str(retry_after)},
+                )
+
+        stripe_key = os.getenv("STRIPE_SECRET_KEY", "").strip()
+        if not stripe_key:
+            return JSONResponse({"error": "STRIPE_SECRET_KEY is not configured."}, status_code=503)
+
+        raw_body = await request.body()
+        if len(raw_body) > active_x402.max_body_bytes:
+            return JSONResponse(
+                {"error": f"Request payload exceeds {active_x402.max_body_bytes} bytes limit."},
+                status_code=413,
+            )
+        try:
+            body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+        except Exception:
+            return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "Request body must be a JSON object."}, status_code=400)
+
+        import re as _re
+
+        session_id = str(body.get("session_id") or "").strip()
+        if not session_id or not _re.fullmatch(r"cs_[A-Za-z0-9_]{8,128}", session_id):
+            return JSONResponse({"error": "Valid Stripe session_id (cs_...) is required."}, status_code=400)
+
+        bucket_id = str(body.get("bucket_id") or "").strip()
+        bucket = BLIND_BUCKETS.get(bucket_id)
+        if bucket is None:
+            return JSONResponse(
+                {"error": f"Unknown bucket_id '{bucket_id}'. Must be one of: {', '.join(BLIND_BUCKETS.keys())}."},
+                status_code=400,
+            )
+
+        blinded_b64_list = body.get("blinded_messages")
+        if not isinstance(blinded_b64_list, list) or not (1 <= len(blinded_b64_list) <= bucket.token_count):
+            return JSONResponse(
+                {"error": f"blinded_messages must be a list of 1..{bucket.token_count} base64url strings."},
+                status_code=400,
+            )
+
+        blind_priv, blind_pub = await anyio.to_thread.run_sync(load_or_create_blind_rsa_key)
+        rsa_n = blind_pub.public_numbers().n
+        decoded_blinded: list[bytes] = []
+        for idx, raw_b64 in enumerate(blinded_b64_list):
+            if not isinstance(raw_b64, str) or not raw_b64.strip():
+                return JSONResponse({"error": f"blinded_messages[{idx}] must be a base64url string."}, status_code=400)
+            try:
+                s = raw_b64.strip()
+                raw_bytes = _b64.urlsafe_b64decode(s + "=" * ((4 - (len(s) % 4)) % 4))
+            except Exception as exc:
+                return JSONResponse({"error": f"blinded_messages[{idx}] invalid base64url: {exc}"}, status_code=400)
+            if len(raw_bytes) != BLIND_RSA_KEY_BYTES:
+                return JSONResponse(
+                    {"error": f"blinded_messages[{idx}] must be exactly {BLIND_RSA_KEY_BYTES} bytes."},
+                    status_code=400,
+                )
+            b_int = int.from_bytes(raw_bytes, "big")
+            if b_int <= 1 or b_int >= rsa_n or _math.gcd(b_int, rsa_n) != 1:
+                return JSONResponse(
+                    {"error": f"blinded_messages[{idx}] out of RSA modulus range or not coprime to n."},
+                    status_code=400,
+                )
+            decoded_blinded.append(raw_bytes)
+
+        stripe_base = os.getenv("STRIPE_API_BASE_URL", "https://api.stripe.com").rstrip("/")
+        client = fetch_client
+        owns = client is None
+        if client is None:
+            client = _httpx.AsyncClient(timeout=15.0)
+        try:
+            resp = await client.get(
+                f"{stripe_base}/v1/checkout/sessions/{session_id}",
+                headers={"Authorization": f"Bearer {stripe_key}"},
+            )
+            sess = resp.json()
+        except Exception as exc:
+            return JSONResponse({"error": f"Stripe verification error: {exc}"}, status_code=502)
+        finally:
+            if owns:
+                await client.aclose()
+
+        if resp.status_code != 200 or not isinstance(sess, dict):
+            return JSONResponse({"error": "Stripe Checkout session not found or invalid."}, status_code=402)
+        if str(sess.get("payment_status") or "").lower() != "paid":
+            return JSONResponse({"error": f"Stripe session is not paid (status={sess.get('payment_status')})."}, status_code=402)
+        expected_cents = max(100, int(bucket.price_atomic_usdc // 10_000))
+        if int(sess.get("amount_total") or 0) < expected_cents:
+            return JSONResponse({"error": "Stripe paid amount is below requested bucket price."}, status_code=402)
+        sess_meta = sess.get("metadata") if isinstance(sess.get("metadata"), dict) else {}
+        if sess_meta.get("bucket_id") and str(sess_meta.get("bucket_id")) != bucket.bucket_id:
+            return JSONResponse({"error": "Stripe session bucket_id mismatch."}, status_code=400)
+
+        # Atomically claim this Stripe session_id in blind_mint_batches so it can never be double-redeemed
+        batch_id = f"stripe-{session_id}"
+        claimed = await anyio.to_thread.run_sync(
+            lambda: active_ledger.record_blind_mint_batch(
+                batch_id=batch_id,
+                bucket_id=bucket.bucket_id,
+                token_count=len(decoded_blinded),
+                gross_atomic_usdc=bucket.price_atomic_usdc,
+                network="fiat:stripe",
+                tx_hash=f"stripe:{session_id}",
+            )
+        )
+        if not claimed:
+            return JSONResponse(
+                {"error": f"Stripe session '{session_id}' has already been redeemed for Blind-x402 tokens."},
+                status_code=409,
+                headers={"Cache-Control": "no-store, private"},
+            )
+
+        jwk = blind_public_key_to_jwk(blind_pub)
+        blind_sigs = await anyio.to_thread.run_sync(
+            lambda: [
+                _b64.urlsafe_b64encode(issuer_blind_sign(bm, blind_priv)).rstrip(b"=").decode("ascii")
+                for bm in decoded_blinded
+            ]
+        )
+        return JSONResponse(
+            {
+                "batch_id": batch_id,
+                "bucket_id": bucket.bucket_id,
+                "kid": jwk["kid"],
+                "denomination_atomic_usdc": BLIND_DENOMINATION_ATOMIC_USDC,
+                "token_count": len(blind_sigs),
+                "blind_signatures": blind_sigs,
+                "network": "fiat:stripe",
+                "tx_hash": f"stripe:{session_id}",
+            },
+            headers={"Cache-Control": "no-store, private"},
+        )
+
+    async def ucp_manifest(_request: Request) -> JSONResponse:
+        """Universal Commerce Protocol (`/.well-known/ucp`) & AP2 enterprise discovery manifest."""
+        base = active_x402.public_base_url.rstrip("/")
+        active_specs = active_registry.list_active()
+        return JSONResponse(
+            {
+                "ucp": {
+                    "version": "2026-01",
+                    "merchant": {
+                        "name": "ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse",
+                        "url": base,
+                        "contact": "https://github.com/grainbelter/grainbelter-x402-extract-mcp",
+                    },
+                    "services": {
+                        "mcp": {"transport": "streamable-http", "endpoint": f"{base}/mcp"},
+                        "a2a": {"endpoint": f"{base}/a2a", "agentCard": f"{base}/.well-known/agent-card.json"},
+                        "rest": {"endpoint": f"{base}/api/v1", "openapi": f"{base}/openapi.json"},
+                    },
+                    "capabilities": [
+                        "dev.ucp.shopping.catalog",
+                        "dev.ucp.shopping.checkout.x402",
+                        "dev.ucp.privacy.zero_retention_cleanroom",
+                        "dev.ucp.compliance.eu_ai_act_art12_receipts",
+                    ],
+                    "paymentHandlers": [
+                        {
+                            "id": "x402_base_usdc",
+                            "protocol": "x402-v2",
+                            "network": active_x402.network,
+                            "asset": active_x402.asset,
+                            "payTo": active_x402.pay_to,
+                        },
+                        *(
+                            [
+                                {
+                                    "id": "x402_solana_usdc",
+                                    "protocol": "x402-v2",
+                                    "network": active_x402.solana_network,
+                                    "asset": active_x402.solana_asset,
+                                    "payTo": active_x402.solana_pay_to,
+                                }
+                            ]
+                            if active_x402.solana_ready
+                            else []
+                        ),
+                        {
+                            "id": "blind_x402_rfc9578",
+                            "protocol": "blind-x402",
+                            "discoveryUrl": f"{base}/.well-known/blind-x402.json",
+                            "mintEndpoint": f"{base}/api/v1/blind/mint",
+                        },
+                        {
+                            "id": "ap2_stripe_fiat_blind_mint",
+                            "protocol": "ap2+stripe",
+                            "checkoutEndpoint": f"{base}/api/v1/blind/mint/fiat-checkout",
+                            "redeemEndpoint": f"{base}/api/v1/blind/mint/fiat-redeem",
+                            "enabled": bool(os.getenv("STRIPE_SECRET_KEY", "").strip()),
+                        },
+                    ],
+                    "auditReceipt": _build_audit_receipt_metadata(base),
+                    "catalogCount": len(active_specs),
+                    "catalog": [
+                        {
+                            "sku": s.tool_name,
+                            "category": s.category,
+                            "description": s.description,
+                            "priceUsd": f"{s.price_atomic_usdc / 1_000_000:.4f}",
+                            "priceAtomicUsdc": s.price_atomic_usdc,
+                            "endpoint": f"{base}/api/v1/{s.tool_name}",
+                            "tags": list(s.tags),
+                        }
+                        for s in active_specs
+                    ],
+                }
+            }
+        )
+
+    async def erc8004_manifest(_request: Request) -> JSONResponse:
+        """ERC-8004 Trustless Agent Registration manifest (`/.well-known/erc-8004.json`)."""
+        base = active_x402.public_base_url.rstrip("/")
+        summary = await anyio.to_thread.run_sync(active_ledger.get_summary)
+        active_specs = active_registry.list_active()
+        agent_id = os.getenv("ERC8004_AGENT_ID", "").strip() or None
+        registry_contract = os.getenv("ERC8004_IDENTITY_REGISTRY", "").strip() or None
+        return JSONResponse(
+            {
+                "type": "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
+                "name": "ai-agentz.com Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse",
+                "description": (
+                    "Deterministic zero-retention PII/HIPAA/Secrets/Finance/Contract cleanroom, "
+                    "EU AI Act Art. 12 hash-chained ES256 audit receipts, XChaCha20-Poly1305 encrypted payloads, "
+                    "Blind-x402 (RFC 9474/9578) privacy tokens, and Five-Attack x402 security auditing."
+                ),
+                "image": f"{base}/favicon.png",
+                "active": True,
+                "x402Support": True,
+                "supportedTrust": [
+                    "crypto-economic",
+                    "reputation",
+                    "es256-verifiable-execution-receipts",
+                ],
+                "services": [
+                    {"name": "MCP", "endpoint": f"{base}/mcp", "version": "2025-06-18"},
+                    {"name": "A2A", "endpoint": f"{base}/.well-known/agent-card.json", "version": "0.3.0"},
+                    {"name": "UCP", "endpoint": f"{base}/.well-known/ucp", "version": "2026-01"},
+                    {"name": "Blind-x402", "endpoint": f"{base}/.well-known/blind-x402.json", "version": "1.0"},
+                    {"name": "REST", "endpoint": f"{base}/api/v1", "openapi": f"{base}/openapi.json"},
+                ],
+                "registrations": (
+                    [{"agentId": agent_id, "agentRegistry": f"eip155:8453:{registry_contract}"}]
+                    if (agent_id and registry_contract)
+                    else []
+                ),
+                "wallets": {
+                    "base": active_x402.pay_to,
+                    "solana": active_x402.solana_pay_to if active_x402.solana_ready else None,
+                },
+                "verifiableAuditJwks": f"{base}/.well-known/agent-card.json",
+                "activeToolCount": len(active_specs),
+                "paymentBackedExecutionStats": {
+                    "settledCallsTotal": int(summary.get("settled_calls", 0)),
+                    "zeroDebitOnFailurePolicy": True,
+                    "auditReceiptHeader": "X-Swarm-Audit-Receipt",
+                    "hashChainHeader": "X-Swarm-Prev-Receipt",
+                },
+            }
         )
 
     def _build_audit_receipt_metadata(base_url: str) -> dict[str, Any]:
@@ -2960,9 +3371,14 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
             Route("/favicon.ico", endpoint=favicon_svg, methods=["GET"]),
             Route("/favicon.png", endpoint=favicon_svg, methods=["GET"]),
             Route("/.well-known/blind-x402.json", endpoint=blind_x402_discovery, methods=["GET"]),
+            Route("/.well-known/ucp", endpoint=ucp_manifest, methods=["GET"]),
+            Route("/.well-known/ucp.json", endpoint=ucp_manifest, methods=["GET"]),
+            Route("/.well-known/erc-8004.json", endpoint=erc8004_manifest, methods=["GET"]),
             Route("/api/v1", endpoint=rest_tools_index, methods=["GET"]),
             Route("/api/v1/", endpoint=rest_tools_index, methods=["GET"]),
             Route("/api/v1/blind/mint", endpoint=blind_x402_mint, methods=["POST"]),
+            Route("/api/v1/blind/mint/fiat-checkout", endpoint=blind_x402_fiat_checkout, methods=["POST"]),
+            Route("/api/v1/blind/mint/fiat-redeem", endpoint=blind_x402_fiat_redeem, methods=["POST"]),
             Route("/api/v1/{tool_name:str}", endpoint=rest_tool_endpoint, methods=["GET", "POST"]),
             Route("/api/v1/{tool_name:str}/", endpoint=rest_tool_endpoint, methods=["GET", "POST"]),
             Route("/metrics", endpoint=metrics_endpoint, methods=["GET"]),

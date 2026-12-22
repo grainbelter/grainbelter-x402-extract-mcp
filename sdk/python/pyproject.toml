@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-agentz-cleanroom"
+version = "0.1.0"
+description = "3-line zero-retention cleanroom client SDK for x402-extract-mcp (https://ai-agentz.com) with X25519+XChaCha20-Poly1305 encryption, Blind-x402 tokens, and offline ES256 audit receipt verification."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "httpx>=0.27",
+    "cryptography>=42.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["ai_agentz_cleanroom*"]

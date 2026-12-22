@@ -46,6 +46,7 @@ from swarm.tools import (
     ToolExecutionResult,
     run_audit_x402_endpoint,
     run_base_onchain_intel,
+    run_cleanroom_compliance_evidence_pack,
     run_cleanroom_contract_risk_audit,
     run_cleanroom_hipaa_phi_scrubber,
     run_cleanroom_pii_firewall,
@@ -538,6 +539,14 @@ class A2ABroker:
             return run_cleanroom_contract_risk_audit(
                 contract_text=str(arguments.get("contract_text", "")),
                 contract_type=str(arguments.get("contract_type", "saas")),
+            )
+
+        if tool_name == "x402_compliance_evidence_pack":
+            return run_cleanroom_compliance_evidence_pack(
+                receipts=arguments.get("receipts") if isinstance(arguments.get("receipts"), list) else [],
+                framework=str(arguments.get("framework", "eu_ai_act_art12")),
+                jwks=arguments.get("jwks") if isinstance(arguments.get("jwks"), dict) else None,
+                organization_id=arguments.get("organization_id"),
             )
 
         if tool_name == "crypto_market_brief":

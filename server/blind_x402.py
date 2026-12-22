@@ -370,6 +370,24 @@ def build_blind_discovery_document(
         "denominationAtomicUsdc": BLIND_DENOMINATION_ATOMIC_USDC,
         "denominationUsd": f"{BLIND_DENOMINATION_ATOMIC_USDC / 1_000_000:.4f}",
         "mintEndpoint": f"{base}/api/v1/blind/mint",
+        "fiatMint": {
+            "enabled": bool(os.getenv("STRIPE_SECRET_KEY", "").strip()),
+            "checkoutEndpoint": f"{base}/api/v1/blind/mint/fiat-checkout",
+            "redeemEndpoint": f"{base}/api/v1/blind/mint/fiat-redeem",
+            "providers": ["stripe_checkout", "ap2_mandate_ready"],
+            "privacyGuarantee": "Zero linkage between corporate card / Stripe session and blinded agent calls.",
+        },
+        "sandboxTrial": {
+            "enabled": int(os.getenv("X402_SANDBOX_DAILY_LIMIT", "10")) > 0,
+            "header": "X-Cleanroom-Sandbox: true",
+            "dailyLimitPerIp": max(0, int(os.getenv("X402_SANDBOX_DAILY_LIMIT", "10"))),
+            "maxBodyBytes": int(os.getenv("X402_SANDBOX_MAX_BODY_BYTES", "2048")),
+        },
+        "hashChainedReceipts": {
+            "receiptHeader": "X-Swarm-Audit-Receipt",
+            "chainHeader": "X-Swarm-Prev-Receipt",
+            "evidencePackEndpoint": f"{base}/api/v1/x402_compliance_evidence_pack",
+        },
         "buckets": [b.as_dict() for b in BLIND_BUCKETS.values()],
         "jwks": {"keys": [jwk]},
         "encryptedCleanroom": x25519_public_metadata(enc_pub),
@@ -387,5 +405,6 @@ def build_blind_discovery_document(
             f"{base}/api/v1/x402_cleanroom_hipaa_phi_scrubber",
             f"{base}/api/v1/x402_cleanroom_secret_scanner",
             f"{base}/api/v1/x402_cleanroom_contract_risk_audit",
+            f"{base}/api/v1/x402_compliance_evidence_pack",
         ],
     }

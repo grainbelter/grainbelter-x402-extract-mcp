@@ -9,14 +9,32 @@
 [![Blind-x402: RFC 9578 + XChaCha20](https://img.shields.io/badge/Privacy_Cleanroom-Blind--x402_%2B_XChaCha20-7c3aed.svg)](https://ai-agentz.com/.well-known/blind-x402.json)
 [![Audit Receipts: ES256 + RFC 8785](https://img.shields.io/badge/Audit_Receipt-ES256_%2B_RFC_8785-16a34a.svg)](https://ai-agentz.com/.well-known/agent-card.json)
 
-Production **x402 v2 Privacy-First AI Cleanroom, Intelligence & Guardrail Micro-Service Swarm & MCP Server** on **Base Mainnet (`eip155:8453`)** and **Solana Mainnet (`solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`)** exposing **22 verified micro-services** (including a **5-Tool Zero-Retention Privacy Cleanroom Suite**) across **Direct HTTP REST** (`POST /api/v1/<tool>`), **Stateless Streamable HTTP MCP** (`POST /mcp`), and an **ES256-signed A2A v1.0 Task Broker** (`/a2a`).
+Production **Zero-Retention Privacy Cleanroom, EU AI Act Compliance & x402 v2 Trust Clearinghouse** on **Base Mainnet (`eip155:8453`)**, **Solana Mainnet (`solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`)**, and **Fiat Stripe/AP2 → Blind-x402** exposing **23 verified micro-services** (including a **6-Tool Zero-Retention Privacy & Compliance Suite**) across **Direct HTTP REST** (`POST /api/v1/<tool>`), **Stateless Streamable HTTP MCP** (`POST /mcp`), **UCP** (`/.well-known/ucp`), **ERC-8004** (`/.well-known/erc-8004.json`), and an **ES256-signed A2A v1.0 Task Broker** (`/a2a`).
 
 Every paid request enforces **Zero-Debit-on-Failure**, **Privacy-Preserving Execution**, and **Cryptographic Auditability**:
-1. x402 v2 `/verify` (or `<2ms` local **Blind-x402 `RFC 9578`** RSA blind-token verification) runs **before** compute (no unauthenticated LLM/CPU burn).
-2. Output is validated against strict **Draft 2020-12 JSON Schema** and deterministic financial/compliance invariants.
+1. x402 v2 `/verify` (or `<2ms` local **Blind-x402 `RFC 9578`** RSA blind-token verification, or keyless **Free Sandbox Preview** via `X-Cleanroom-Sandbox: true`) runs **before** compute.
+2. Output is validated against strict **Draft 2020-12 JSON Schema** and deterministic financial/compliance invariants, with **`Cache-Control: no-store, private`** on all 402 and paid responses.
 3. On-chain `/settle` (or atomic SQLite WAL blind nullifier burn) executes **strictly AFTER deterministic PASS**. Any verification failure returns HTTP `422` (REST) or `isError: true` (MCP) with **`0` atomic USDC debited** and unspent blind tokens preserved.
-4. Every paid PASS response attaches an offline-verifiable **`X-Swarm-Audit-Receipt`** header (and MCP `_meta["swarm/audit-receipt"]`) — a compact **ES256 JWS** over **RFC 8785 canonical JSON** committing to `schema_sha256`, `input_sha256`, `output_sha256`, `policy_verdict`, `zero_retention`, and `tx_hash`.
-5. All 5 Zero-Retention Cleanroom tools (`$0.0250` USDC) support **Blind-x402 (`RFC 9578`)** anonymous tokens (`$1/$5/$25` buckets → uniform `$0.025` tokens), **`X25519 + XChaCha20-Poly1305`** end-to-end encrypted request/response envelopes (`$0.015` floor), and **Tari Ootle Stealth** (`X-X402-Referrer-Stealth`, live Esmeralda `tari_ootle_walletd` integration).
+4. Every PASS response attaches an offline-verifiable, **hash-chainable** (`X-Swarm-Prev-Receipt` → `prev_receipt_sha256`) **`X-Swarm-Audit-Receipt`** compact **ES256 JWS** over **RFC 8785 canonical JSON**, verifiable offline against `/.well-known/agent-card.json` or compiled into an auditor-ready **EU AI Act Art. 12 / HIPAA Evidence Pack** via Tool #23.
+5. All 6 Zero-Retention Cleanroom tools (`$0.0250` USDC) support **Blind-x402 (`RFC 9578`)** anonymous tokens (funded via Base/Solana USDC or **Stripe/AP2 Fiat Checkout**), **`X25519 + XChaCha20-Poly1305`** end-to-end encrypted envelopes on both Blind-x402 and standard `exact` calls (`$0.015` floor), and **Tari Ootle Stealth** (`X-X402-Referrer-Stealth`).
+
+---
+
+## 3-Line Quickstart SDKs (Python & TypeScript)
+
+Try the Privacy Cleanroom **free right now** (no wallet or API key required — up to 10 keyless sandbox calls/day/IP with real ES256 `X-Swarm-Audit-Receipt` chaining):
+
+```python
+# sdk/python (ai-agentz-cleanroom)
+from ai_agentz_cleanroom import CleanroomGuard
+
+guard = CleanroomGuard(mode="sandbox")  # or mode="blind", blind_tokens=[...]
+res = guard.scrub_pii("Email alice@acme.com, SSN 123-45-6789")
+assert res.receipt_verified and "[REDACTED:SSN]" in res.data["redacted_text"]
+```
+
+- **Python SDK:** [`sdk/python/README.md`](sdk/python/README.md) (`ai-agentz-cleanroom`)
+- **TypeScript / Node 22 SDK:** [`sdk/ts/README.md`](sdk/ts/README.md) (`@ai-agentz/cleanroom`, zero runtime dependencies)
 
 ---
 
@@ -26,7 +44,7 @@ Browse our live listings on Glama:
 - **Open-Source MCP Server Listing:** [grainbelter/grainbelter-x402-extract-mcp on Glama](https://glama.ai/mcp/servers/grainbelter/grainbelter-x402-extract-mcp)
 - **Hosted MCP Connector (`https://ai-agentz.com/mcp`):** [com.ai-agentz/x402-extract-mcp on Glama](https://glama.ai/mcp/connectors/com.ai-agentz/x402-extract-mcp)
 
-You can browse all 22 tool definitions, inspect their quality score, and test the server online using [Glama MCP Inspector](https://glama.ai/mcp/inspector).
+You can browse all 23 tool definitions, inspect their quality score, and test the server online using [Glama MCP Inspector](https://glama.ai/mcp/inspector).
 
 ---
 
@@ -35,22 +53,25 @@ You can browse all 22 tool definitions, inspect their quality score, and test th
 | Surface | URL | Auth / Payment |
 |---|---|---|
 | Landing & Quickstart | `GET https://ai-agentz.com/` | Free |
+| Universal Commerce Protocol (UCP + AP2) | `GET https://ai-agentz.com/.well-known/ucp` | Free |
+| ERC-8004 Trustless Agent Manifest | `GET https://ai-agentz.com/.well-known/erc-8004.json` | Free |
 | x402 Domain Discovery (`x402scan`) | `GET https://ai-agentz.com/.well-known/x402` | Free |
-| x402 Full Manifest (22 MCP + 22 REST) | `GET https://ai-agentz.com/.well-known/x402.json` | Free |
+| x402 Full Manifest (23 MCP + 23 REST) | `GET https://ai-agentz.com/.well-known/x402.json` | Free |
 | Blind-x402 Privacy Tokens & X25519 Cleanroom Key | `GET https://ai-agentz.com/.well-known/blind-x402.json` | Free |
-| Blind-x402 Token Mint (`$1`/`$5`/`$25` buckets) | `POST https://ai-agentz.com/api/v1/blind/mint` | x402 v2 USDC (Base + Solana) |
+| Blind-x402 Crypto Mint (`$1`/`$5`/`$25` buckets) | `POST https://ai-agentz.com/api/v1/blind/mint` | x402 v2 USDC (Base + Solana) |
+| Blind-x402 Fiat Mint (Stripe / AP2 Bridge) | `POST https://ai-agentz.com/api/v1/blind/mint/fiat-checkout` & `/fiat-redeem` | Corporate Card / Stripe |
 | Lumière PayCheck Wallet & Known-Answer Tests | `GET https://ai-agentz.com/.well-known/paycheck.json` | Free |
 | MCP Server Card | `GET https://ai-agentz.com/.well-known/mcp.json` | Free |
 | OpenAPI 3.1.0 Spec | `GET https://ai-agentz.com/openapi.json` | Free |
 | Direct HTTP REST Index | `GET https://ai-agentz.com/api/v1` | Free |
-| Direct HTTP REST Tool Execution | `POST https://ai-agentz.com/api/v1/<tool_name>` | x402 v2 (Base + Solana) or Blind-x402 token |
+| Direct HTTP REST Tool Execution | `POST https://ai-agentz.com/api/v1/<tool_name>` | x402 v2, Blind-x402, or `X-Cleanroom-Sandbox: true` |
 | Stateless MCP Streamable HTTP | `POST https://ai-agentz.com/mcp` | Free discovery; x402 v2 on `tools/call` |
 | ES256-Signed A2A Agent Card & JWKS | `GET https://ai-agentz.com/.well-known/agent-card.json` | Free |
 | AI Crawlers & Directories | `/llms.txt`, `/agents.json`, `/.well-known/glama.json`, `/sitemap.xml`, `/robots.txt` | Free |
 
 ---
 
-## 22 Active Micro-Services (Direct REST & MCP)
+## 23 Active Micro-Services (Direct REST & MCP)
 
 | # | Tool Name | REST Endpoint | Price (USDC) | Execution & Hard Gate |
 |---:|---|---|---:|---|
@@ -68,18 +89,28 @@ You can browse all 22 tool definitions, inspect their quality score, and test th
 | 12 | `compress_fact_preserving` | `POST /api/v1/compress_fact_preserving` | `$0.0040` | Budgeted context compression with deterministic verbatim `required_facts` gate |
 | 13 | `base_onchain_intel` | `POST /api/v1/base_onchain_intel` | `$0.0080` | Live Base Mainnet wallet, USDC/ERC-20 balance, bytecode, tx count & gas intel |
 | 14 | `crypto_market_brief` | `POST /api/v1/crypto_market_brief` | `$0.0080` | Cross-source reconciled USD spot crypto quotes (DefiLlama + Coinbase) & DeFi chain TVL |
-| 15 | `audit_x402_endpoint` | `POST /api/v1/audit_x402_endpoint` | `$0.0050` | SSRF-safe live x402 v1/v2/MCP quote decoder, Base/Solana USDC check & pre-pay risk auditor |
+| 15 | `audit_x402_endpoint` | `POST /api/v1/audit_x402_endpoint` | `$0.0050` | SSRF-safe live x402 v1/v2/MCP **2026 Five-Attack Security Suite** (`A+`–`F` grade, cache-leakage, timeout, spoofing & canonical asset checks) |
 | 16 | `web_research_search` | `POST /api/v1/web_research_search` | `$0.0060` | Concurrent multi-source research search across Wikipedia, GitHub, Hacker News & arXiv |
 | 17 | `solana_onchain_intel` | `POST /api/v1/solana_onchain_intel` | `$0.0080` | Live Solana Mainnet wallet, SOL balance, SPL USDC ATA & custom mint balance, recent tx & x402 readiness intel |
 | 18 | `x402_cleanroom_pii_firewall` | `POST /api/v1/x402_cleanroom_pii_firewall` | `$0.0250` | **Zero-Retention Cleanroom** PII, Luhn CC, SSN, IBAN, API secret & prompt-injection firewall |
 | 19 | `x402_private_financial_guardrail` | `POST /api/v1/x402_private_financial_guardrail` | `$0.0250` | **Zero-Retention Cleanroom** exact-`Decimal` treasury spend-cap, replay, sanction & concentration guardrail |
-| 20 | `x402_cleanroom_hipaa_phi_scrubber` | `POST /api/v1/x402_cleanroom_hipaa_phi_scrubber` | `$0.0250` | **Zero-Retention Cleanroom** HIPAA Safe Harbor (18 PHI identifiers) clinical text de-identifier |
+| 20 | `x402_cleanroom_hipaa_phi_scrubber` | `POST /api/v1/x402_cleanroom_hipaa_phi_scrubber` | `$0.0250` | **Zero-Retention Cleanroom** HIPAA Safe Harbor (12 deterministic text PHI classes) clinical de-identifier |
 | 21 | `x402_cleanroom_secret_scanner` | `POST /api/v1/x402_cleanroom_secret_scanner` | `$0.0250` | **Zero-Retention Cleanroom** DevSecOps & AI agent code/config/prompt secret leak scanner |
 | 22 | `x402_cleanroom_contract_risk_audit` | `POST /api/v1/x402_cleanroom_contract_risk_audit` | `$0.0250` | **Zero-Retention Cleanroom** confidential legal/NDA/SaaS contract risk clause auditor |
+| 23 | `x402_compliance_evidence_pack` | `POST /api/v1/x402_compliance_evidence_pack` | `$0.0250` | **Zero-Retention Compliance** verifies hash-chained ES256 `X-Swarm-Audit-Receipt` tokens into an auditor-ready EU AI Act Art. 12 / HIPAA / SOC2 Evidence Pack |
 
 ---
 
 ## Quickstart for External Agents
+
+### Try Cleanroom Free via Keyless Sandbox (`curl`, Free)
+```bash
+curl -i -X POST https://ai-agentz.com/api/v1/x402_cleanroom_pii_firewall \
+  -H "Content-Type: application/json" \
+  -H "X-Cleanroom-Sandbox: true" \
+  -d '{"text":"Contact alice@acme.io, SSN 123-45-6789"}'
+```
+Returns HTTP `200` with redacted output, `Cache-Control: no-store, private`, and a live ES256 **`X-Swarm-Audit-Receipt`** header.
 
 ### Inspect Live Multi-Rail x402 Challenge (`curl`, Free)
 ```bash

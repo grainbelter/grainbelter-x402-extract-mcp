@@ -28,6 +28,7 @@ CLEANROOM_TOOL_NAMES = frozenset(
         "x402_cleanroom_hipaa_phi_scrubber",
         "x402_cleanroom_secret_scanner",
         "x402_cleanroom_contract_risk_audit",
+        "x402_compliance_evidence_pack",
     }
 )
 
@@ -1049,4 +1050,220 @@ def run_cleanroom_contract_risk_audit(
     }
     ver = verify_payload(payload, CONTRACT_RISK_AUDIT_SCHEMA)
     return ToolExecutionResult(passed=ver.passed, tool_name=tool_name, data=ver.data if ver.passed else None, verification=ver)
+
+
+# ---------------------------------------------------------------------------
+# Tool #23: x402_compliance_evidence_pack (EU AI Act Art. 12 / HIPAA / SOC2)
+# ---------------------------------------------------------------------------
+
+COMPLIANCE_EVIDENCE_PACK_SCHEMA: dict[str, Any] = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+        "framework": {
+            "type": "string",
+            "enum": ["eu_ai_act_art12", "hipaa_safe_harbor", "soc2_privacy", "combined"],
+        },
+        "organization_id": {"type": ["string", "null"]},
+        "compliance_ready": {"type": "boolean"},
+        "zero_retention": {"type": "boolean", "const": True},
+        "receipt_count": {"type": "integer", "minimum": 1},
+        "valid_signature_count": {"type": "integer", "minimum": 0},
+        "strictly_hash_chained": {"type": "boolean"},
+        "all_zero_retention": {"type": "boolean"},
+        "all_policy_pass": {"type": "boolean"},
+        "chain_root_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "first_timestamp_utc": {"type": "string"},
+        "last_timestamp_utc": {"type": "string"},
+        "tools_audited": {"type": "array", "items": {"type": "string"}},
+        "networks": {"type": "array", "items": {"type": "string"}},
+        "controls_mapped": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "control_id": {"type": "string"},
+                    "requirement": {"type": "string"},
+                    "status": {"type": "string", "enum": ["SATISFIED", "PARTIAL", "FAILED"]},
+                },
+                "required": ["control_id", "requirement", "status"],
+                "additionalProperties": False,
+            },
+        },
+        "receipt_summaries": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "index": {"type": "integer", "minimum": 0},
+                    "receipt_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                    "signature_valid": {"type": "boolean"},
+                    "chain_link_valid": {"type": "boolean"},
+                    "tool": {"type": "string"},
+                    "network": {"type": "string"},
+                    "payment_scheme": {"type": "string"},
+                    "policy_verdict": {"type": "string"},
+                    "zero_retention": {"type": "boolean"},
+                    "timestamp_utc": {"type": "string"},
+                    "tx_hash": {"type": "string"},
+                },
+                "required": [
+                    "index",
+                    "receipt_sha256",
+                    "signature_valid",
+                    "chain_link_valid",
+                    "tool",
+                    "network",
+                    "payment_scheme",
+                    "policy_verdict",
+                    "zero_retention",
+                    "timestamp_utc",
+                    "tx_hash",
+                ],
+                "additionalProperties": False,
+            },
+        },
+        "verification_errors": {"type": "array", "items": {"type": "string"}},
+        "evidence_bundle_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    },
+    "required": [
+        "framework",
+        "organization_id",
+        "compliance_ready",
+        "zero_retention",
+        "receipt_count",
+        "valid_signature_count",
+        "strictly_hash_chained",
+        "all_zero_retention",
+        "all_policy_pass",
+        "chain_root_sha256",
+        "first_timestamp_utc",
+        "last_timestamp_utc",
+        "tools_audited",
+        "networks",
+        "controls_mapped",
+        "receipt_summaries",
+        "verification_errors",
+        "evidence_bundle_sha256",
+    ],
+    "additionalProperties": False,
+}
+
+
+def run_cleanroom_compliance_evidence_pack(
+    *,
+    receipts: list[str],
+    framework: str = "eu_ai_act_art12",
+    jwks: dict[str, Any] | None = None,
+    organization_id: str | None = None,
+) -> ToolExecutionResult:
+    """Verify hash-chained ES256 X-Swarm-Audit-Receipt tokens into an auditor-ready EU AI Act / HIPAA pack."""
+    tool_name = "x402_compliance_evidence_pack"
+    if not isinstance(receipts, list) or not (1 <= len(receipts) <= 200):
+        return _fail(
+            tool_name,
+            "items",
+            "receipts",
+            "Parameter 'receipts' must be a list of 1 to 200 compact ES256 X-Swarm-Audit-Receipt JWS tokens.",
+        )
+    fw = str(framework or "eu_ai_act_art12").strip().lower()
+    if fw not in ("eu_ai_act_art12", "hipaa_safe_harbor", "soc2_privacy", "combined"):
+        return _fail(
+            tool_name,
+            "enum",
+            "framework",
+            "Parameter 'framework' must be 'eu_ai_act_art12', 'hipaa_safe_harbor', 'soc2_privacy', or 'combined'.",
+        )
+
+    resolved_jwks = jwks
+    if resolved_jwks is None:
+        from server.agent_card import load_or_create_signing_key, public_key_to_jwk
+
+        priv, kid = load_or_create_signing_key()
+        resolved_jwks = {"keys": [public_key_to_jwk(priv.public_key(), key_id=kid)]}
+
+    from server.audit_receipt import verify_audit_receipt_chain
+
+    chain = verify_audit_receipt_chain(receipts, jwks=resolved_jwks)
+    all_sigs_valid = chain["valid_signature_count"] == chain["receipt_count"]
+    strict_chain = bool(chain["strictly_hash_chained"])
+    all_zr = bool(chain["all_zero_retention"])
+    all_pass = bool(chain["all_policy_pass"])
+
+    controls: list[dict[str, str]] = []
+    if fw in ("eu_ai_act_art12", "combined"):
+        controls.append(
+            {
+                "control_id": "EU-AI-ACT-ART-12",
+                "requirement": "Tamper-evident automatic event logging with cryptographic non-repudiation",
+                "status": "SATISFIED" if (all_sigs_valid and strict_chain) else ("PARTIAL" if all_sigs_valid else "FAILED"),
+            }
+        )
+        controls.append(
+            {
+                "control_id": "EU-AI-ACT-ART-19",
+                "requirement": "Verifiable log integrity & deterministic input/output policy traceability",
+                "status": "SATISFIED" if (all_sigs_valid and all_pass) else "FAILED",
+            }
+        )
+    if fw in ("hipaa_safe_harbor", "combined"):
+        controls.append(
+            {
+                "control_id": "HIPAA-164.514(b)(2)",
+                "requirement": "Zero-retention Safe Harbor PHI de-identification without server-side PHI persistence",
+                "status": "SATISFIED" if (all_sigs_valid and all_zr and all_pass) else "FAILED",
+            }
+        )
+    if fw in ("soc2_privacy", "combined"):
+        controls.append(
+            {
+                "control_id": "SOC2-CC6.1-P4.2",
+                "requirement": "Data minimization, deterministic guardrail enforcement, and verifiable audit trail",
+                "status": "SATISFIED" if (all_sigs_valid and all_zr and all_pass) else ("PARTIAL" if all_sigs_valid else "FAILED"),
+            }
+        )
+
+    compliance_ready = all_sigs_valid and all_pass and (all_zr if fw in ("hipaa_safe_harbor", "combined") else True)
+    org_clean = str(organization_id).strip()[:120] if organization_id else None
+
+    bundle_hash = hashlib.sha256(
+        json.dumps(
+            {
+                "framework": fw,
+                "organization_id": org_clean,
+                "chain_root_sha256": chain["chain_root_sha256"],
+                "valid_signature_count": chain["valid_signature_count"],
+                "receipt_count": chain["receipt_count"],
+                "strictly_hash_chained": strict_chain,
+                "all_zero_retention": all_zr,
+                "all_policy_pass": all_pass,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+
+    payload = {
+        "framework": fw,
+        "organization_id": org_clean,
+        "compliance_ready": bool(compliance_ready),
+        "zero_retention": True,
+        "receipt_count": int(chain["receipt_count"]),
+        "valid_signature_count": int(chain["valid_signature_count"]),
+        "strictly_hash_chained": strict_chain,
+        "all_zero_retention": all_zr,
+        "all_policy_pass": all_pass,
+        "chain_root_sha256": str(chain["chain_root_sha256"]),
+        "first_timestamp_utc": str(chain["first_timestamp_utc"]),
+        "last_timestamp_utc": str(chain["last_timestamp_utc"]),
+        "tools_audited": list(chain["tools_audited"]),
+        "networks": list(chain["networks"]),
+        "controls_mapped": controls,
+        "receipt_summaries": list(chain["receipt_summaries"]),
+        "verification_errors": list(chain["verification_errors"]),
+        "evidence_bundle_sha256": bundle_hash,
+    }
+    ver = verify_payload(payload, COMPLIANCE_EVIDENCE_PACK_SCHEMA)
+    return ToolExecutionResult(passed=ver.passed, tool_name=tool_name, data=ver.data if ver.passed else None, verification=ver)
+
 

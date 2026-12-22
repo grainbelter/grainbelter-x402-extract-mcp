@@ -62,7 +62,7 @@ def test_stdio_transport_handshake_and_tools_list(tmp_path: Path) -> None:
         tools_resp = json.loads(tools_line)
         assert tools_resp["id"] == 2
         tools = tools_resp["result"]["tools"]
-        assert len(tools) == 22
+        assert len(tools) == 23
         tool_names = {t["name"] for t in tools}
         assert "extract_structured_json" in tool_names
         assert "firewall_payload" in tool_names

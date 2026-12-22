@@ -30,8 +30,14 @@ from server.agent_card import (
 )
 
 AUDIT_RECEIPT_HEADER_NAME = "X-Swarm-Audit-Receipt"
-AUDIT_RECEIPT_VERSION = "1.0"
+PREV_RECEIPT_HEADER_NAME = "X-Swarm-Prev-Receipt"
+AUDIT_RECEIPT_VERSION = "1.1"
 AUDIT_RECEIPT_JWS_TYP = "x402-audit+jwt"
+
+
+def compute_receipt_chain_digest(jws_token: str) -> str:
+    """Compute canonical SHA-256 hex digest of a compact JWS receipt for hash-chaining."""
+    return hashlib.sha256((jws_token or "").strip().encode("ascii")).hexdigest()
 
 
 def sha256_canonical_hex(value: Any) -> str:
@@ -59,11 +65,12 @@ def build_audit_receipt_payload(
     policy_verdict: str = "PASS",
     zero_retention: bool = False,
     tx_hash: str = "",
+    prev_receipt_sha256: str | None = None,
     timestamp_utc: str | None = None,
 ) -> dict[str, Any]:
     """Construct the deterministic semantic-intent audit receipt claims dictionary."""
     ts_iso = timestamp_utc or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return {
+    payload: dict[str, Any] = {
         "receipt_version": AUDIT_RECEIPT_VERSION,
         "tool": str(tool),
         "network": str(network),
@@ -76,6 +83,9 @@ def build_audit_receipt_payload(
         "timestamp_utc": ts_iso,
         "tx_hash": str(tx_hash or ""),
     }
+    if prev_receipt_sha256 and str(prev_receipt_sha256).strip():
+        payload["prev_receipt_sha256"] = str(prev_receipt_sha256).strip().lower()
+    return payload
 
 
 def sign_audit_receipt(
@@ -168,3 +178,125 @@ def verify_audit_receipt(
         return False, None, f"ES256 verification error: {exc}"
 
     return True, payload, f"Verified X-Swarm-Audit-Receipt (kid={kid}, alg=ES256, jcs=RFC8785)."
+
+
+def verify_audit_receipt_chain(
+    receipts: list[str],
+    *,
+    public_jwk: dict[str, Any] | None = None,
+    public_key: ec.EllipticCurvePublicKey | None = None,
+    jwks: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Verify a chronological sequence of `X-Swarm-Audit-Receipt` JWS tokens and hash-chain links."""
+    summaries: list[dict[str, Any]] = []
+    errors: list[str] = []
+    valid_count = 0
+    strictly_chained = len(receipts) > 0
+    all_zero_retention = len(receipts) > 0
+    all_policy_pass = len(receipts) > 0
+    tools_seen: list[str] = []
+    networks_seen: list[str] = []
+    timestamps: list[str] = []
+
+    rolling = hashlib.sha256()
+    prev_digest: str | None = None
+
+    for idx, raw_tok in enumerate(receipts):
+        tok = str(raw_tok or "").strip()
+        tok_digest = compute_receipt_chain_digest(tok)
+        rolling.update(tok_digest.encode("ascii"))
+
+        ok, claims, msg = verify_audit_receipt(
+            tok,
+            public_jwk=public_jwk,
+            public_key=public_key,
+            jwks=jwks,
+        )
+        if not ok or not isinstance(claims, dict):
+            strictly_chained = False
+            all_zero_retention = False
+            all_policy_pass = False
+            errors.append(f"receipt[{idx}]: {msg}")
+            summaries.append(
+                {
+                    "index": idx,
+                    "receipt_sha256": tok_digest,
+                    "signature_valid": False,
+                    "chain_link_valid": False,
+                    "tool": "unknown",
+                    "network": "unknown",
+                    "payment_scheme": "unknown",
+                    "policy_verdict": "INVALID",
+                    "zero_retention": False,
+                    "timestamp_utc": "",
+                    "tx_hash": "",
+                }
+            )
+            prev_digest = tok_digest
+            continue
+
+        valid_count += 1
+        claimed_prev = str(claims.get("prev_receipt_sha256") or "").strip().lower() or None
+        if idx == 0:
+            link_ok = True
+        else:
+            if claimed_prev is not None:
+                link_ok = claimed_prev == prev_digest
+                if not link_ok:
+                    errors.append(
+                        f"receipt[{idx}]: broken prev_receipt_sha256 link "
+                        f"(expected {prev_digest}, got {claimed_prev})."
+                    )
+            else:
+                link_ok = False
+        if not link_ok:
+            strictly_chained = False
+
+        zr = bool(claims.get("zero_retention") is True)
+        pv = str(claims.get("policy_verdict") or "")
+        if not zr:
+            all_zero_retention = False
+        if pv != "PASS":
+            all_policy_pass = False
+
+        tool_name = str(claims.get("tool") or "")
+        net = str(claims.get("network") or "")
+        ts = str(claims.get("timestamp_utc") or "")
+        if tool_name and tool_name not in tools_seen:
+            tools_seen.append(tool_name)
+        if net and net not in networks_seen:
+            networks_seen.append(net)
+        if ts:
+            timestamps.append(ts)
+
+        summaries.append(
+            {
+                "index": idx,
+                "receipt_sha256": tok_digest,
+                "signature_valid": True,
+                "chain_link_valid": link_ok,
+                "tool": tool_name,
+                "network": net,
+                "payment_scheme": str(claims.get("payment_scheme") or "exact"),
+                "policy_verdict": pv,
+                "zero_retention": zr,
+                "timestamp_utc": ts,
+                "tx_hash": str(claims.get("tx_hash") or ""),
+            }
+        )
+        prev_digest = tok_digest
+
+    return {
+        "receipt_count": len(receipts),
+        "valid_signature_count": valid_count,
+        "strictly_hash_chained": strictly_chained,
+        "all_zero_retention": all_zero_retention,
+        "all_policy_pass": all_policy_pass,
+        "chain_root_sha256": rolling.hexdigest(),
+        "first_timestamp_utc": timestamps[0] if timestamps else "",
+        "last_timestamp_utc": timestamps[-1] if timestamps else "",
+        "tools_audited": tools_seen,
+        "networks": networks_seen,
+        "receipt_summaries": summaries,
+        "verification_errors": errors,
+    }

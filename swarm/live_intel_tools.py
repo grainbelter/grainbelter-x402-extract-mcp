@@ -528,6 +528,29 @@ AUDIT_X402_OUTPUT_SCHEMA: dict[str, Any] = {
         "bazaar_schema_valid": {"type": ["boolean", "null"]},
         "can_pay": {"type": "boolean"},
         "risk_flags": {"type": "array", "items": {"type": "string"}},
+        "security_score": {"type": "integer", "minimum": 0, "maximum": 100},
+        "security_grade": {"type": "string", "enum": ["A+", "A", "B", "C", "D", "F"]},
+        "cache_control_safe": {"type": "boolean"},
+        "cors_headers_exposed": {"type": "boolean"},
+        "has_expiry_timeout": {"type": "boolean"},
+        "five_attack_checks": {
+            "type": "object",
+            "properties": {
+                "cache_leakage_mitigated": {"type": "boolean"},
+                "unpaid_spoof_absent": {"type": "boolean"},
+                "bounded_settlement_timeout": {"type": "boolean"},
+                "canonical_asset_and_payee": {"type": "boolean"},
+                "transport_tls_enforced": {"type": "boolean"},
+            },
+            "required": [
+                "cache_leakage_mitigated",
+                "unpaid_spoof_absent",
+                "bounded_settlement_timeout",
+                "canonical_asset_and_payee",
+                "transport_tls_enforced",
+            ],
+            "additionalProperties": False,
+        },
     },
     "required": [
         "url",
@@ -545,6 +568,12 @@ AUDIT_X402_OUTPUT_SCHEMA: dict[str, Any] = {
         "bazaar_schema_valid",
         "can_pay",
         "risk_flags",
+        "security_score",
+        "security_grade",
+        "cache_control_safe",
+        "cors_headers_exposed",
+        "has_expiry_timeout",
+        "five_attack_checks",
     ],
     "additionalProperties": False,
 }
@@ -574,7 +603,7 @@ async def run_audit_x402_endpoint(
     extractor: StructuredExtractor | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> ToolExecutionResult:
-    """SSRF-safe live pre-payment x402 v1/v2/MCP endpoint quote decoder and risk auditor."""
+    """SSRF-safe live pre-payment x402 v1/v2/MCP endpoint quote decoder and 2026 Five-Attack security auditor."""
     tool_name = "audit_x402_endpoint"
     raw_url = str(url or "").strip()
     if not raw_url:
@@ -627,10 +656,20 @@ async def run_audit_x402_endpoint(
 
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         risk_flags: list[str] = []
-        if not validated_url.lower().startswith("https://"):
+        tls_enforced = validated_url.lower().startswith("https://")
+        if not tls_enforced:
             risk_flags.append("insecure_http_scheme")
         if 300 <= resp.status_code < 400:
             risk_flags.append("unfollowed_redirect")
+
+        # 2026 Five Attacks on x402: Check CDN/proxy cache-leakage defense & CORS header exposure
+        cc_header = (resp.headers.get("cache-control") or "").lower()
+        cache_control_safe = ("no-store" in cc_header) or ("private" in cc_header and "no-cache" in cc_header)
+        if not cache_control_safe:
+            risk_flags.append("missing_cache_control_no_store")
+
+        expose_hdrs = (resp.headers.get("access-control-expose-headers") or "").lower()
+        cors_headers_exposed = ("payment-required" in expose_hdrs) or ("*" in expose_hdrs)
 
         # Extract x402 envelope from PAYMENT-REQUIRED header, 402 JSON body, or MCP JSON-RPC structuredContent
         envelope: dict[str, Any] | None = None
@@ -656,7 +695,10 @@ async def run_audit_x402_endpoint(
                     envelope = sc
 
         # Check fake payment-response on unpaid probe (Lumiere anti-spoofing rule)
-        if resp.headers.get("payment-response") or resp.headers.get("x-payment-response"):
+        unpaid_spoof_absent = not bool(
+            resp.headers.get("payment-response") or resp.headers.get("x-payment-response")
+        )
+        if not unpaid_spoof_absent:
             risk_flags.append("unpaid_probe_returned_payment_response")
 
         accepts = envelope.get("accepts") if isinstance(envelope, dict) else None
@@ -672,6 +714,7 @@ async def run_audit_x402_endpoint(
         price_usd: float | None = None
         canonical_base_usdc = False
         bazaar_valid: bool | None = None
+        has_expiry_timeout = False
 
         if is_x402 and isinstance(envelope, dict) and isinstance(first_acc, dict):
             raw_v = envelope.get("x402Version", first_acc.get("x402Version", 2))
@@ -680,6 +723,12 @@ async def run_audit_x402_endpoint(
             network = str(first_acc.get("network") or "") or None
             asset = str(first_acc.get("asset") or "") or None
             pay_to = str(first_acc.get("payTo") or "") or None
+            raw_timeout = first_acc.get("maxTimeoutSeconds")
+            if isinstance(raw_timeout, int) and 1 <= raw_timeout <= 3600:
+                has_expiry_timeout = True
+            else:
+                risk_flags.append("unbounded_or_missing_timeout")
+
             raw_amt = first_acc.get("amount") if first_acc.get("amount") is not None else first_acc.get("maxAmountRequired")
             if raw_amt is not None:
                 amount_atomic = str(raw_amt)
@@ -740,6 +789,50 @@ async def run_audit_x402_endpoint(
         }
         can_pay = bool(is_x402) and not any(f in blocking_flags for f in risk_flags)
 
+        canonical_asset_and_payee = bool(is_x402) and not any(
+            f in risk_flags
+            for f in ("invalid_evm_pay_to", "non_canonical_base_asset", "non_positive_amount", "missing_amount")
+        )
+        five_attack_checks = {
+            "cache_leakage_mitigated": cache_control_safe,
+            "unpaid_spoof_absent": unpaid_spoof_absent,
+            "bounded_settlement_timeout": has_expiry_timeout,
+            "canonical_asset_and_payee": canonical_asset_and_payee,
+            "transport_tls_enforced": tls_enforced,
+        }
+
+        score = 100
+        if not is_x402:
+            score -= 55
+        if not tls_enforced:
+            score -= 20
+        if not cache_control_safe:
+            score -= 15
+        if not unpaid_spoof_absent:
+            score -= 30
+        if not has_expiry_timeout:
+            score -= 10
+        if not canonical_asset_and_payee:
+            score -= 25
+        if not cors_headers_exposed:
+            score -= 5
+        if bazaar_valid is False:
+            score -= 5
+        score = max(0, min(100, score))
+
+        if score >= 95:
+            grade = "A+"
+        elif score >= 85:
+            grade = "A"
+        elif score >= 75:
+            grade = "B"
+        elif score >= 60:
+            grade = "C"
+        elif score >= 45:
+            grade = "D"
+        else:
+            grade = "F"
+
         payload = {
             "url": validated_url,
             "http_status": int(resp.status_code),
@@ -756,6 +849,12 @@ async def run_audit_x402_endpoint(
             "bazaar_schema_valid": bazaar_valid,
             "can_pay": can_pay,
             "risk_flags": risk_flags,
+            "security_score": score,
+            "security_grade": grade,
+            "cache_control_safe": cache_control_safe,
+            "cors_headers_exposed": cors_headers_exposed,
+            "has_expiry_timeout": has_expiry_timeout,
+            "five_attack_checks": five_attack_checks,
         }
         ver = verify_payload(payload, AUDIT_X402_OUTPUT_SCHEMA)
         if not ver.passed or not isinstance(ver.data, dict):

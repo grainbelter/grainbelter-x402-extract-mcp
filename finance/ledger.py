@@ -3643,10 +3643,11 @@ class SwarmLedger:
         network: str,
         tx_hash: str,
         now: int | None = None,
-    ) -> None:
+    ) -> bool:
         """Record a paid Blind-x402 bucket mint and credit 60/30/10 treasury buckets atomically.
 
         Stores zero blinded messages and zero payer wallet linkage (`payer='blind_mint_anonymous'`).
+        Returns True if the batch_id was freshly recorded, False if already redeemed.
         """
         ts = int(now if now is not None else time.time())
         gross = int(gross_atomic_usdc)
@@ -3667,7 +3668,8 @@ class SwarmLedger:
                     ts,
                 ),
             )
-            if cur.rowcount == 1 and gross > 0:
+            inserted = cur.rowcount == 1
+            if inserted and gross > 0:
                 split = compute_treasury_split(gross)
                 for bucket_name, delta in (
                     ("operating_reinvestment", split.operating_reinvestment_atomic),
@@ -3713,6 +3715,7 @@ class SwarmLedger:
                         "blind_v1_rsa",
                     ),
                 )
+            return inserted
 
     def get_blind_x402_stats(self) -> dict[str, Any]:
         """Return aggregate Blind-x402 mint & redemption telemetry (zero privacy linkage)."""
