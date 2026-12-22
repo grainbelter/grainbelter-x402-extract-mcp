@@ -203,11 +203,18 @@ PLAYGROUND_JS = r"""(function (root) {
     };
   }
 
-  function finalizeToken(msgBytes, blindSigBytes, invR, pubN, kid) {
+  async function finalizeToken(msgBytes, blindSigBytes, invR, pubN, kid, pubE) {
     const kBytes = Math.floor((bitLength(pubN) + 7) / 8);
     if (blindSigBytes.length !== kBytes) throw new Error("Invalid blind signature length");
     const z = bytesToBigInt(blindSigBytes);
     const s = (z * invR) % pubN;
+    if (typeof pubE === "bigint") {
+      const em = await emsaPssEncodeDeterministic(msgBytes, bitLength(pubN) - 1);
+      const expected = bytesToBigInt(em);
+      if (modPow(s, pubE, pubN) !== expected) {
+        throw new Error("RFC 9474 unblinded signature verification failed against issuer RSA public key");
+      }
+    }
     const sigBytes = bigIntToBytes(s, kBytes);
     const kidBytes = new TextEncoder().encode(kid);
     return (
@@ -244,10 +251,14 @@ PLAYGROUND_JS = r"""(function (root) {
   let loadedBlindTokens = [];
 
   try {
-    const saved = sessionStorage.getItem("ai_agentz_blind_tokens");
+    const saved =
+      localStorage.getItem("ai_agentz_blind_tokens") ||
+      sessionStorage.getItem("ai_agentz_blind_tokens");
     if (saved) {
       const parsed = JSON.parse(saved);
-      if (Array.isArray(parsed)) loadedBlindTokens = parsed.filter((t) => typeof t === "string" && t.startsWith(BLIND_TOKEN_PREFIX));
+      if (Array.isArray(parsed)) {
+        loadedBlindTokens = parsed.filter((t) => typeof t === "string" && t.startsWith(BLIND_TOKEN_PREFIX));
+      }
     }
   } catch (_e) {
     loadedBlindTokens = [];
@@ -255,7 +266,8 @@ PLAYGROUND_JS = r"""(function (root) {
 
   function persistBlindTokens() {
     try {
-      sessionStorage.setItem("ai_agentz_blind_tokens", JSON.stringify(loadedBlindTokens));
+      localStorage.setItem("ai_agentz_blind_tokens", JSON.stringify(loadedBlindTokens));
+      sessionStorage.removeItem("ai_agentz_blind_tokens");
     } catch (_e) {}
   }
 
@@ -265,16 +277,33 @@ PLAYGROUND_JS = r"""(function (root) {
     }
     const parts = jws.trim().split(".");
     if (parts.length !== 3) return { ok: false, reason: "Malformed JWS" };
-    const header = JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[0])));
-    const payload = JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[1])));
+    let header, payload;
+    try {
+      header = JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[0])));
+      payload = JSON.parse(new TextDecoder().decode(b64urlToBytes(parts[1])));
+    } catch (_e) {
+      return { ok: false, reason: "Invalid JWS JSON segments" };
+    }
+    if (!header || header.alg !== "ES256") {
+      return { ok: false, reason: "Unexpected JWS alg: " + String(header && header.alg), payload };
+    }
+    if (header.typ !== "x402-audit+jwt") {
+      return { ok: false, reason: "Unexpected JWS typ: " + String(header.typ), payload };
+    }
+    if (header.jcs !== "RFC8785") {
+      return { ok: false, reason: "Unexpected JWS jcs: " + String(header.jcs), payload };
+    }
+    if (!header.kid || typeof header.kid !== "string") {
+      return { ok: false, reason: "Missing JWS kid", payload };
+    }
     if (!cachedJwks) {
       const cardResp = await fetch("/.well-known/agent-card.json");
       if (!cardResp.ok) return { ok: false, reason: "JWKS fetch failed", payload };
       const card = await cardResp.json();
       cachedJwks = (card && card.jwks && card.jwks.keys) || [];
     }
-    const jwk = cachedJwks.find((k) => !header.kid || k.kid === header.kid) || cachedJwks[0];
-    if (!jwk) return { ok: false, reason: "No matching JWK", payload };
+    const jwk = cachedJwks.find((k) => k && k.kid === header.kid);
+    if (!jwk) return { ok: false, reason: "No matching JWK for kid=" + header.kid, payload };
     const pubKey = await crypto.subtle.importKey(
       "jwk",
       jwk,
@@ -306,8 +335,33 @@ PLAYGROUND_JS = r"""(function (root) {
     const receiptJson = document.getElementById("pg-receipt-json");
     const chainBadge = document.getElementById("pg-chain-badge");
     const modeBadge = document.getElementById("pg-mode-badge");
+    const walletDlBtn = document.getElementById("pg-wallet-download");
+    const walletClearBtn = document.getElementById("pg-wallet-clear");
 
     if (!inputEl || !runBtn) return;
+
+    function downloadTokensJson(tokens, bucketId) {
+      const payload = {
+        issuer: window.location.origin,
+        protocol: "blind-x402",
+        rfc: "RFC 9474 / RFC 9578 (RSABSSA-SHA384-PSSZERO-Deterministic)",
+        bucket_id: bucketId,
+        denomination_usd: "0.0250",
+        minted_at_utc: new Date().toISOString(),
+        token_count: tokens.length,
+        usage: "Pass any token in header 'X-Blind-x402-Token: <token>' or CleanroomGuard(mode='blind', blind_tokens=tokens)",
+        tokens
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "ai-agentz-blind-tokens-" + bucketId + ".json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }
 
     function updateModeUi() {
       if (loadedBlindTokens.length > 0) {
@@ -315,14 +369,38 @@ PLAYGROUND_JS = r"""(function (root) {
           modeBadge.textContent = "Blind-x402 Wallet: " + loadedBlindTokens.length + " tokens ready";
           modeBadge.className = "badge ok";
         }
+        if (walletDlBtn) walletDlBtn.style.display = "inline-block";
+        if (walletClearBtn) walletClearBtn.style.display = "inline-block";
         runBtn.textContent = "Run Cleanroom (Spend 1 Blind Token)";
       } else {
         if (modeBadge) {
           modeBadge.textContent = "Mode: Free Keyless Sandbox";
           modeBadge.className = "badge";
         }
+        if (walletDlBtn) walletDlBtn.style.display = "none";
+        if (walletClearBtn) walletClearBtn.style.display = "none";
         runBtn.textContent = "Run Cleanroom (Free Sandbox)";
       }
+    }
+
+    if (walletDlBtn) {
+      walletDlBtn.addEventListener("click", () => {
+        if (!loadedBlindTokens.length) return;
+        downloadTokensJson(loadedBlindTokens, "wallet-backup");
+        if (statusEl) statusEl.textContent = "Downloaded " + loadedBlindTokens.length + " remaining Blind-x402 tokens.";
+      });
+    }
+    if (walletClearBtn) {
+      walletClearBtn.addEventListener("click", () => {
+        if (!window.confirm("Clear " + loadedBlindTokens.length + " Blind-x402 tokens from browser storage? Make sure you downloaded your .json backup first.")) {
+          return;
+        }
+        loadedBlindTokens = [];
+        persistBlindTokens();
+        updateModeUi();
+        updateByteCount();
+        if (statusEl) statusEl.textContent = "Cleared browser Blind-x402 wallet.";
+      });
     }
 
     function updateByteCount() {
@@ -405,8 +483,28 @@ PLAYGROUND_JS = r"""(function (root) {
         }
 
         if (resp.status === 402) {
-          statusEl.textContent =
-            "Free daily sandbox limit reached (or payload > 2KB) — purchase a $1 Blind-x402 pack below or attach x402 PAYMENT-SIGNATURE.";
+          if (usingBlind) {
+            const errMsg = String((data && data.error) || "Blind-x402 token rejected");
+            const lowerErr = errMsg.toLowerCase();
+            if (
+              lowerErr.includes("already redeemed") ||
+              lowerErr.includes("rejected") ||
+              lowerErr.includes("invalid") ||
+              lowerErr.includes("malformed")
+            ) {
+              loadedBlindTokens.shift();
+              persistBlindTokens();
+              updateModeUi();
+              updateByteCount();
+              statusEl.textContent =
+                "Skipped already-spent/invalid Blind-x402 token (" + loadedBlindTokens.length + " left) — click Run again to use next token.";
+            } else {
+              statusEl.textContent = "Blind-x402 payment error: " + errMsg;
+            }
+          } else {
+            statusEl.textContent =
+              "Free daily sandbox limit reached (or payload > 2KB) — purchase a $1 Blind-x402 pack below or attach x402 PAYMENT-SIGNATURE.";
+          }
           outputEl.textContent = JSON.stringify(data, null, 2);
           return;
         }
@@ -483,9 +581,11 @@ PLAYGROUND_JS = r"""(function (root) {
     const redeemSessionEl = document.getElementById("fiat-redeem-session");
     const redeemBucketSel = document.getElementById("fiat-redeem-bucket");
     const redeemBtn = document.getElementById("fiat-redeem-btn");
+    const redeemDlBtn = document.getElementById("fiat-redeem-download");
     const redeemCopyBtn = document.getElementById("fiat-redeem-copy");
     const redeemStatus = document.getElementById("fiat-redeem-status");
     let lastMintedTokens = [];
+    let lastMintedBucket = returnedBucket;
 
     if (returnedSession && redeemBanner && redeemSessionEl) {
       redeemSessionEl.textContent = returnedSession;
@@ -493,29 +593,6 @@ PLAYGROUND_JS = r"""(function (root) {
         redeemBucketSel.value = returnedBucket;
       }
       redeemBanner.style.display = "block";
-    }
-
-    function downloadTokensJson(tokens, bucketId) {
-      const payload = {
-        issuer: window.location.origin,
-        protocol: "blind-x402",
-        rfc: "RFC 9474 / RFC 9578 (RSABSSA-SHA384-PSSZERO-Deterministic)",
-        bucket_id: bucketId,
-        denomination_usd: "0.0250",
-        minted_at_utc: new Date().toISOString(),
-        token_count: tokens.length,
-        usage: "Pass any token in header 'X-Blind-x402-Token: <token>' or CleanroomGuard(mode='blind', blind_tokens=tokens)",
-        tokens
-      };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "ai-agentz-blind-tokens-" + bucketId + ".json";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
     }
 
     if (redeemBtn && returnedSession) {
@@ -567,25 +644,38 @@ PLAYGROUND_JS = r"""(function (root) {
           const minted = [];
           for (let i = 0; i < mintData.blind_signatures.length; i++) {
             const sigBytes = b64urlToBytes(mintData.blind_signatures[i]);
-            minted.push(finalizeToken(states[i].nonce, sigBytes, states[i].invR, pubN, kid));
+            minted.push(await finalizeToken(states[i].nonce, sigBytes, states[i].invR, pubN, kid, pubE));
           }
           lastMintedTokens = minted;
+          lastMintedBucket = bucketId;
           loadedBlindTokens = loadedBlindTokens.concat(minted);
           persistBlindTokens();
           updateModeUi();
           updateByteCount();
           downloadTokensJson(minted, bucketId);
+          try {
+            window.history.replaceState({}, "", window.location.pathname);
+          } catch (_e) {}
 
+          if (redeemDlBtn) redeemDlBtn.style.display = "inline-block";
           if (redeemCopyBtn) redeemCopyBtn.style.display = "inline-block";
           if (redeemStatus) {
             redeemStatus.textContent =
-              "Minted & downloaded " + minted.length + " unlinkable Blind-x402 tokens! Also loaded into Playground above (zero card-to-call linkage).";
+              "Minted & verified " + minted.length + " unlinkable Blind-x402 tokens! Saved in localStorage & loaded into Playground (click 'Download Tokens (.json)' if your browser blocked auto-download).";
           }
         } catch (err) {
           if (redeemStatus) redeemStatus.textContent = "Mint error: " + String(err.message || err);
         } finally {
           redeemBtn.disabled = false;
         }
+      });
+    }
+
+    if (redeemDlBtn) {
+      redeemDlBtn.addEventListener("click", () => {
+        if (!lastMintedTokens.length) return;
+        downloadTokensJson(lastMintedTokens, lastMintedBucket);
+        if (redeemStatus) redeemStatus.textContent = "Downloaded " + lastMintedTokens.length + " Blind-x402 tokens (.json).";
       });
     }
 
@@ -596,7 +686,7 @@ PLAYGROUND_JS = r"""(function (root) {
           await navigator.clipboard.writeText(JSON.stringify(lastMintedTokens, null, 2));
           if (redeemStatus) redeemStatus.textContent = "Copied " + lastMintedTokens.length + " Blind-x402 tokens to clipboard!";
         } catch (_e) {
-          if (redeemStatus) redeemStatus.textContent = "Clipboard unavailable — use the downloaded .json file.";
+          if (redeemStatus) redeemStatus.textContent = "Clipboard unavailable — click 'Download Tokens (.json)'.";
         }
       });
     }

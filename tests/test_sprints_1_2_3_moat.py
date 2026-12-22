@@ -136,31 +136,29 @@ def test_sprint1_ucp_erc8004_server_json_and_sandbox_trial(
         )
         assert r_non.status_code == 402
 
-        # Tool #23: Verify the hash-chained sandbox receipts into an EU AI Act Art. 12 + HIPAA Evidence Pack!
+        # Tool #23: Sandbox receipts verify signatures & hash-chain, but sandbox trials are NOT production compliance_ready!
         from swarm.cleanroom_tools import run_cleanroom_compliance_evidence_pack
 
-        pack = run_cleanroom_compliance_evidence_pack(
+        pack_sb = run_cleanroom_compliance_evidence_pack(
             receipts=[rec1, rec2],
             framework="combined",
-            jwks=card["jwks"],
             organization_id="acme-health-ai",
         )
-        assert pack.passed, pack.verification.errors
-        assert pack.data["compliance_ready"] is True
-        assert pack.data["strictly_hash_chained"] is True
-        assert pack.data["all_zero_retention"] is True
-        assert pack.data["all_policy_pass"] is True
-        assert pack.data["valid_signature_count"] == 2
-        assert all(c["status"] == "SATISFIED" for c in pack.data["controls_mapped"])
+        assert pack_sb.passed, pack_sb.verification.errors
+        assert pack_sb.data["issuer_jwks_verified"] is True
+        assert pack_sb.data["strictly_hash_chained"] is True
+        assert pack_sb.data["valid_signature_count"] == 2
+        assert pack_sb.data["compliance_ready"] is False
+        assert any("sandbox:free_tier" in e for e in pack_sb.data["verification_errors"])
 
-        # Reversing receipt order breaks the hash chain -> EU-AI-ACT-ART-12 drops from SATISFIED
+        # Reversing receipt order breaks the hash chain -> strictly_hash_chained is False
         broken = run_cleanroom_compliance_evidence_pack(
             receipts=[rec2, rec1],
             framework="eu_ai_act_art12",
-            jwks=card["jwks"],
         )
         assert broken.passed
         assert broken.data["strictly_hash_chained"] is False
+        assert broken.data["compliance_ready"] is False
 
 
 @pytest.mark.anyio
@@ -253,6 +251,9 @@ def test_sprint3_stripe_fiat_to_blind_token_mint_and_replay_protection(
                 200,
                 json={
                     "id": "cs_test_a1b2c3d4e5f6",
+                    "status": "complete",
+                    "mode": "payment",
+                    "currency": "usd",
                     "payment_status": "paid",
                     "amount_total": 100,
                     "metadata": {"bucket_id": "bucket_1"},
@@ -301,7 +302,7 @@ def test_sprint3_stripe_fiat_to_blind_token_mint_and_replay_protection(
         )
         assert r_dup.status_code == 409
 
-        # 4. Unblind & spend the fiat-minted token on Tool #23 / Cleanroom PII Firewall!
+        # 4. Unblind & spend the fiat-minted token on Cleanroom PII Firewall + verify production Evidence Pack!
         sig_b64 = red_body["blind_signatures"][0]
         sig_bytes = base64.urlsafe_b64decode(sig_b64 + "=" * ((4 - len(sig_b64) % 4) % 4))
         tok = client_finalize_token(
@@ -316,9 +317,23 @@ def test_sprint3_stripe_fiat_to_blind_token_mint_and_replay_protection(
         assert "[REDACTED:EMAIL]" in r_spend.json()["data"]["redacted_text"]
         assert ledger.get_treasury_balances()["operating_reinvestment"] == 600_000
 
+        # Settled production receipt produces compliance_ready=True & issuer_jwks_verified=True!
+        from swarm.cleanroom_tools import run_cleanroom_compliance_evidence_pack
+
+        prod_rec = r_spend.headers[AUDIT_RECEIPT_HEADER_NAME]
+        prod_pack = run_cleanroom_compliance_evidence_pack(
+            receipts=[prod_rec],
+            framework="combined",
+            organization_id="fortune500-ai",
+        )
+        assert prod_pack.passed, prod_pack.verification.errors
+        assert prod_pack.data["compliance_ready"] is True
+        assert prod_pack.data["issuer_jwks_verified"] is True
+        assert all(c["status"] == "SATISFIED" for c in prod_pack.data["controls_mapped"])
+
 
 def test_browser_js_rfc9474_blind_unblind_interop_with_python(tmp_path: Path) -> None:
-    """Verify pure-JS RFC 9474 blind/unblind in /playground.js matches Python issuer & verifier byte-for-byte."""
+    """Verify pure-JS RFC 9474 blind/unblind (with local pubE self-check) in /playground.js matches Python."""
     import subprocess
     from server.blind_x402 import (
         blind_public_key_to_jwk,
@@ -359,16 +374,19 @@ def test_browser_js_rfc9474_blind_unblind_interop_with_python(tmp_path: Path) ->
     bsig_bytes = issuer_blind_sign(bm_bytes, priv)
     bsig_b64 = base64.urlsafe_b64encode(bsig_bytes).rstrip(b"=").decode("ascii")
 
-    # Step 3: Unblind & finalize token in Node 22 using PLAYGROUND_JS
+    # Step 3: Unblind & self-verify token in Node 22 using PLAYGROUND_JS
     unblind_script = f"""
     const pg = require({json.dumps(str(js_path))});
     const jwk = {json.dumps(jwk)};
-    const pubN = pg.bytesToBigInt(pg.b64urlToBytes(jwk.n));
-    const nonce = pg.b64urlToBytes({json.dumps(step1["nonce_b64"])});
-    const bsig = pg.b64urlToBytes({json.dumps(bsig_b64)});
-    const invR = BigInt({json.dumps(step1["inv_r"])});
-    const tok = pg.finalizeToken(nonce, bsig, invR, pubN, jwk.kid);
-    console.log(tok);
+    (async () => {{
+      const pubN = pg.bytesToBigInt(pg.b64urlToBytes(jwk.n));
+      const pubE = pg.bytesToBigInt(pg.b64urlToBytes(jwk.e));
+      const nonce = pg.b64urlToBytes({json.dumps(step1["nonce_b64"])});
+      const bsig = pg.b64urlToBytes({json.dumps(bsig_b64)});
+      const invR = BigInt({json.dumps(step1["inv_r"])});
+      const tok = await pg.finalizeToken(nonce, bsig, invR, pubN, jwk.kid, pubE);
+      console.log(tok);
+    }})();
     """
     token = subprocess.check_output(["node", "-e", unblind_script], text=True).strip()
 
@@ -377,4 +395,166 @@ def test_browser_js_rfc9474_blind_unblind_interop_with_python(tmp_path: Path) ->
     assert ok, err
     assert kid == jwk["kid"]
     assert len(nullifier_hash) == 64
+
+
+def test_triad_v21_adversarial_security_regressions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Adversarial regressions for P0/P1/P2 Triad v2.1.0 security & UX fixes."""
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from server.agent_card import public_key_to_jwk
+    from server.audit_receipt import build_audit_receipt_payload, sign_audit_receipt
+    from swarm.cleanroom_tools import (
+        run_cleanroom_compliance_evidence_pack,
+        run_cleanroom_hipaa_phi_scrubber,
+    )
+
+    def _bad_stripe_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/cs_non_usd_123456"):
+            return httpx.Response(
+                200,
+                json={
+                    "id": "cs_non_usd_123456",
+                    "status": "complete",
+                    "mode": "payment",
+                    "currency": "jpy",
+                    "payment_status": "paid",
+                    "amount_total": 100,
+                    "metadata": {"bucket_id": "bucket_1"},
+                },
+            )
+        if request.url.path.endswith("/cs_no_meta_123456"):
+            return httpx.Response(
+                200,
+                json={
+                    "id": "cs_no_meta_123456",
+                    "status": "complete",
+                    "mode": "payment",
+                    "currency": "usd",
+                    "payment_status": "paid",
+                    "amount_total": 100,
+                    "metadata": {},
+                },
+            )
+        return httpx.Response(404, json={"error": "not found"})
+
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_mock_key")
+    monkeypatch.setenv("X402_SANDBOX_DAILY_LIMIT", "1")
+    stripe_mock = httpx.AsyncClient(transport=httpx.MockTransport(_bad_stripe_handler))
+    app, _ledger = _make_app(tmp_path, monkeypatch, fetch_client=stripe_mock)
+
+    with TestClient(app) as client:
+        # 1. Cross-origin Stripe success_url / cancel_url hijack is rejected with 400
+        r_hijack = client.post(
+            "/api/v1/blind/mint/fiat-checkout",
+            json={"bucket_id": "bucket_25", "success_url": "https://evil.tld/steal?sid={CHECKOUT_SESSION_ID}"},
+        )
+        assert r_hijack.status_code == 400
+        assert "same origin" in r_hijack.json()["error"].lower()
+
+        # 2. Non-USD currency & missing metadata.bucket_id in fiat-redeem are rejected
+        disc = client.get("/.well-known/blind-x402.json").json()
+        pub_n, pub_e, _kid = jwk_to_blind_public_numbers(disc["jwks"]["keys"][0])
+        bm, _inv_r = client_blind_message(secrets.token_bytes(32), pub_n=pub_n, pub_e=pub_e)
+        bm_b64 = base64.urlsafe_b64encode(bm).rstrip(b"=").decode("ascii")
+
+        r_jpy = client.post(
+            "/api/v1/blind/mint/fiat-redeem",
+            json={"session_id": "cs_non_usd_123456", "bucket_id": "bucket_1", "blinded_messages": [bm_b64]},
+        )
+        assert r_jpy.status_code == 402
+        assert "usd" in r_jpy.json()["error"].lower()
+
+        r_nometa = client.post(
+            "/api/v1/blind/mint/fiat-redeem",
+            json={"session_id": "cs_no_meta_123456", "bucket_id": "bucket_1", "blinded_messages": [bm_b64]},
+        )
+        assert r_nometa.status_code == 400
+        assert "metadata.bucket_id" in r_nometa.json()["error"]
+
+        # 3. GET discovery on /api/v1/blind/mint and /fiat-checkout returns 200 JSON (no 404)
+        for path in ("/api/v1/blind/mint", "/api/v1/blind/mint/fiat-checkout", "/api/v1/blind/mint/fiat-redeem"):
+            r_get = client.get(path)
+            assert r_get.status_code == 200, path
+            assert r_get.json()["protocol"] == "blind-x402"
+
+        # 4. Rogue caller-supplied JWKS & duplicated receipts cannot mint compliance_ready=True
+        rogue_priv = ec.generate_private_key(ec.SECP256R1())
+        rogue_jwk = public_key_to_jwk(rogue_priv.public_key(), key_id="rogue-kid")
+        fake_rec = sign_audit_receipt(
+            build_audit_receipt_payload(
+                tool="x402_cleanroom_hipaa_phi_scrubber",
+                network="eip155:8453",
+                payment_scheme="exact",
+                schema_sha256="0" * 64,
+                input_sha256="1" * 64,
+                output_sha256="2" * 64,
+                policy_verdict="PASS",
+                zero_retention=True,
+                tx_hash="0xabc",
+            ),
+            rogue_priv,
+            key_id="rogue-kid",
+        )
+        laundered = run_cleanroom_compliance_evidence_pack(
+            receipts=[fake_rec, fake_rec],
+            framework="combined",
+            jwks={"keys": [rogue_jwk]},
+        )
+        assert laundered.passed
+        assert laundered.data["issuer_jwks_verified"] is False
+        assert laundered.data["compliance_ready"] is False
+        assert laundered.data["strictly_hash_chained"] is False
+        assert all(c["status"] == "FAILED" for c in laundered.data["controls_mapped"])
+
+        # 5. Sandbox IPv6 /64 rotation within same /48 shares daily quota + non-ASCII prev receipt never crashes
+        from server.audit_receipt import compute_receipt_chain_digest
+        from server.x402_middleware import X402PaymentMiddleware
+
+        assert len(compute_receipt_chain_digest("bad.nonascii.\u2603")) == 64
+        assert (
+            X402PaymentMiddleware._extract_prev_receipt_sha256(
+                {"headers": [(b"x-swarm-prev-receipt", b"bad.nonascii.\xff")]}
+            )
+            is None
+        )
+        r_v6_a = client.post(
+            "/api/v1/x402_cleanroom_pii_firewall",
+            headers={
+                "X-Cleanroom-Sandbox": "true",
+                "X-Real-IP": "2001:db8:abcd:0001::1",
+            },
+            json={"text": "Email test@acme.io"},
+        )
+        assert r_v6_a.status_code == 200
+        assert AUDIT_RECEIPT_HEADER_NAME in r_v6_a.headers
+
+        r_v6_b = client.post(
+            "/api/v1/x402_cleanroom_pii_firewall",
+            headers={
+                "X-Cleanroom-Sandbox": "true",
+                "X-Real-IP": "2001:db8:abcd:ffff::99",
+            },
+            json={"text": "Email test2@acme.io"},
+        )
+        assert r_v6_b.status_code == 402
+
+        # 6. REST 422 response carries Cache-Control: no-store, private
+        r_422 = client.post(
+            "/api/v1/x402_cleanroom_pii_firewall",
+            headers={"X-Cleanroom-Sandbox": "true", "X-Real-IP": "198.51.100.77"},
+            json={"wrong_field": "missing text"},
+        )
+        assert r_422.status_code == 422
+        assert "no-store" in (r_422.headers.get("cache-control") or "").lower()
+        assert AUDIT_RECEIPT_HEADER_NAME not in r_422.headers
+
+        # 7. HIPAA Safe Harbor aggregates ages >89 to 90+
+        hipaa = run_cleanroom_hipaa_phi_scrubber(
+            clinical_text="Patient age 94 (also noted as 92-year-old male) admitted."
+        )
+        assert hipaa.passed
+        assert "94" not in hipaa.data["deidentified_text"]
+        assert "92" not in hipaa.data["deidentified_text"]
+        assert "90+" in hipaa.data["deidentified_text"]
 

@@ -232,12 +232,12 @@ def test_cleanroom_sdk_blind_encrypted_roundtrip_chaining_and_helpers() -> None:
         assert r5.data["echo_tool"] == "x402_cleanroom_contract_risk_audit"
         assert r5.data["echo_input"]["contract_type"] == "nda"
 
-        # 6. build_evidence_pack sends accumulated receipt_chain
+        # 6. build_evidence_pack sends accumulated receipts matching server contract
         assert len(guard.receipt_chain) == 5
         r6 = guard.build_evidence_pack("eu_ai_act_art12")
         assert r6.data["echo_tool"] == "x402_compliance_evidence_pack"
         assert r6.data["echo_input"]["framework"] == "eu_ai_act_art12"
-        assert r6.data["echo_input"]["receipt_chain"] == guard.receipt_chain[:5]
+        assert r6.data["echo_input"]["receipts"] == guard.receipt_chain[:5]
         assert len(guard.receipt_chain) == 6
 
         # Exhausted queue raises RuntimeError

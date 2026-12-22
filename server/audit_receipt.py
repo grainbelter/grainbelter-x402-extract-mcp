@@ -37,7 +37,7 @@ AUDIT_RECEIPT_JWS_TYP = "x402-audit+jwt"
 
 def compute_receipt_chain_digest(jws_token: str) -> str:
     """Compute canonical SHA-256 hex digest of a compact JWS receipt for hash-chaining."""
-    return hashlib.sha256((jws_token or "").strip().encode("ascii")).hexdigest()
+    return hashlib.sha256((jws_token or "").strip().encode("utf-8")).hexdigest()
 
 
 def sha256_canonical_hex(value: Any) -> str:
@@ -200,11 +200,21 @@ def verify_audit_receipt_chain(
 
     rolling = hashlib.sha256()
     prev_digest: str | None = None
+    seen_digests: set[str] = set()
+    duplicate_receipt_count = 0
+    sandbox_receipt_count = 0
 
     for idx, raw_tok in enumerate(receipts):
         tok = str(raw_tok or "").strip()
         tok_digest = compute_receipt_chain_digest(tok)
         rolling.update(tok_digest.encode("ascii"))
+
+        is_duplicate = tok_digest in seen_digests
+        seen_digests.add(tok_digest)
+        if is_duplicate:
+            duplicate_receipt_count += 1
+            strictly_chained = False
+            errors.append(f"receipt[{idx}]: duplicate receipt detected (replay of earlier digest {tok_digest[:12]}...).")
 
         ok, claims, msg = verify_audit_receipt(
             tok,
@@ -238,11 +248,11 @@ def verify_audit_receipt_chain(
         valid_count += 1
         claimed_prev = str(claims.get("prev_receipt_sha256") or "").strip().lower() or None
         if idx == 0:
-            link_ok = True
+            link_ok = not is_duplicate
         else:
             if claimed_prev is not None:
-                link_ok = claimed_prev == prev_digest
-                if not link_ok:
+                link_ok = (not is_duplicate) and (claimed_prev == prev_digest)
+                if claimed_prev != prev_digest:
                     errors.append(
                         f"receipt[{idx}]: broken prev_receipt_sha256 link "
                         f"(expected {prev_digest}, got {claimed_prev})."
@@ -261,6 +271,9 @@ def verify_audit_receipt_chain(
 
         tool_name = str(claims.get("tool") or "")
         net = str(claims.get("network") or "")
+        scheme = str(claims.get("payment_scheme") or "exact")
+        if net.startswith("sandbox:") or scheme == "sandbox_trial":
+            sandbox_receipt_count += 1
         ts = str(claims.get("timestamp_utc") or "")
         if tool_name and tool_name not in tools_seen:
             tools_seen.append(tool_name)
@@ -277,7 +290,7 @@ def verify_audit_receipt_chain(
                 "chain_link_valid": link_ok,
                 "tool": tool_name,
                 "network": net,
-                "payment_scheme": str(claims.get("payment_scheme") or "exact"),
+                "payment_scheme": scheme,
                 "policy_verdict": pv,
                 "zero_retention": zr,
                 "timestamp_utc": ts,
@@ -289,6 +302,8 @@ def verify_audit_receipt_chain(
     return {
         "receipt_count": len(receipts),
         "valid_signature_count": valid_count,
+        "duplicate_receipt_count": duplicate_receipt_count,
+        "sandbox_receipt_count": sandbox_receipt_count,
         "strictly_hash_chained": strictly_chained,
         "all_zero_retention": all_zero_retention,
         "all_policy_pass": all_policy_pass,

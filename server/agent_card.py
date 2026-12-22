@@ -159,7 +159,28 @@ def load_or_create_signing_key(
                 pass
 
     jwk = public_key_to_jwk(key.public_key(), key_id=key_id)
+    if target_path is not None or pem_inline:
+        _set_active_issuer_jwk(jwk)
     return key, str(jwk["kid"])
+
+
+_ACTIVE_ISSUER_JWK: dict[str, Any] | None = None
+
+
+def _set_active_issuer_jwk(jwk: dict[str, Any]) -> None:
+    global _ACTIVE_ISSUER_JWK
+    _ACTIVE_ISSUER_JWK = copy.deepcopy(jwk)
+
+
+def get_active_issuer_jwk() -> dict[str, Any] | None:
+    """Return the active server's official ES256 public JWK, if loaded."""
+    if _ACTIVE_ISSUER_JWK is not None:
+        return copy.deepcopy(_ACTIVE_ISSUER_JWK)
+    bundle = load_or_create_signing_key()
+    if bundle is None:
+        return None
+    priv, kid = bundle
+    return public_key_to_jwk(priv.public_key(), key_id=kid)
 
 
 def sign_agent_card(

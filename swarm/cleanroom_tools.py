@@ -697,6 +697,23 @@ def run_cleanroom_hipaa_phi_scrubber(
 
     out = _DATE_RE.sub(_sub_date, out)
 
+    def _sub_age_over_89(m: re.Match[str]) -> str:
+        counts["dob_or_date"] += 1
+        prefix = m.group(1) or ""
+        suffix = m.group(2) or ""
+        return f"{prefix}90+{suffix}"
+
+    out = re.sub(
+        r"(?i)(\bage(?:d)?\s*[:=]?\s*)(?:9[0-9]|1[0-4][0-9])\b()",
+        _sub_age_over_89,
+        out,
+    )
+    out = re.sub(
+        r"(?i)()\b(?:9[0-9]|1[0-4][0-9])([\s-]*(?:year[\s-]*old|y/?o|yrs?\s*old)\b)",
+        _sub_age_over_89,
+        out,
+    )
+
     def _sub_zip(m: re.Match[str]) -> str:
         prefix = m.group(1) or ""
         z5 = m.group(2) or m.group(3) or ""
@@ -1124,12 +1141,14 @@ COMPLIANCE_EVIDENCE_PACK_SCHEMA: dict[str, Any] = {
             },
         },
         "verification_errors": {"type": "array", "items": {"type": "string"}},
+        "issuer_jwks_verified": {"type": "boolean"},
         "evidence_bundle_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     },
     "required": [
         "framework",
         "organization_id",
         "compliance_ready",
+        "issuer_jwks_verified",
         "zero_retention",
         "receipt_count",
         "valid_signature_count",
@@ -1175,20 +1194,50 @@ def run_cleanroom_compliance_evidence_pack(
             "Parameter 'framework' must be 'eu_ai_act_art12', 'hipaa_safe_harbor', 'soc2_privacy', or 'combined'.",
         )
 
-    resolved_jwks = jwks
-    if resolved_jwks is None:
-        from server.agent_card import load_or_create_signing_key, public_key_to_jwk
+    from server.agent_card import get_active_issuer_jwk
 
-        priv, kid = load_or_create_signing_key()
-        resolved_jwks = {"keys": [public_key_to_jwk(priv.public_key(), key_id=kid)]}
+    official_jwk = get_active_issuer_jwk()
+    official_jwks = {"keys": [official_jwk]} if isinstance(official_jwk, dict) else {"keys": []}
+
+    def _matches_official_jwk(cand: Any) -> bool:
+        if not isinstance(cand, dict) or not isinstance(official_jwk, dict):
+            return False
+        return all(cand.get(f) == official_jwk.get(f) for f in ("kty", "crv", "x", "y"))
+
+    if jwks is None:
+        resolved_jwks = official_jwks
+        using_untrusted_custom_jwks = False
+    else:
+        resolved_jwks = jwks
+        cand_keys = jwks.get("keys") if isinstance(jwks, dict) else None
+        using_untrusted_custom_jwks = not (
+            isinstance(cand_keys, list)
+            and len(cand_keys) > 0
+            and all(_matches_official_jwk(k) for k in cand_keys)
+        )
 
     from server.audit_receipt import verify_audit_receipt_chain
 
     chain = verify_audit_receipt_chain(receipts, jwks=resolved_jwks)
+    verification_errors = list(chain["verification_errors"])
+    duplicate_count = int(chain.get("duplicate_receipt_count", 0))
+    sandbox_count = int(chain.get("sandbox_receipt_count", 0))
+    issuer_jwks_verified = not using_untrusted_custom_jwks
+
+    if using_untrusted_custom_jwks:
+        verification_errors.append(
+            "Caller-supplied custom JWKS does not match this server's official issuer JWK; issuer-attested compliance_ready requires official server verification."
+        )
+    if sandbox_count > 0:
+        verification_errors.append(
+            f"Chain contains {sandbox_count} sandbox:free_tier trial receipt(s); production compliance_ready requires settled production receipts."
+        )
+
     all_sigs_valid = chain["valid_signature_count"] == chain["receipt_count"]
     strict_chain = bool(chain["strictly_hash_chained"])
     all_zr = bool(chain["all_zero_retention"])
     all_pass = bool(chain["all_policy_pass"])
+    trusted_production = issuer_jwks_verified and duplicate_count == 0 and sandbox_count == 0
 
     controls: list[dict[str, str]] = []
     if fw in ("eu_ai_act_art12", "combined"):
@@ -1196,14 +1245,18 @@ def run_cleanroom_compliance_evidence_pack(
             {
                 "control_id": "EU-AI-ACT-ART-12",
                 "requirement": "Tamper-evident automatic event logging with cryptographic non-repudiation",
-                "status": "SATISFIED" if (all_sigs_valid and strict_chain) else ("PARTIAL" if all_sigs_valid else "FAILED"),
+                "status": (
+                    "SATISFIED"
+                    if (trusted_production and all_sigs_valid and strict_chain)
+                    else ("PARTIAL" if (all_sigs_valid and issuer_jwks_verified) else "FAILED")
+                ),
             }
         )
         controls.append(
             {
                 "control_id": "EU-AI-ACT-ART-19",
                 "requirement": "Verifiable log integrity & deterministic input/output policy traceability",
-                "status": "SATISFIED" if (all_sigs_valid and all_pass) else "FAILED",
+                "status": "SATISFIED" if (trusted_production and all_sigs_valid and all_pass) else "FAILED",
             }
         )
     if fw in ("hipaa_safe_harbor", "combined"):
@@ -1211,7 +1264,7 @@ def run_cleanroom_compliance_evidence_pack(
             {
                 "control_id": "HIPAA-164.514(b)(2)",
                 "requirement": "Zero-retention Safe Harbor PHI de-identification without server-side PHI persistence",
-                "status": "SATISFIED" if (all_sigs_valid and all_zr and all_pass) else "FAILED",
+                "status": "SATISFIED" if (trusted_production and all_sigs_valid and all_zr and all_pass) else "FAILED",
             }
         )
     if fw in ("soc2_privacy", "combined"):
@@ -1219,11 +1272,23 @@ def run_cleanroom_compliance_evidence_pack(
             {
                 "control_id": "SOC2-CC6.1-P4.2",
                 "requirement": "Data minimization, deterministic guardrail enforcement, and verifiable audit trail",
-                "status": "SATISFIED" if (all_sigs_valid and all_zr and all_pass) else ("PARTIAL" if all_sigs_valid else "FAILED"),
+                "status": (
+                    "SATISFIED"
+                    if (trusted_production and all_sigs_valid and all_zr and all_pass)
+                    else ("PARTIAL" if (all_sigs_valid and issuer_jwks_verified) else "FAILED")
+                ),
             }
         )
 
-    compliance_ready = all_sigs_valid and all_pass and (all_zr if fw in ("hipaa_safe_harbor", "combined") else True)
+    requires_strict_chain = fw in ("eu_ai_act_art12", "combined")
+    requires_zero_retention = fw in ("hipaa_safe_harbor", "soc2_privacy", "combined")
+    compliance_ready = (
+        trusted_production
+        and all_sigs_valid
+        and all_pass
+        and (strict_chain if requires_strict_chain else True)
+        and (all_zr if requires_zero_retention else True)
+    )
     org_clean = str(organization_id).strip()[:120] if organization_id else None
 
     bundle_hash = hashlib.sha256(
@@ -1231,6 +1296,8 @@ def run_cleanroom_compliance_evidence_pack(
             {
                 "framework": fw,
                 "organization_id": org_clean,
+                "issuer_jwks_verified": issuer_jwks_verified,
+                "compliance_ready": bool(compliance_ready),
                 "chain_root_sha256": chain["chain_root_sha256"],
                 "valid_signature_count": chain["valid_signature_count"],
                 "receipt_count": chain["receipt_count"],
@@ -1247,6 +1314,7 @@ def run_cleanroom_compliance_evidence_pack(
         "framework": fw,
         "organization_id": org_clean,
         "compliance_ready": bool(compliance_ready),
+        "issuer_jwks_verified": issuer_jwks_verified,
         "zero_retention": True,
         "receipt_count": int(chain["receipt_count"]),
         "valid_signature_count": int(chain["valid_signature_count"]),
@@ -1260,7 +1328,7 @@ def run_cleanroom_compliance_evidence_pack(
         "networks": list(chain["networks"]),
         "controls_mapped": controls,
         "receipt_summaries": list(chain["receipt_summaries"]),
-        "verification_errors": list(chain["verification_errors"]),
+        "verification_errors": verification_errors,
         "evidence_bundle_sha256": bundle_hash,
     }
     ver = verify_payload(payload, COMPLIANCE_EVIDENCE_PACK_SCHEMA)

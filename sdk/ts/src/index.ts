@@ -580,13 +580,15 @@ export class CleanroomGuard {
     }
 
     const headers: Record<string, string> = { "Content-Type": "application/json" };
+    let usedBlindToken: string | null = null;
     if (this.mode === "sandbox") {
       headers[SANDBOX_HEADER] = "true";
     } else if (this.mode === "blind") {
-      const token = this.blindTokens.shift();
+      const token = this.blindTokens[0];
       if (!token) {
         throw new Error("No blind tokens remaining in blindTokens queue.");
       }
+      usedBlindToken = token;
       headers[BLIND_TOKEN_HEADER] = token;
     } else if (this.mode === "exact") {
       const sig =
@@ -632,6 +634,21 @@ export class CleanroomGuard {
       headers,
       body: JSON.stringify(requestBody),
     });
+
+    if (response.status === 402 && usedBlindToken !== null) {
+      const errTxt = (await response.text()).toLowerCase();
+      if (
+        errTxt.includes("already redeemed") ||
+        errTxt.includes("rejected") ||
+        errTxt.includes("invalid") ||
+        errTxt.includes("malformed")
+      ) {
+        if (this.blindTokens[0] === usedBlindToken) {
+          this.blindTokens.shift();
+        }
+      }
+      throw new Error(`Cleanroom request failed (${toolName}): HTTP 402`);
+    }
 
     if (response.status !== 200 && response.status !== 422) {
       throw new Error(`Cleanroom request failed (${toolName}): HTTP ${response.status}`);
@@ -687,6 +704,13 @@ export class CleanroomGuard {
         ? respJson.data
         : respJson
     ) as T;
+
+    // Only consume the blind token once server confirms a settled 200 PASS (preserves Zero-Debit-on-Failure).
+    if (usedBlindToken !== null && response.status === 200 && verified) {
+      if (this.blindTokens[0] === usedBlindToken) {
+        this.blindTokens.shift();
+      }
+    }
 
     return {
       verified,
@@ -757,7 +781,7 @@ export class CleanroomGuard {
   ): Promise<CleanroomResult> {
     return this.call(
       "x402_compliance_evidence_pack",
-      { framework, receipt_chain: [...this.receiptChain], ...extra },
+      { framework, receipts: [...this.receiptChain], ...extra },
       options,
     );
   }

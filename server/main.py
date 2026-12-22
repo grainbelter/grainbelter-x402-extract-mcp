@@ -1139,12 +1139,31 @@ def create_app(
                 headers={"Cache-Control": "no-store, private"},
             )
 
+        from urllib.parse import urlparse as _urlparse
+
+        base_parts = _urlparse(base)
+
+        def _same_origin_url(raw_val: Any, default_url: str) -> str | None:
+            if not raw_val:
+                return default_url
+            cand = str(raw_val).strip()
+            if "\r" in cand or "\n" in cand:
+                return None
+            parsed = _urlparse(cand)
+            if parsed.scheme == base_parts.scheme and parsed.netloc == base_parts.netloc:
+                return cand
+            return None
+
         amount_cents = max(100, int(bucket.price_atomic_usdc // 10_000))
-        success_url = str(
-            body.get("success_url")
-            or f"{base}/?fiat_mint_session={{CHECKOUT_SESSION_ID}}&fiat_mint_bucket={bucket.bucket_id}"
-        ).strip()
-        cancel_url = str(body.get("cancel_url") or f"{base}/").strip()
+        default_success = f"{base}/?fiat_mint_session={{CHECKOUT_SESSION_ID}}&fiat_mint_bucket={bucket.bucket_id}"
+        success_url = _same_origin_url(body.get("success_url"), default_success)
+        cancel_url = _same_origin_url(body.get("cancel_url"), f"{base}/")
+        if success_url is None or cancel_url is None:
+            return JSONResponse(
+                {"error": f"success_url and cancel_url must match same origin ({base_parts.scheme}://{base_parts.netloc})."},
+                status_code=400,
+                headers={"Cache-Control": "no-store, private"},
+            )
         stripe_base = os.getenv("STRIPE_API_BASE_URL", "https://api.stripe.com").rstrip("/")
 
         form_data = {
@@ -1170,16 +1189,21 @@ def create_app(
                 headers={"Authorization": f"Bearer {stripe_key}"},
             )
             data = resp.json()
-        except Exception as exc:
-            return JSONResponse({"error": f"Stripe API error: {exc}"}, status_code=502)
+        except Exception:
+            return JSONResponse(
+                {"error": "Stripe Checkout service temporarily unavailable."},
+                status_code=502,
+                headers={"Cache-Control": "no-store, private"},
+            )
         finally:
             if owns:
                 await client.aclose()
 
         if resp.status_code >= 400 or not isinstance(data, dict) or not data.get("id"):
             return JSONResponse(
-                {"error": "Stripe Checkout session creation failed.", "details": data},
+                {"error": "Stripe Checkout session creation failed."},
                 status_code=502,
+                headers={"Cache-Control": "no-store, private"},
             )
 
         return JSONResponse(
@@ -1217,7 +1241,7 @@ def create_app(
                 return JSONResponse(
                     {"error": "Rate limit exceeded on /api/v1/blind/mint/fiat-redeem.", "retryAfter": retry_after},
                     status_code=429,
-                    headers={"Retry-After": str(retry_after)},
+                    headers={"Retry-After": str(retry_after), "Cache-Control": "no-store, private"},
                 )
 
         stripe_key = os.getenv("STRIPE_SECRET_KEY", "").strip()
@@ -1293,22 +1317,63 @@ def create_app(
                 headers={"Authorization": f"Bearer {stripe_key}"},
             )
             sess = resp.json()
-        except Exception as exc:
-            return JSONResponse({"error": f"Stripe verification error: {exc}"}, status_code=502)
+        except Exception:
+            return JSONResponse(
+                {"error": "Stripe verification service temporarily unavailable."},
+                status_code=502,
+                headers={"Cache-Control": "no-store, private"},
+            )
         finally:
             if owns:
                 await client.aclose()
 
         if resp.status_code != 200 or not isinstance(sess, dict):
-            return JSONResponse({"error": "Stripe Checkout session not found or invalid."}, status_code=402)
+            return JSONResponse(
+                {"error": "Stripe Checkout session not found or invalid."},
+                status_code=402,
+                headers={"Cache-Control": "no-store, private"},
+            )
         if str(sess.get("payment_status") or "").lower() != "paid":
-            return JSONResponse({"error": f"Stripe session is not paid (status={sess.get('payment_status')})."}, status_code=402)
+            return JSONResponse(
+                {"error": f"Stripe session is not paid (payment_status={sess.get('payment_status')})."},
+                status_code=402,
+                headers={"Cache-Control": "no-store, private"},
+            )
+        sess_status = str(sess.get("status") or "").lower()
+        if sess_status and sess_status != "complete":
+            return JSONResponse(
+                {"error": f"Stripe session is not complete (status={sess_status})."},
+                status_code=402,
+                headers={"Cache-Control": "no-store, private"},
+            )
+        sess_mode = str(sess.get("mode") or "").lower()
+        if sess_mode and sess_mode != "payment":
+            return JSONResponse(
+                {"error": "Stripe session mode must be 'payment'."},
+                status_code=400,
+                headers={"Cache-Control": "no-store, private"},
+            )
+        sess_currency = str(sess.get("currency") or "").lower()
+        if sess_currency != "usd":
+            return JSONResponse(
+                {"error": "Stripe session currency must be 'usd'."},
+                status_code=402,
+                headers={"Cache-Control": "no-store, private"},
+            )
         expected_cents = max(100, int(bucket.price_atomic_usdc // 10_000))
         if int(sess.get("amount_total") or 0) < expected_cents:
-            return JSONResponse({"error": "Stripe paid amount is below requested bucket price."}, status_code=402)
+            return JSONResponse(
+                {"error": "Stripe paid amount is below requested bucket price."},
+                status_code=402,
+                headers={"Cache-Control": "no-store, private"},
+            )
         sess_meta = sess.get("metadata") if isinstance(sess.get("metadata"), dict) else {}
-        if sess_meta.get("bucket_id") and str(sess_meta.get("bucket_id")) != bucket.bucket_id:
-            return JSONResponse({"error": "Stripe session bucket_id mismatch."}, status_code=400)
+        if str(sess_meta.get("bucket_id") or "") != bucket.bucket_id:
+            return JSONResponse(
+                {"error": "Stripe session missing or mismatched metadata.bucket_id."},
+                status_code=400,
+                headers={"Cache-Control": "no-store, private"},
+            )
 
         # Atomically claim this Stripe session_id in blind_mint_batches so it can never be double-redeemed
         batch_id = f"stripe-{session_id}"
@@ -1459,7 +1524,7 @@ def create_app(
                     {"name": "REST", "endpoint": f"{base}/api/v1", "openapi": f"{base}/openapi.json"},
                 ],
                 "registrations": (
-                    [{"agentId": agent_id, "agentRegistry": f"eip155:8453:{registry_contract}"}]
+                    [{"agentId": agent_id, "agentRegistry": f"{active_x402.network}:{registry_contract}"}]
                     if (agent_id and registry_contract)
                     else []
                 ),
@@ -1482,6 +1547,7 @@ def create_app(
         return {
             "enabled": signing_bundle is not None,
             "header": "X-Swarm-Audit-Receipt",
+            "hashChainHeader": "X-Swarm-Prev-Receipt",
             "format": "jws-compact-es256-rfc8785",
             "alg": "ES256",
             "typ": "x402-audit+jwt",
@@ -1500,6 +1566,7 @@ def create_app(
                 "zero_retention",
                 "timestamp_utc",
                 "tx_hash",
+                "prev_receipt_sha256",
             ],
         }
 
@@ -2244,6 +2311,7 @@ def create_app(
                     "errors": formatted_in_errors,
                 },
                 status_code=422,
+                headers={"Cache-Control": "no-store, private"},
             )
 
         try:
@@ -2266,6 +2334,7 @@ def create_app(
                     "errors": [{"validator": "input_validation", "message": err_msg}],
                 },
                 status_code=422,
+                headers={"Cache-Control": "no-store, private"},
             )
 
         if res is None:
@@ -2282,6 +2351,7 @@ def create_app(
                     "errors": [{"validator": "routing", "message": routing_error or "No active workers"}],
                 },
                 status_code=422,
+                headers={"Cache-Control": "no-store, private"},
             )
 
         if not res.passed:
@@ -2306,6 +2376,7 @@ def create_app(
                     ],
                 },
                 status_code=422,
+                headers={"Cache-Control": "no-store, private"},
             )
 
         return JSONResponse(
@@ -3034,6 +3105,7 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
       <option value="bucket_25">$25 Pack (1,000 tokens)</option>
     </select>
     <button type="button" id="fiat-redeem-btn" class="btn violet">Mint &amp; Download Privacy Tokens (.json)</button>
+    <button type="button" id="fiat-redeem-download" class="btn sec" style="display:none">Download Tokens (.json)</button>
     <button type="button" id="fiat-redeem-copy" class="btn sec" style="display:none">Copy All Tokens</button>
   </div>
   <p id="fiat-redeem-status" class="muted" style="margin:8px 0 0"></p>
@@ -3042,7 +3114,7 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
 <section class="panel" id="playground">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
     <h2 style="margin:0">Live Interactive Cleanroom Playground (Free Keyless Sandbox)</h2>
-    <div><span id="pg-mode-badge" class="badge">Mode: Free Keyless Sandbox</span><span id="pg-chain-badge" class="badge violet">Chain depth: 0</span></div>
+    <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px"><span id="pg-mode-badge" class="badge">Mode: Free Keyless Sandbox</span><span id="pg-chain-badge" class="badge violet">Chain depth: 0</span><button type="button" id="pg-wallet-download" class="btn sec" style="display:none;padding:4px 10px;font-size:12px">Download Backup (.json)</button><button type="button" id="pg-wallet-clear" class="btn sec" style="display:none;padding:4px 10px;font-size:12px">Clear Wallet</button></div>
   </div>
   <p class="muted" style="margin-top:0">Test our live zero-retention cleanroom tools right in your browser (up to 10 free calls/day/IP, no wallet required). Each run returns a live ES256 <code>X-Swarm-Audit-Receipt</code> that your browser cryptographically verifies offline via WebCrypto and hash-chains via <code>X-Swarm-Prev-Receipt</code>.</p>
   <div class="pg-tabs">
@@ -3248,10 +3320,22 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
         snap = await anyio.to_thread.run_sync(sentinel.queue_store.snapshot)
         return JSONResponse(snap)
 
+    _colab_alert_email_ts: list[float] = []
+
     async def operator_sentinel_ingest(request: Request) -> JSONResponse:
+        mw = getattr(request.app.state, "x402_middleware", None)
+        if mw is not None:
+            allowed, retry_after = mw.rate_limiter.allow(mw._extract_client_key(request.scope))
+            if not allowed:
+                return JSONResponse(
+                    {"error": "Rate limit exceeded on /api/operator/sentinel/ingest.", "retryAfter": retry_after},
+                    status_code=429,
+                    headers={"Retry-After": str(retry_after), "Cache-Control": "no-store, private"},
+                )
         colab_token = os.getenv("COLAB_SENTINEL_TOKEN", "").strip()
         auth_hdr = request.headers.get("authorization", "")
-        if not (colab_token and _constant_time_bearer_match(auth_hdr, colab_token)):
+        used_colab_token = bool(colab_token and _constant_time_bearer_match(auth_hdr, colab_token))
+        if not used_colab_token:
             denied = _check_sentinel_patrol_auth(request)
             if denied is not None:
                 return denied
@@ -3272,6 +3356,13 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
             ]
             res_out = {k: v for k, v in res.items() if k != "notifiable_events"}
             if urgent and body.get("send_email", True):
+                now_mono = time.monotonic()
+                if used_colab_token:
+                    _colab_alert_email_ts[:] = [t for t in _colab_alert_email_ts if now_mono - t < 3600.0]
+                    if len(_colab_alert_email_ts) >= 2:
+                        res_out["email_delivery"] = {"sent": False, "reason": "colab_hourly_email_cap_reached"}
+                        return res_out
+                    _colab_alert_email_ts.append(now_mono)
                 snap = sentinel.queue_store.load().get("latest_scan_summary") or {}
                 res_out["email_delivery"] = sentinel._try_send_alert_email(
                     urgent,
@@ -3495,6 +3586,41 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
         async with mcp.session_manager.run():
             yield
 
+    async def blind_x402_mint_get_info(request: Request) -> JSONResponse:
+        from server.blind_x402 import BLIND_BUCKETS
+
+        base = active_x402.public_base_url.rstrip("/")
+        path = request.url.path
+        return JSONResponse(
+            {
+                "endpoint": f"{base}{path}",
+                "method": "POST",
+                "protocol": "blind-x402",
+                "rfc": "RFC 9474 / RFC 9578 (RSABSSA-SHA384-PSSZERO-Deterministic)",
+                "discovery_url": f"{base}/.well-known/blind-x402.json",
+                "ucp_manifest_url": f"{base}/.well-known/ucp",
+                "buckets": [b.as_dict() for b in BLIND_BUCKETS.values()],
+                "fiat_checkout_enabled": bool(os.getenv("STRIPE_SECRET_KEY", "").strip()),
+                "sandbox_preview_header": "X-Cleanroom-Sandbox: true",
+            },
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+
+    async def blind_x402_mint_route(request: Request) -> JSONResponse:
+        if request.method.upper() == "GET":
+            return await blind_x402_mint_get_info(request)
+        return await blind_x402_mint(request)
+
+    async def blind_x402_fiat_checkout_route(request: Request) -> JSONResponse:
+        if request.method.upper() == "GET":
+            return await blind_x402_mint_get_info(request)
+        return await blind_x402_fiat_checkout(request)
+
+    async def blind_x402_fiat_redeem_route(request: Request) -> JSONResponse:
+        if request.method.upper() == "GET":
+            return await blind_x402_mint_get_info(request)
+        return await blind_x402_fiat_redeem(request)
+
     inner_app = Starlette(
         debug=False,
         routes=[
@@ -3528,9 +3654,9 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
             Route("/.well-known/agent-registration.json", endpoint=erc8004_manifest, methods=["GET"]),
             Route("/api/v1", endpoint=rest_tools_index, methods=["GET"]),
             Route("/api/v1/", endpoint=rest_tools_index, methods=["GET"]),
-            Route("/api/v1/blind/mint", endpoint=blind_x402_mint, methods=["POST"]),
-            Route("/api/v1/blind/mint/fiat-checkout", endpoint=blind_x402_fiat_checkout, methods=["POST"]),
-            Route("/api/v1/blind/mint/fiat-redeem", endpoint=blind_x402_fiat_redeem, methods=["POST"]),
+            Route("/api/v1/blind/mint", endpoint=blind_x402_mint_route, methods=["GET", "POST"]),
+            Route("/api/v1/blind/mint/fiat-checkout", endpoint=blind_x402_fiat_checkout_route, methods=["GET", "POST"]),
+            Route("/api/v1/blind/mint/fiat-redeem", endpoint=blind_x402_fiat_redeem_route, methods=["GET", "POST"]),
             Route("/api/v1/{tool_name:str}", endpoint=rest_tool_endpoint, methods=["GET", "POST"]),
             Route("/api/v1/{tool_name:str}/", endpoint=rest_tool_endpoint, methods=["GET", "POST"]),
             Route("/metrics", endpoint=metrics_endpoint, methods=["GET"]),

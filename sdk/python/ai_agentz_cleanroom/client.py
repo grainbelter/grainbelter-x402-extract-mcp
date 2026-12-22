@@ -460,12 +460,14 @@ class CleanroomGuard:
             self.discover()
 
         headers: dict[str, str] = {"Content-Type": "application/json"}
+        used_blind_token: str | None = None
         if self.mode == "sandbox":
             headers[SANDBOX_HEADER] = "true"
         elif self.mode == "blind":
             if not self._blind_tokens:
                 raise RuntimeError("No blind tokens remaining in blind_tokens queue.")
-            headers[BLIND_TOKEN_HEADER] = self._blind_tokens.popleft()
+            used_blind_token = self._blind_tokens[0]
+            headers[BLIND_TOKEN_HEADER] = used_blind_token
         elif self.mode == "exact":
             resolved_payment = (
                 self.payment_header(tool_name, payload)
@@ -503,6 +505,11 @@ class CleanroomGuard:
             json=request_body,
             headers=headers,
         )
+        if response.status_code == 402 and used_blind_token is not None:
+            err_txt = (response.text or "").lower()
+            if any(m in err_txt for m in ("already redeemed", "rejected", "invalid", "malformed")):
+                if self._blind_tokens and self._blind_tokens[0] == used_blind_token:
+                    self._blind_tokens.popleft()
         if response.status_code not in (200, 422):
             response.raise_for_status()
 
@@ -551,6 +558,11 @@ class CleanroomGuard:
             verified = response.status_code == 200
             data = {"raw": resp_json}
 
+        # Only consume the blind token once server confirms a settled 200 PASS (preserves Zero-Debit-on-Failure).
+        if used_blind_token is not None and response.status_code == 200 and verified:
+            if self._blind_tokens and self._blind_tokens[0] == used_blind_token:
+                self._blind_tokens.popleft()
+
         return CleanroomResult(
             verified=verified,
             data=data,
@@ -574,7 +586,7 @@ class CleanroomGuard:
         preserve_zip3: bool = True,
         **kwargs: Any,
     ) -> CleanroomResult:
-        """De-identify 18 HIPAA Safe Harbor PHI identifiers via `x402_cleanroom_hipaa_phi_scrubber`."""
+        """De-identify deterministic HIPAA Safe Harbor text PHI classes (12 patterns + ages >89) via `x402_cleanroom_hipaa_phi_scrubber`."""
         return self.call(
             "x402_cleanroom_hipaa_phi_scrubber",
             {"clinical_text": clinical_text, "preserve_zip3": preserve_zip3, **kwargs},
@@ -609,5 +621,5 @@ class CleanroomGuard:
         """Generate a compliance evidence pack from `self.receipt_chain` via `x402_compliance_evidence_pack`."""
         return self.call(
             "x402_compliance_evidence_pack",
-            {"framework": framework, "receipt_chain": list(self.receipt_chain), **kwargs},
+            {"framework": framework, "receipts": list(self.receipt_chain), **kwargs},
         )

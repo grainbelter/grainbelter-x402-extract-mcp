@@ -639,6 +639,7 @@ _CURATED_OUTPUT_EXAMPLES: dict[str, dict[str, Any]] = {
         "framework": "eu_ai_act_art12",
         "organization_id": "acme-ai-ops",
         "compliance_ready": True,
+        "issuer_jwks_verified": True,
         "zero_retention": True,
         "receipt_count": 1,
         "valid_signature_count": 1,
@@ -1911,6 +1912,8 @@ class X402PaymentMiddleware:
         "blockchainiq",
         "x402watch",
         "agent402-probe",
+        "toolvetprobe",
+        "x402-service-finder-probe",
     )
 
     def _extract_subnet_key(self, scope: Scope) -> str:
@@ -2900,7 +2903,7 @@ class X402PaymentMiddleware:
             await resp_get(scope, receive, send)
             return
 
-        is_rest_path = path.startswith("/api/v1/") and path != "/api/v1/blind/mint"
+        is_rest_path = path.startswith("/api/v1/") and not path.startswith("/api/v1/blind/mint")
         is_root_jsonrpc_candidate = (
             method == "POST"
             and path == "/"
@@ -3915,8 +3918,13 @@ class X402PaymentMiddleware:
         await self.app(scope, replay, capture_send)
         response_bytes = b"".join(captured_chunks)
 
+        def _no_store_hdrs(hdrs: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
+            out = [(k, v) for k, v in hdrs if k.lower() != b"cache-control"]
+            out.append((b"cache-control", b"no-store, private"))
+            return out
+
         if captured_status >= 400:
-            await send({"type": "http.response.start", "status": captured_status, "headers": captured_headers})
+            await send({"type": "http.response.start", "status": captured_status, "headers": _no_store_hdrs(captured_headers)})
             await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
             return
 
@@ -3925,7 +3933,7 @@ class X402PaymentMiddleware:
         except Exception:
             rpc_response = None
         if not isinstance(rpc_response, dict):
-            await send({"type": "http.response.start", "status": captured_status, "headers": captured_headers})
+            await send({"type": "http.response.start", "status": captured_status, "headers": _no_store_hdrs(captured_headers)})
             await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
             return
 
@@ -3952,7 +3960,7 @@ class X402PaymentMiddleware:
         if not is_deterministic_pass:
             # Zero-Debit-on-Failure: buyer keeps their blind token unspent!
             self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="zero_debit_fail")
-            await send({"type": "http.response.start", "status": captured_status, "headers": captured_headers})
+            await send({"type": "http.response.start", "status": captured_status, "headers": _no_store_hdrs(captured_headers)})
             await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
             return
 
@@ -4085,7 +4093,7 @@ class X402PaymentMiddleware:
     def _extract_prev_receipt_sha256(scope: Scope) -> str | None:
         headers_map = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
         raw_prev = (headers_map.get(PREV_RECEIPT_HEADER_NAME.lower()) or "").strip()
-        if not raw_prev:
+        if not raw_prev or not raw_prev.isascii():
             return None
         # Accept either a compact 3-part JWS (hash it) or a direct 64-char lowercase SHA-256 hex digest
         if len(raw_prev) == 64 and all(c in "0123456789abcdefABCDEF" for c in raw_prev):
@@ -4104,6 +4112,16 @@ class X402PaymentMiddleware:
         }
     )
 
+    def _extract_sandbox_quota_key(self, scope: Scope) -> str:
+        raw_ip = self._extract_client_key(scope)
+        try:
+            parsed_ip = ipaddress.ip_address(raw_ip)
+            if parsed_ip.version == 6:
+                return str(ipaddress.ip_network(f"{parsed_ip}/48", strict=False))
+            return str(parsed_ip)
+        except ValueError:
+            return raw_ip
+
     def _consume_sandbox_quota(self, client_key: str) -> tuple[bool, int]:
         daily_limit = max(0, int(os.getenv("X402_SANDBOX_DAILY_LIMIT", "10")))
         if daily_limit <= 0:
@@ -4113,15 +4131,18 @@ class X402PaymentMiddleware:
         if counters is None:
             counters = {}
             self._sandbox_daily_counts = counters
-        # Prune stale days periodically so memory stays bounded
+        # Prune stale days and enforce a hard ceiling so same-day IPv6/IPv4 spray cannot OOM RAM
         if len(counters) > 4096:
             stale = [k for k in counters if k[0] != today]
             for k in stale:
                 counters.pop(k, None)
-        used = counters.get((today, client_key), 0)
+        key = (today, client_key)
+        if key not in counters and len(counters) >= 16384:
+            return False, 0
+        used = counters.get(key, 0)
         if used >= daily_limit:
             return False, 0
-        counters[(today, client_key)] = used + 1
+        counters[key] = used + 1
         return True, max(0, daily_limit - (used + 1))
 
     async def _handle_sandbox_trial_call(
@@ -4147,7 +4168,7 @@ class X402PaymentMiddleware:
         max_sandbox_bytes = int(os.getenv("X402_SANDBOX_MAX_BODY_BYTES", "2048"))
         if len(raw_body) > max_sandbox_bytes:
             return False
-        client_key = self._extract_client_key(scope)
+        client_key = self._extract_sandbox_quota_key(scope)
         allowed, remaining = self._consume_sandbox_quota(client_key)
         if not allowed:
             return False
@@ -4169,8 +4190,14 @@ class X402PaymentMiddleware:
 
         await self.app(scope, replay, capture_send)
         response_bytes = b"".join(captured_chunks)
+
+        def _ensure_no_store(hdrs: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
+            out = [(k, v) for k, v in hdrs if k.lower() != b"cache-control"]
+            out.append((b"cache-control", b"no-store, private"))
+            return out
+
         if captured_status >= 400:
-            await send({"type": "http.response.start", "status": captured_status, "headers": captured_headers})
+            await send({"type": "http.response.start", "status": captured_status, "headers": _ensure_no_store(captured_headers)})
             await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
             return True
 
@@ -4179,15 +4206,35 @@ class X402PaymentMiddleware:
         except Exception:
             rpc_response = None
         if not isinstance(rpc_response, dict):
-            await send({"type": "http.response.start", "status": captured_status, "headers": captured_headers})
+            await send({"type": "http.response.start", "status": captured_status, "headers": _ensure_no_store(captured_headers)})
             await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
             return True
 
-        tool_payload = (
-            self._extract_tool_payload(rpc_response, is_a2a=is_a2a)
-            if (is_jsonrpc or is_a2a)
-            else rpc_response
-        )
+        is_rest = (not is_a2a) and (not is_jsonrpc)
+        if is_rest:
+            is_deterministic_pass = captured_status == 200 and rpc_response.get("verified") is True
+            tool_payload = rpc_response
+        elif is_jsonrpc:
+            res_obj = rpc_response.get("result") if isinstance(rpc_response.get("result"), dict) else {}
+            is_deterministic_pass = (
+                captured_status == 200
+                and "error" not in rpc_response
+                and res_obj.get("isError") is not True
+            )
+            tool_payload = self._extract_tool_payload(rpc_response, is_a2a=False)
+        else:
+            is_deterministic_pass = (
+                captured_status == 200
+                and rpc_response.get("verified") is True
+                and rpc_response.get("status", {}).get("state") == "completed"
+            )
+            tool_payload = self._extract_tool_payload(rpc_response, is_a2a=True)
+
+        if not is_deterministic_pass:
+            await send({"type": "http.response.start", "status": captured_status, "headers": _ensure_no_store(captured_headers)})
+            await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
+            return True
+
         audit_receipt_jws: str | None = None
         if self.audit_signing_bundle is not None:
             try:

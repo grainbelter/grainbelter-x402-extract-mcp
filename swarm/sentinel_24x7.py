@@ -108,6 +108,8 @@ _SYNTHETIC_UA_TOKENS = (
     "blockchainiq",
     "x402watch",
     "agent402-probe",
+    "toolvetprobe",
+    "x402-service-finder-probe",
 )
 
 
@@ -358,15 +360,23 @@ class SentinelQueueStore:
 
         hb = payload.get("heartbeat")
         if isinstance(hb, dict):
+            try:
+                lat_ms = float(hb.get("external_latency_ms", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                lat_ms = 0.0
+            try:
+                checks_n = int(hb.get("checks_completed", 0) or 0)
+            except (TypeError, ValueError):
+                checks_n = 0
             data["colab_heartbeat"] = {
                 "last_seen_at": ts,
                 "runtime_tier": str(hb.get("runtime_tier") or "cpu")[:32],
                 "ollama_model": str(hb.get("ollama_model") or "none")[:64],
                 "external_e2e_ok": bool(hb.get("external_e2e_ok", True)),
-                "external_latency_ms": float(hb.get("external_latency_ms", 0.0)),
+                "external_latency_ms": lat_ms,
                 "cdp_indexed_count": hb.get("cdp_indexed_count"),
                 "payai_indexed_count": hb.get("payai_indexed_count"),
-                "checks_completed": int(hb.get("checks_completed", 0)),
+                "checks_completed": checks_n,
                 "notes": str(hb.get("notes") or "")[:300],
             }
             data["updated_at"] = ts
