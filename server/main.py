@@ -3905,9 +3905,9 @@ def create_app(
     async def favicon_svg(_request: Request) -> Response:
         svg = (
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
-            '<rect width="64" height="64" rx="14" fill="#0b1120"/>'
-            '<rect x="3" y="3" width="58" height="58" rx="11" fill="none" stroke="#38bdf8" stroke-width="3"/>'
-            '<text x="32" y="40" font-family="monospace" font-size="20" font-weight="700" fill="#4ade80" text-anchor="middle">x402</text>'
+            '<rect width="64" height="64" rx="14" fill="#0b101b"/>'
+            '<path d="M32 12L49 20V33C49 43.2 41.7 50.8 32 54C22.3 50.8 15 43.2 15 33V20L32 12Z" fill="none" stroke="#10b981" stroke-width="3.5" stroke-linejoin="round"/>'
+            '<path d="M25 32.5L30 37.5L40 27" fill="none" stroke="#ffffff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>'
             "</svg>"
         )
         return Response(
@@ -3932,19 +3932,40 @@ def create_app(
             active_registry.list_active(),
             key=lambda s: (0 if s.category == "privacy-cleanroom" else 1),
         )
+
+        def _cat_group(cat: str) -> str:
+            c = (cat or "").lower()
+            if c == "privacy-cleanroom":
+                return "cleanroom"
+            if any(k in c for k in ("security", "trust", "audit", "verification", "firewall", "compliance")):
+                return "security"
+            if any(k in c for k in ("onchain", "chain", "crypto", "market", "search", "research")):
+                return "intel"
+            return "extract"
+
+        def _truncate_words(text: str, limit: int = 138) -> str:
+            t = " ".join(str(text or "").split())
+            if len(t) <= limit:
+                return t
+            cut = t[:limit].rsplit(" ", 1)[0].rstrip(",;:-(")
+            return f"{cut}…"
+
         rows = "".join(
-            "<tr>"
-            f"<td><code>POST /api/v1/{_html_escape(spec.tool_name)}</code></td>"
-            f"<td>${spec.price_atomic_usdc / 1_000_000:.4f}</td>"
-            f"<td>{_html_escape(spec.category)}</td>"
-            f"<td>{_html_escape(spec.description[:140])}</td>"
+            f'<tr data-tool-group="{_cat_group(spec.category)}">'
+            f'<td><code class="ep-code">POST /api/v1/{_html_escape(spec.tool_name)}</code></td>'
+            f'<td class="price-cell">${spec.price_atomic_usdc / 1_000_000:.4f}</td>'
+            f'<td><span class="cat-tag{" cleanroom" if spec.category == "privacy-cleanroom" else ""}">{_html_escape(spec.category)}</span></td>'
+            f'<td class="desc-cell">{_html_escape(_truncate_words(spec.description))}</td>'
             "</tr>"
             for spec in active_specs
         )
         sdk_example = (
             '# Install: pip install "git+https://github.com/grainbelter/grainbelter-x402-extract-mcp.git#subdirectory=sdk/python"\n'
-            "from ai_agentz_cleanroom import CleanroomGuard\n"
-            f'guard = CleanroomGuard(base_url="{base}", mode="sandbox")  # or CleanroomGuard.from_token_file("ai-agentz-blind-tokens-bucket_1.json")\n'
+            "from ai_agentz_cleanroom import CleanroomGuard\n\n"
+            "guard = CleanroomGuard(\n"
+            f'    base_url="{base}",\n'
+            '    mode="sandbox",  # or mode="api_key", api_key="agz_live_..."\n'
+            ")  # or CleanroomGuard.from_token_file(\"ai-agentz-blind-tokens-bucket_1.json\")\n"
             'res = guard.scrub_pii("Contact alice@acme.io, SSN 123-45-6789")\n'
             'assert res.receipt_verified and "[REDACTED:SSN]" in res.data["redacted_text"]'
         )
@@ -3983,256 +4004,857 @@ def create_app(
             'console.log(JSON.parse(new TextDecoder().decode(payload)));\n'
             '// { tool, network, payment_scheme, schema_sha256, input_sha256, output_sha256, prev_receipt_sha256, policy_verdict: "PASS" }'
         )
-        solana_badge = (
-            '<span class="badge ok">Solana Mainnet USDC</span>'
+        rails_display = (
+            f"{_html_escape(net_label)} · Solana Mainnet USDC · Stripe"
             if active_x402.solana_ready
-            else ""
+            else f"{_html_escape(net_label)} · Stripe"
         )
         erc8004_id = os.getenv("ERC8004_AGENT_ID", "").strip()
-        erc8004_badge = (
-            f'<span class="badge ok">ERC-8004 Agent #{_html_escape(erc8004_id)}</span>'
+        erc8004_val = (
+            f"ERC-8004 Agent #{_html_escape(erc8004_id)}"
             if erc8004_id
-            else '<span class="badge">ERC-8004 Ready</span>'
+            else "ERC-8004 Ready"
         )
         stripe_enabled = bool(os.getenv("STRIPE_SECRET_KEY", "").strip())
         stripe_mode_note = (
-            "Stripe Checkout enabled (cards &amp; corporate procurement → unlinkable Blind-x402 tokens)"
+            "Stripe Checkout live (cards &amp; corporate procurement → unlinkable Blind-x402 tokens)"
             if stripe_enabled
             else "USDC crypto mint active now at POST /api/v1/blind/mint (Base &amp; Solana)"
         )
         solana_footer = (
-            f" | Solana Pay-To: <code>{_html_escape(active_x402.solana_pay_to)}</code>"
+            f'<div class="meta-row"><span>Solana Pay-To</span><code>{_html_escape(active_x402.solana_pay_to)}</code></div>'
             if active_x402.solana_ready and active_x402.solana_pay_to
             else ""
         )
+        cleanroom_count = sum(1 for s in active_specs if s.category == "privacy-cleanroom")
         html = f"""<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ai-agentz.com — Zero-Retention Privacy Cleanroom &amp; x402 Trust Clearinghouse</title>
 <meta name="description" content="Zero-retention PII, HIPAA Safe Harbor, secret scanning, and contract risk cleanroom ($0.010/call) with EU AI Act Art. 12 ES256 audit receipts, Blind-x402, and Base/Solana/Stripe settlement.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
-:root{{--bg:#070c18;--panel:#0f172a;--panel2:#131f38;--border:#233252;--text:#e2e8f0;--muted:#94a3b8;--accent:#38bdf8;--violet:#a78bfa;--ok:#4ade80;--warn:#fbbf24}}
-*{{box-sizing:border-box}} body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:radial-gradient(circle at top,#101d3a 0%,var(--bg) 52%);color:var(--text);margin:0;line-height:1.55}}
-.wrap{{max-width:1120px;margin:0 auto;padding:32px 20px 64px}}
-header{{margin-bottom:26px}} h1{{font-size:30px;margin:8px 0 8px;letter-spacing:-0.02em}} h2{{font-size:19px;margin:0 0 12px;color:var(--accent)}} h3{{font-size:14px;margin:16px 0 8px;color:var(--text)}}
-.badge{{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:#0f2942;color:var(--accent);border:1px solid #1e4b75;margin-right:7px;margin-bottom:6px}}
-.badge.ok{{background:#0d2d20;color:var(--ok);border-color:#1c5d41}}
-.badge.violet{{background:#241645;color:var(--violet);border-color:#4c2b8f}}
-.badge.warn{{background:#3b2708;color:var(--warn);border-color:#784d10}}
-.panel{{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:20px 22px;margin-bottom:20px;box-shadow:0 12px 32px rgba(0,0,0,0.28)}}
-.pg-tabs{{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}}
-.pg-tab{{background:var(--panel2);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:7px 12px;font-size:13px;font-weight:600;cursor:pointer}}
-.pg-tab.active{{background:#123456;border-color:var(--accent);color:#fff}}
-.pg-grid{{display:grid;grid-template-columns:1fr 1fr;gap:16px}}
-@media (max-width:820px){{.pg-grid{{grid-template-columns:1fr}}}}
-textarea{{width:100%;min-height:148px;background:#060b16;color:var(--text);border:1px solid var(--border);border-radius:10px;padding:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;resize:vertical}}
-input.txt{{background:#060b16;color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;min-width:240px;flex:1}}
-.btn{{background:linear-gradient(135deg,#0284c7,#2563eb);color:#fff;border:none;border-radius:9px;padding:10px 16px;font-size:13.5px;font-weight:700;cursor:pointer}}
-.btn:hover{{filter:brightness(1.08)}} .btn:disabled{{opacity:0.55;cursor:not-allowed}}
-.btn.sec{{background:var(--panel2);border:1px solid var(--border);color:var(--text)}}
-.btn.violet{{background:linear-gradient(135deg,#6d28d9,#4f46e5)}}
-.pg-actions{{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:10px}}
-.packs{{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:12px}}
-@media (max-width:780px){{.packs{{grid-template-columns:1fr}}}}
-.pack{{background:var(--panel2);border:1px solid var(--border);border-radius:12px;padding:16px;display:flex;flex-direction:column;justify-content:space-between}}
-.pack.featured{{border-color:var(--violet);box-shadow:0 0 0 1px rgba(167,139,250,0.28)}}
-.price{{font-size:26px;font-weight:800;color:#fff;margin:6px 0 4px}}
-.banner{{display:none;background:#0d2d20;border:1px solid #1c5d41;border-radius:10px;padding:14px 16px;margin-bottom:16px}}
-table{{width:100%;border-collapse:collapse;font-size:13.5px}} th,td{{text-align:left;padding:9px 10px;border-bottom:1px solid var(--border);vertical-align:top}}
-th{{color:var(--muted);font-weight:600}} code,pre{{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}}
-pre{{background:#060b16;border:1px solid var(--border);border-radius:9px;padding:13px;overflow-x:auto;font-size:12.5px;margin:8px 0}}
-a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline}}
-.links{{display:flex;flex-wrap:wrap;gap:12px;font-size:13.5px}}
-.muted{{color:var(--muted);font-size:13px}}
-</style></head><body><div class="wrap">
-<header>
-  <div>
-    <span class="badge ok">Grade A+ (100/100) Security</span>
-    {erc8004_badge}
-    <span class="badge ok">{_html_escape(net_label)}</span>
-    {solana_badge}
-    <span class="badge violet">Blind-x402 + XChaCha20</span>
-    <span class="badge">EU AI Act Art. 12 Receipts</span>
-    <span class="badge">Zero-Debit-on-Failure</span>
-  </div>
-  <h1>ai-agentz.com — Zero-Retention Privacy Cleanroom &amp; x402 Trust Clearinghouse</h1>
-  <p class="muted">Deterministic pre-flight &amp; post-flight privacy guardrails (PII, HIPAA Safe Harbor, Secrets, Financial Policy, Contracts, and EU AI Act Art. 12 Evidence Packs at <strong>$0.010/call</strong>) plus live x402 security auditing across <strong>{len(active_specs)} verified tools</strong>. Zero payload retention on disk. Every PASS returns an offline-verifiable, hash-chained <code>X-Swarm-Audit-Receipt</code> (ES256 JWS over RFC 8785 JCS).</p>
-</header>
+:root{{
+  --canvas:#f8f8f5;
+  --surface:#ffffff;
+  --surface-alt:#f2f2ec;
+  --ink:#0b101b;
+  --ink-2:#334155;
+  --muted:#64748b;
+  --line:rgba(15,23,42,0.09);
+  --line-strong:rgba(15,23,42,0.16);
+  --emerald:#047857;
+  --emerald-bg:#ecfdf5;
+  --emerald-line:#a7f3d0;
+  --cobalt:#0f4c81;
+  --cobalt-bg:#eff6ff;
+  --console:#0c111b;
+  --console-2:#131b2b;
+  --console-line:rgba(255,255,255,0.09);
+  --console-ink:#e2e8f0;
+  --console-muted:#94a3b8;
+  --warn:#b45309;
+  --warn-bg:#fffbeb;
+  --warn-line:#fde68a;
+  --radius:14px;
+  --radius-sm:9px;
+  --shadow-sm:0 1px 2px rgba(11,16,27,0.05);
+  --shadow-md:0 1px 2px rgba(11,16,27,0.04),0 18px 44px -22px rgba(11,16,27,0.12);
+  --shadow-lg:0 2px 6px rgba(11,16,27,0.04),0 28px 68px -28px rgba(11,16,27,0.16);
+  --font-sans:"Inter","SF Pro Display",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  --font-mono:"JetBrains Mono","SFMono-Regular",ui-monospace,Menlo,Consolas,monospace;
+}}
+*{{box-sizing:border-box}}
+html{{scroll-behavior:smooth;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}}
+body{{
+  margin:0;
+  font-family:var(--font-sans);
+  font-feature-settings:"cv02","cv03","cv04","cv11";
+  color:var(--ink);
+  background:radial-gradient(ellipse 90% 42% at 50% -8%,#ffffff 0%,var(--canvas) 72%);
+  line-height:1.6;
+  overflow-x:clip;
+}}
+a{{color:var(--cobalt);text-decoration:none;transition:color .15s ease}}
+a:hover{{color:var(--ink)}}
+code,pre{{font-family:var(--font-mono)}}
+:focus-visible{{outline:2px solid var(--cobalt);outline-offset:2px}}
 
-<div id="fiat-redeem-banner" class="banner">
-  <strong>Stripe Checkout Complete!</strong> Session ID: <code id="fiat-redeem-session"></code>
-  <p class="muted" style="margin:6px 0 10px">Your browser automatically blinds &amp; unblinds your RFC 9474 privacy tokens locally (zero linkage between your card and API calls), loads them into the Playground, and prepares both a <code>.json</code> download and a mobile-friendly 1-line <code>curl</code> snippet.</p>
-  <div class="pg-actions" style="margin-top:0">
-    <select id="fiat-redeem-bucket" aria-label="Purchased bucket" style="background:#060b16;color:#e2e8f0;border:1px solid #233252;border-radius:8px;padding:8px 10px;font-size:13px">
-      <option value="bucket_1">$1 Pack (100 tokens)</option>
-      <option value="bucket_5">$5 Pack (500 tokens)</option>
-      <option value="bucket_25">$25 Pack (2,500 tokens)</option>
-    </select>
-    <button type="button" id="fiat-redeem-btn" class="btn violet">Mint &amp; Download Privacy Tokens (.json)</button>
-    <button type="button" id="fiat-redeem-download" class="btn sec" style="display:none">Download Tokens (.json)</button>
-    <button type="button" id="fiat-redeem-copy" class="btn sec" style="display:none">Copy All Tokens</button>
-    <button type="button" id="fiat-redeem-curl" class="btn sec" style="display:none">Copy 1-Line curl Snippet</button>
-  </div>
-  <p id="fiat-redeem-status" class="muted" style="margin:8px 0 0"></p>
-</div>
+/* Top Navigation */
+.topbar{{
+  position:sticky;top:0;z-index:50;
+  background:rgba(248,248,245,0.88);
+  backdrop-filter:blur(14px);
+  -webkit-backdrop-filter:blur(14px);
+  border-bottom:1px solid var(--line);
+}}
+.topbar-in{{
+  max-width:1180px;margin:0 auto;padding:0 24px;height:64px;
+  display:flex;align-items:center;justify-content:space-between;gap:16px;
+}}
+.brand{{
+  display:flex;align-items:center;gap:9px;color:var(--ink);
+  font-weight:750;font-size:16px;letter-spacing:-0.03em;text-decoration:none;
+  white-space:nowrap;flex-shrink:0;
+}}
+.brand:hover{{color:var(--ink)}}
+.brand-ver{{
+  font-family:var(--font-mono);font-size:11px;font-weight:600;
+  color:var(--muted);background:var(--surface-alt);
+  border:1px solid var(--line);padding:2px 7px;border-radius:6px;
+  white-space:nowrap;
+}}
+.nav-links{{display:flex;align-items:center;gap:24px;font-size:13.5px;font-weight:500}}
+.nav-links a{{color:var(--ink-2);white-space:nowrap}}
+.nav-links a:hover{{color:var(--ink)}}
+.nav-cta{{display:flex;align-items:center;gap:10px;flex-shrink:0}}
+.nav-cta .btn{{white-space:nowrap}}
+@media (max-width:860px){{.nav-links{{display:none}}}}
+@media (max-width:640px){{
+  .topbar-in,.wrap{{padding-left:16px;padding-right:16px}}
+  .nav-cta .btn-sec{{display:none}}
+}}
 
-<div id="sub-claim-banner" class="banner">
-  <strong>Monthly Cleanroom API Key Ready!</strong> Session ID: <code id="sub-claim-session"></code>
-  <p class="muted" style="margin:6px 0 10px">Your one-time <code>agz_live_...</code> Bearer API key is generated below (only its SHA-256 hash is stored on our servers). Save it securely now — it cannot be shown again.</p>
-  <pre id="sub-claim-key-box" style="display:none;margin:8px 0"></pre>
-  <div class="pg-actions" style="margin-top:0">
-    <button type="button" id="sub-claim-btn" class="btn violet">Claim One-Time API Key</button>
-    <button type="button" id="sub-claim-copy" class="btn sec" style="display:none">Copy API Key</button>
-    <button type="button" id="sub-claim-py" class="btn sec" style="display:none">Copy Python SDK Snippet</button>
-  </div>
-  <p id="sub-claim-status" class="muted" style="margin:8px 0 0"></p>
-</div>
+/* Layout Container */
+.wrap{{max-width:1180px;margin:0 auto;padding:0 24px}}
 
-<section class="panel" id="playground">
-  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
-    <h2 style="margin:0">Live Interactive Cleanroom Playground (Free Keyless Sandbox)</h2>
-    <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px"><span id="pg-mode-badge" class="badge">Mode: Free Keyless Sandbox</span><span id="pg-chain-badge" class="badge violet">Chain depth: 0</span><button type="button" id="pg-wallet-download" class="btn sec" style="display:none;padding:4px 10px;font-size:12px">Download Backup (.json)</button><button type="button" id="pg-wallet-clear" class="btn sec" style="display:none;padding:4px 10px;font-size:12px">Clear Wallet</button></div>
-  </div>
-  <p class="muted" style="margin-top:0">Test our live zero-retention cleanroom tools right in your browser (up to 10 free calls/day/IP, no wallet required). Each run returns a live ES256 <code>X-Swarm-Audit-Receipt</code> that your browser cryptographically verifies offline via WebCrypto and hash-chains via <code>X-Swarm-Prev-Receipt</code>.</p>
-  <div class="pg-tabs">
-    <button type="button" class="pg-tab active" data-cleanroom-tool="x402_cleanroom_pii_firewall">PII &amp; Prompt Firewall</button>
-    <button type="button" class="pg-tab" data-cleanroom-tool="x402_cleanroom_hipaa_phi_scrubber">HIPAA Safe Harbor (12 Classes + 90+)</button>
-    <button type="button" class="pg-tab" data-cleanroom-tool="x402_cleanroom_secret_scanner">DevSecOps Secret Scanner</button>
-    <button type="button" class="pg-tab" data-cleanroom-tool="x402_cleanroom_contract_risk_audit">Legal Contract Risk Audit</button>
-    <button type="button" class="pg-tab" data-cleanroom-tool="x402_private_financial_guardrail">Financial Policy Guardrail</button>
-  </div>
-  <div class="pg-grid">
-    <div>
-      <textarea id="pg-input" aria-label="Cleanroom sample input"></textarea>
-      <div class="pg-actions">
-        <button type="button" id="pg-run" class="btn">Run Cleanroom (Free Sandbox)</button>
-        <button type="button" id="pg-reset" class="btn sec">Reset Chain</button>
-        <span id="pg-bytes" class="muted"></span>
-      </div>
-      <p id="pg-status" class="muted" style="margin-top:10px">Click <strong>Run Cleanroom</strong> to scrub live &amp; verify the ES256 receipt in-browser.</p>
+/* Buttons */
+.btn{{
+  display:inline-flex;align-items:center;justify-content:center;gap:8px;
+  font-family:var(--font-sans);font-size:13.5px;font-weight:600;
+  letter-spacing:-0.01em;border-radius:var(--radius-sm);
+  padding:10px 18px;cursor:pointer;border:1px solid transparent;
+  transition:transform .14s ease,background-color .15s ease,border-color .15s ease,box-shadow .15s ease;
+  text-decoration:none;line-height:1.2;
+}}
+.btn:hover{{transform:translateY(-1px);text-decoration:none}}
+.btn:active{{transform:translateY(0)}}
+.btn:disabled{{opacity:.55;cursor:not-allowed;transform:none}}
+.btn-primary,.btn.violet{{
+  background:var(--ink);color:#ffffff;
+  box-shadow:0 1px 2px rgba(11,16,27,0.14),0 8px 20px -10px rgba(11,16,27,0.45);
+}}
+.btn-primary:hover,.btn.violet:hover{{background:#192235;color:#ffffff}}
+.btn-emerald{{
+  background:var(--emerald);color:#ffffff;
+  box-shadow:0 1px 2px rgba(4,120,87,0.18),0 8px 20px -10px rgba(4,120,87,0.45);
+}}
+.btn-emerald:hover{{background:#065f46;color:#ffffff}}
+.btn.sec,.btn-sec{{
+  background:var(--surface);color:var(--ink);border-color:var(--line-strong);
+  box-shadow:var(--shadow-sm);
+}}
+.btn.sec:hover,.btn-sec:hover{{background:var(--surface-alt);border-color:rgba(15,23,42,0.26);color:var(--ink)}}
+.btn-sm{{padding:7px 12px;font-size:12.5px}}
+
+/* Hero */
+.hero{{padding:58px 0 42px;border-bottom:1px solid var(--line)}}
+.hero-grid{{display:grid;grid-template-columns:1.22fr 0.88fr;gap:42px;align-items:center}}
+.hero-grid > *, .pillars > *, .pg-grid > *, .pricing-sub-grid > *, .packs > *, .footer-grid > *{{min-width:0}}
+@media (max-width:940px){{.hero{{padding:36px 0 30px}}.hero-grid{{grid-template-columns:1fr;gap:28px}}}}
+.eyebrow{{
+  font-family:var(--font-mono);font-size:11.5px;font-weight:600;
+  letter-spacing:0.08em;text-transform:uppercase;color:var(--emerald);
+  margin:0 0 14px;
+}}
+h1{{
+  font-size:clamp(2.15rem,4.1vw,3.35rem);
+  line-height:1.06;letter-spacing:-0.036em;font-weight:800;
+  color:var(--ink);margin:0 0 18px;
+}}
+.hero-sub{{
+  font-size:16.5px;line-height:1.62;color:var(--ink-2);
+  margin:0 0 26px;max-width:58ch;
+}}
+.hero-sub strong{{color:var(--ink);font-weight:650}}
+.hero-sub code{{
+  font-size:13.2px;background:var(--surface-alt);border:1px solid var(--line);
+  padding:1px 6px;border-radius:5px;color:var(--ink);white-space:nowrap;
+}}
+.hero-actions{{display:flex;flex-wrap:wrap;align-items:center;gap:12px}}
+.hero-note{{
+  margin:16px 0 0;font-size:12.8px;color:var(--muted);
+  display:flex;flex-wrap:wrap;gap:6px 18px;
+}}
+.hero-note span{{
+  display:inline-flex;align-items:center;gap:6px;white-space:nowrap;
+}}
+.hero-note span::before{{
+  content:"";width:5px;height:5px;border-radius:50%;
+  background:var(--emerald);flex-shrink:0;opacity:0.75;
+}}
+
+/* Posture Spec Card */
+.spec-card{{
+  background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--radius);padding:20px 22px;
+  box-shadow:var(--shadow-md);min-width:0;
+}}
+.spec-head{{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding-bottom:12px;margin-bottom:4px;border-bottom:1px solid var(--line);
+  flex-wrap:wrap;
+}}
+.spec-title{{
+  font-family:var(--font-mono);font-size:11.5px;font-weight:650;
+  letter-spacing:0.06em;text-transform:uppercase;color:var(--muted);
+}}
+.spec-live{{
+  font-family:var(--font-mono);font-size:11px;font-weight:650;
+  color:var(--emerald);background:var(--emerald-bg);border:1px solid var(--emerald-line);
+  padding:2px 8px;border-radius:6px;white-space:nowrap;
+}}
+.spec-row{{
+  display:flex;justify-content:space-between;align-items:baseline;gap:14px;
+  padding:10px 0;border-bottom:1px solid var(--line);font-size:13px;
+}}
+.spec-row:last-child{{border-bottom:none;padding-bottom:2px}}
+.spec-k{{color:var(--muted);font-weight:500;white-space:nowrap}}
+.spec-v{{color:var(--ink);font-weight:600;text-align:right;font-family:var(--font-mono);font-size:12.2px;overflow-wrap:anywhere}}
+.spec-v.ok{{color:var(--emerald)}}
+
+/* Architectural Guarantee Pillars */
+.pillars{{
+  display:grid;grid-template-columns:repeat(3,1fr);gap:24px;
+  padding:32px 0;border-bottom:1px solid var(--line);
+}}
+@media (max-width:820px){{.pillars{{grid-template-columns:1fr;gap:18px}}}}
+.pillar-num{{
+  font-family:var(--font-mono);font-size:11.5px;font-weight:650;
+  color:var(--emerald);letter-spacing:0.05em;margin-bottom:6px;
+}}
+.pillar h3{{margin:0 0 6px;font-size:15px;font-weight:700;letter-spacing:-0.015em;color:var(--ink)}}
+.pillar p{{margin:0;font-size:13.5px;color:var(--ink-2);line-height:1.58}}
+.pillar code{{font-size:11.8px;background:var(--surface-alt);padding:1px 5px;border-radius:4px;white-space:nowrap}}
+
+/* Section Rhythm */
+section.block{{padding:52px 0;border-bottom:1px solid var(--line)}}
+section.block:last-of-type{{border-bottom:none}}
+@media (max-width:640px){{section.block{{padding:38px 0}}}}
+.sec-head{{
+  display:flex;align-items:flex-end;justify-content:space-between;
+  flex-wrap:wrap;gap:14px;margin-bottom:22px;
+}}
+.sec-kicker{{
+  font-family:var(--font-mono);font-size:11.5px;font-weight:650;
+  letter-spacing:0.07em;text-transform:uppercase;color:var(--muted);margin:0 0 6px;
+}}
+h2{{
+  font-size:clamp(1.4rem,2.4vw,1.9rem);line-height:1.18;
+  letter-spacing:-0.03em;font-weight:780;margin:0;color:var(--ink);
+}}
+.sec-sub{{margin:8px 0 0;font-size:14.5px;color:var(--ink-2);max-width:68ch}}
+.sec-sub code{{font-size:12.5px;background:var(--surface-alt);border:1px solid var(--line);padding:1px 5px;border-radius:4px}}
+
+/* Badges */
+.badge{{
+  display:inline-flex;align-items:center;gap:5px;
+  padding:4px 10px;border-radius:6px;font-size:12px;font-weight:600;
+  background:var(--surface-alt);color:var(--ink-2);border:1px solid var(--line);
+  font-family:var(--font-mono);
+}}
+.badge.ok{{background:var(--emerald-bg);color:var(--emerald);border-color:var(--emerald-line)}}
+.badge.violet{{background:var(--cobalt-bg);color:var(--cobalt);border-color:rgba(15,76,129,0.22)}}
+.badge.warn{{background:var(--warn-bg);color:var(--warn);border-color:var(--warn-line)}}
+
+/* Banners (Stripe Return & API Key Claim) */
+.banner{{
+  display:none;margin:24px 0 0;
+  background:var(--emerald-bg);border:1px solid var(--emerald-line);
+  border-radius:var(--radius);padding:18px 20px;box-shadow:var(--shadow-sm);
+}}
+.banner strong{{color:#064e3b}}
+.banner code{{background:#ffffff;border:1px solid var(--emerald-line);padding:1px 6px;border-radius:5px;font-size:12.5px}}
+.banner pre{{background:var(--console);color:#a7f3d0;border:1px solid var(--console-line);border-radius:9px;padding:12px 14px;overflow-x:auto;font-size:13px;max-width:100%}}
+
+/* Interactive Cleanroom Workbench */
+.workbench{{
+  background:var(--surface);border:1px solid var(--line);
+  border-radius:16px;padding:24px;box-shadow:var(--shadow-lg);
+  min-width:0;max-width:100%;
+}}
+@media (max-width:640px){{.workbench{{padding:16px;border-radius:13px}}}}
+.wb-top{{
+  display:flex;justify-content:space-between;align-items:center;
+  flex-wrap:wrap;gap:10px;padding-bottom:16px;margin-bottom:16px;
+  border-bottom:1px solid var(--line);
+}}
+.pg-tabs{{
+  display:flex;flex-wrap:wrap;gap:6px;margin-bottom:18px;
+  padding:4px;background:var(--surface-alt);border:1px solid var(--line);
+  border-radius:10px;
+}}
+.pg-tab{{
+  background:transparent;color:var(--ink-2);border:1px solid transparent;
+  border-radius:7px;padding:8px 13px;font-size:13px;font-weight:600;
+  cursor:pointer;font-family:var(--font-sans);transition:all .14s ease;
+}}
+.pg-tab:hover{{color:var(--ink);background:rgba(255,255,255,0.65)}}
+.pg-tab.active{{
+  background:var(--surface);color:var(--ink);
+  border-color:var(--line);box-shadow:var(--shadow-sm);
+}}
+.pg-grid{{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;align-items:start}}
+@media (max-width:860px){{.pg-grid{{grid-template-columns:minmax(0,1fr)}}}}
+.pane-bar{{
+  display:flex;justify-content:space-between;align-items:center;gap:8px;
+  margin-bottom:8px;font-size:12px;font-weight:600;color:var(--muted);
+  font-family:var(--font-mono);text-transform:uppercase;letter-spacing:0.05em;
+  flex-wrap:wrap;
+}}
+textarea{{
+  width:100%;max-width:100%;min-height:186px;background:var(--canvas);color:var(--ink);
+  border:1px solid var(--line-strong);border-radius:11px;padding:14px;
+  font-family:var(--font-mono);font-size:12.8px;line-height:1.58;resize:vertical;
+  transition:border-color .15s ease,box-shadow .15s ease;
+}}
+textarea:focus{{outline:none;border-color:var(--cobalt);box-shadow:0 0 0 3px rgba(15,76,129,0.12);background:#ffffff}}
+.console-frame{{
+  background:var(--console);border:1px solid rgba(11,16,27,0.85);
+  border-radius:11px;overflow:hidden;max-width:100%;min-width:0;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,0.06),0 10px 28px -18px rgba(11,16,27,0.45);
+}}
+.console-chrome{{
+  display:flex;align-items:center;justify-content:space-between;
+  padding:9px 13px;background:var(--console-2);
+  border-bottom:1px solid var(--console-line);
+  font-family:var(--font-mono);font-size:11.5px;color:var(--console-muted);
+}}
+.dots{{display:flex;gap:6px}}
+.dots i{{width:8px;height:8px;border-radius:50%;background:rgba(255,255,255,0.18);display:block}}
+.console-frame pre{{
+  margin:0;padding:14px;background:transparent;border:none;border-radius:0;
+  color:var(--console-ink);font-size:12.4px;line-height:1.55;
+  overflow-x:auto;max-width:100%;min-height:152px;
+  scrollbar-color:#334155 #0c111b;scrollbar-width:thin;
+}}
+.console-frame pre::-webkit-scrollbar,.receipt-panel pre::-webkit-scrollbar{{height:7px;width:7px}}
+.console-frame pre::-webkit-scrollbar-track,.receipt-panel pre::-webkit-scrollbar-track{{background:#0c111b}}
+.console-frame pre::-webkit-scrollbar-thumb,.receipt-panel pre::-webkit-scrollbar-thumb{{background:#334155;border-radius:99px}}
+.pg-actions{{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:12px}}
+.receipt-panel{{
+  margin-top:12px;background:var(--emerald-bg);
+  border:1px solid var(--emerald-line);border-radius:11px;padding:12px 14px;
+  max-width:100%;min-width:0;
+}}
+.receipt-panel pre{{
+  margin:10px 0 0;background:var(--console);color:#d1fae5;
+  border-radius:8px;padding:11px 12px;font-size:11.8px;
+  overflow-x:auto;max-width:100%;max-height:185px;
+  scrollbar-color:#334155 #0c111b;scrollbar-width:thin;
+}}
+.muted{{color:var(--muted);font-size:13px;overflow-wrap:anywhere}}
+input.txt,select.sel{{
+  background:#ffffff;color:var(--ink);border:1px solid var(--line-strong);
+  border-radius:var(--radius-sm);padding:9px 12px;font-size:13px;
+  font-family:var(--font-mono);max-width:100%;
+}}
+input.txt{{min-width:200px;flex:1}}
+input.txt:focus,select.sel:focus{{outline:none;border-color:var(--cobalt);box-shadow:0 0 0 3px rgba(15,76,129,0.12)}}
+
+/* Pricing Cards */
+.pricing-sub-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-top:20px}}
+.packs{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:18px}}
+@media (max-width:820px){{.pricing-sub-grid,.packs{{grid-template-columns:minmax(0,1fr)}}}}
+.pack{{
+  background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--radius);padding:24px;
+  display:flex;flex-direction:column;justify-content:space-between;gap:18px;
+  box-shadow:var(--shadow-sm);min-width:0;
+  transition:transform .16s ease,box-shadow .16s ease,border-color .16s ease;
+}}
+.pack:hover{{transform:translateY(-2px);box-shadow:var(--shadow-md);border-color:var(--line-strong)}}
+.pack.featured{{
+  border-color:var(--ink);
+  box-shadow:var(--shadow-md);
+}}
+.pack-label{{
+  font-family:var(--font-mono);font-size:11.5px;font-weight:650;
+  text-transform:uppercase;letter-spacing:0.06em;color:var(--muted);
+}}
+.pack.featured .pack-label{{color:var(--emerald)}}
+.price{{
+  font-size:34px;font-weight:800;letter-spacing:-0.035em;
+  color:var(--ink);margin:8px 0 4px;line-height:1.1;
+  font-variant-numeric:tabular-nums;
+}}
+.price small{{font-size:14px;font-weight:500;color:var(--muted);letter-spacing:0}}
+.pack-meta{{font-size:13.5px;color:var(--ink-2);margin:0 0 14px}}
+.pack-list{{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:9px;font-size:13px;color:var(--ink-2)}}
+.pack-list li{{position:relative;padding-left:20px;line-height:1.5;overflow-wrap:anywhere}}
+.pack-list li::before{{content:"✓";position:absolute;left:0;top:0;color:var(--emerald);font-weight:700}}
+.pack-list code{{font-size:11.8px;background:var(--surface-alt);padding:1px 5px;border-radius:4px;color:var(--ink);white-space:nowrap}}
+.pack .btn{{width:100%}}
+.recover-box{{
+  margin-top:18px;background:var(--surface);border:1px solid var(--line);
+  border-radius:11px;padding:13px 16px;
+}}
+.recover-box summary{{cursor:pointer;font-size:13.5px;font-weight:600;color:var(--ink)}}
+
+/* Tool Catalog Table */
+.filter-bar{{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}}
+.filter-btn{{
+  background:var(--surface);color:var(--ink-2);border:1px solid var(--line);
+  border-radius:8px;padding:6px 12px;font-size:12.5px;font-weight:600;
+  cursor:pointer;font-family:var(--font-sans);transition:all .14s ease;
+}}
+.filter-btn:hover{{border-color:var(--line-strong);color:var(--ink)}}
+.filter-btn.active{{background:var(--ink);color:#ffffff;border-color:var(--ink)}}
+.table-wrap{{
+  background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--radius);overflow-x:auto;box-shadow:var(--shadow-sm);
+  max-width:100%;
+}}
+table{{width:100%;border-collapse:collapse;font-size:13.2px}}
+thead th{{
+  text-align:left;padding:12px 16px;background:var(--surface-alt);
+  color:var(--muted);font-family:var(--font-mono);font-size:11.2px;
+  font-weight:650;text-transform:uppercase;letter-spacing:0.05em;
+  border-bottom:1px solid var(--line);white-space:nowrap;
+}}
+tbody td{{
+  padding:11px 16px;border-bottom:1px solid var(--line);vertical-align:top;
+}}
+tbody tr:last-child td{{border-bottom:none}}
+tbody tr:hover{{background:#fafaf7}}
+.ep-code{{font-size:12.3px;font-weight:600;color:var(--ink);white-space:nowrap}}
+.price-cell{{
+  font-family:var(--font-mono);font-weight:650;color:var(--emerald);
+  font-variant-numeric:tabular-nums;white-space:nowrap;
+}}
+.cat-tag{{
+  display:inline-block;font-family:var(--font-mono);font-size:11.2px;
+  padding:2px 8px;border-radius:5px;background:var(--surface-alt);
+  color:var(--ink-2);border:1px solid var(--line);white-space:nowrap;
+}}
+.cat-tag.cleanroom{{background:var(--emerald-bg);color:var(--emerald);border-color:var(--emerald-line)}}
+.desc-cell{{color:var(--ink-2);min-width:280px;max-width:440px;line-height:1.48}}
+
+/* Tabbed Quickstart */
+.code-tabs{{
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;
+  gap:8px;padding:10px 14px;background:var(--console-2);
+  border-bottom:1px solid var(--console-line);
+}}
+.code-tab-list{{display:flex;flex-wrap:wrap;gap:6px}}
+.code-tab{{
+  background:transparent;color:var(--console-muted);border:1px solid transparent;
+  border-radius:7px;padding:6px 11px;font-size:12.5px;font-weight:600;
+  cursor:pointer;font-family:var(--font-sans);transition:all .14s ease;
+}}
+.code-tab:hover{{color:#ffffff}}
+.code-tab.active{{background:rgba(255,255,255,0.11);color:#ffffff;border-color:rgba(255,255,255,0.14)}}
+.code-copy-btn{{
+  background:rgba(255,255,255,0.08);color:#e2e8f0;border:1px solid rgba(255,255,255,0.14);
+  border-radius:7px;padding:5px 11px;font-size:12px;font-weight:600;cursor:pointer;
+  font-family:var(--font-mono);margin-left:auto;
+}}
+.code-copy-btn:hover{{background:rgba(255,255,255,0.15)}}
+.code-pane{{display:none}}
+.code-pane.active{{display:block}}
+.code-pane pre{{min-height:120px;padding:18px;font-size:12.8px;line-height:1.62}}
+
+/* Footer & Machine Discovery */
+footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px solid var(--line)}}
+.footer-grid{{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:36px}}
+@media (max-width:860px){{.footer-grid{{grid-template-columns:minmax(0,1fr)}}}}
+.links-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px 18px;font-size:13px}}
+@media (max-width:520px){{.links-grid{{grid-template-columns:1fr}}}}
+.links-grid a{{color:var(--ink-2);font-family:var(--font-mono);font-size:12.2px;overflow-wrap:anywhere}}
+.links-grid a:hover{{color:var(--cobalt);text-decoration:underline}}
+.meta-card{{
+  background:var(--canvas);border:1px solid var(--line);
+  border-radius:12px;padding:16px 18px;min-width:0;
+}}
+.meta-row{{
+  display:flex;flex-direction:column;gap:2px;padding:8px 0;
+  border-bottom:1px solid var(--line);font-size:12.5px;
+}}
+.meta-row:last-child{{border-bottom:none;padding-bottom:0}}
+.meta-row span{{color:var(--muted);font-weight:600;font-size:11.5px;text-transform:uppercase;letter-spacing:0.04em}}
+.meta-row code{{font-size:12px;color:var(--ink);word-break:break-all}}
+.footer-bottom{{
+  margin-top:28px;padding-top:18px;border-top:1px solid var(--line);
+  display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;
+  font-size:12.5px;color:var(--muted);
+}}
+</style></head><body>
+
+<nav class="topbar" aria-label="Primary">
+  <div class="topbar-in">
+    <a href="/" class="brand">
+      <svg width="26" height="26" viewBox="0 0 64 64" aria-hidden="true">
+        <rect width="64" height="64" rx="14" fill="#0b101b"/>
+        <path d="M32 12L49 20V33C49 43.2 41.7 50.8 32 54C22.3 50.8 15 43.2 15 33V20L32 12Z" fill="none" stroke="#10b981" stroke-width="4" stroke-linejoin="round"/>
+        <path d="M25 32.5L30 37.5L40 27" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span>ai-agentz</span>
+      <span class="brand-ver">v2.2</span>
+    </a>
+    <div class="nav-links">
+      <a href="#playground">Playground</a>
+      <a href="#b2b-subscriptions">Pricing</a>
+      <a href="#tools">Tools ({len(active_specs)})</a>
+      <a href="#quickstart">Quickstart</a>
+      <a href="/openapi.json">OpenAPI</a>
+      <a href="/llms.txt">llms.txt</a>
     </div>
-    <div>
-      <pre id="pg-output" style="min-height:148px;margin-top:0">{{ "ready": true, "hint": "Click Run Cleanroom to inspect deterministic redacted JSON output." }}</pre>
-      <div id="pg-receipt-box" style="display:none;margin-top:10px">
-        <span id="pg-receipt-badge" class="badge ok"></span>
-        <pre id="pg-receipt-json" style="max-height:185px"></pre>
-      </div>
-      <button type="button" id="pg-upgrade-cta" class="btn violet" style="display:none;margin-top:10px">Unlock 100 Unlimited Production Calls ($1 Card Pack) &rarr;</button>
+    <div class="nav-cta">
+      <a href="#playground" class="btn btn-sec btn-sm">Free Sandbox</a>
+      <a href="#b2b-subscriptions" class="btn btn-primary btn-sm">Get API Key</a>
     </div>
   </div>
-</section>
+</nav>
 
-<section class="panel" id="buy-tokens">
-  <h2>Buy Unlinkable Blind-x402 Privacy Token Packs (Card or USDC)</h2>
-  <p class="muted" style="margin-top:0">{stripe_mode_note}. Uniform <code>$0.010</code> RFC 9578 blind tokens work across all 6 Privacy Cleanroom &amp; EU AI Act Evidence Pack tools with <code>&lt;2ms</code> local verification, optional <code>XChaCha20-Poly1305</code> E2E encryption, and zero payer-to-payload linkage.</p>
-  <div class="packs">
-    <div class="pack">
+<main class="wrap">
+  <header class="hero">
+    <div class="hero-grid">
       <div>
-        <span class="badge">Starter</span>
-        <div class="price">$1.00</div>
-        <p class="muted"><strong>100 Blind-x402 tokens</strong> ($0.010 / call)<br>Zero retention • ES256 receipts</p>
+        <p class="eyebrow">Zero-Retention Cleanroom &middot; EU AI Act Art. 12 &middot; x402 v2</p>
+        <h1>Cryptographic privacy guardrails for autonomous AI.</h1>
+        <p class="hero-sub">Deterministic in-RAM scrubbing for PII, HIPAA Safe Harbor, secrets, financial policy, and legal contracts at <strong>$0.010/call</strong> across <strong>{len(active_specs)} verified REST &amp; MCP tools</strong>. Zero payload retention on disk, <strong>Zero-Debit-on-Failure</strong>, and an offline-verifiable, hash-chained <code>X-Swarm-Audit-Receipt</code> on every pass.</p>
+        <div class="hero-actions">
+          <a href="#playground" class="btn btn-primary">Try Live Cleanroom — Free</a>
+          <a href="#b2b-subscriptions" class="btn btn-sec">Monthly API Keys &amp; Token Packs</a>
+        </div>
+        <div class="hero-note">
+          <span>10 free keyless sandbox calls/day</span>
+          <span>No wallet or signup required</span>
+          <span>&lt;2ms local Blind-x402 settlement</span>
+        </div>
       </div>
-      <button type="button" class="btn sec" data-stripe-bucket="bucket_1">Buy $1 Pack with Card</button>
+
+      <aside class="spec-card" aria-label="Verified Security and Protocol Posture">
+        <div class="spec-head">
+          <span class="spec-title">Live Clearinghouse Spec</span>
+          <span class="spec-live">MAINNET OPERATIONAL</span>
+        </div>
+        <div class="spec-row"><span class="spec-k">Security Posture</span><span class="spec-v ok">Grade A+ (100/100)</span></div>
+        <div class="spec-row"><span class="spec-k">On-Chain Identity</span><span class="spec-v">{erc8004_val}</span></div>
+        <div class="spec-row"><span class="spec-k">Settlement Rails</span><span class="spec-v">{rails_display}</span></div>
+        <div class="spec-row"><span class="spec-k">Privacy Engine</span><span class="spec-v">RFC 9474 Blind-x402 &middot; XChaCha20</span></div>
+        <div class="spec-row"><span class="spec-k">Audit Receipts</span><span class="spec-v">ES256 JWS &middot; RFC 8785 JCS</span></div>
+        <div class="spec-row"><span class="spec-k">Data Retention</span><span class="spec-v ok">0 bytes persisted (RAM-only)</span></div>
+      </aside>
     </div>
-    <div class="pack featured">
-      <div>
-        <span class="badge violet">Most Popular • Team</span>
-        <div class="price">$5.00</div>
-        <p class="muted"><strong>500 Blind-x402 tokens</strong> ($0.010 / call)<br>XChaCha20 E2E • Hash-chained EU AI Act logs</p>
-      </div>
-      <button type="button" class="btn violet" data-stripe-bucket="bucket_5">Buy $5 Pack with Card</button>
+  </header>
+
+  <div class="pillars" aria-label="Core Guarantees">
+    <div class="pillar">
+      <div class="pillar-num">01 / ZERO-RETENTION</div>
+      <h3>RAM-only execution &amp; E2E encryption</h3>
+      <p>Sensitive clinical, legal, and financial text is never logged or cached via <code>no-store, private</code> headers. Seal payloads end-to-end with <code>X25519</code> and <code>XChaCha20-Poly1305</code>.</p>
     </div>
-    <div class="pack">
-      <div>
-        <span class="badge ok">Enterprise Fleet</span>
-        <div class="price">$25.00</div>
-        <p class="muted"><strong>2,500 Blind-x402 tokens</strong> ($0.010 / call)<br>Corporate card invoice • Zero crypto custody</p>
-      </div>
-      <button type="button" class="btn sec" data-stripe-bucket="bucket_25">Buy $25 Pack with Card</button>
+    <div class="pillar">
+      <div class="pillar-num">02 / ZERO-DEBIT-ON-FAILURE</div>
+      <h3>Settle strictly after deterministic pass</h3>
+      <p>Every response passes Draft 2020-12 JSON Schema &amp; policy checks before on-chain settlement, blind nullifier burn, or API credit debit. HTTP <code>422</code> costs zero.</p>
+    </div>
+    <div class="pillar">
+      <div class="pillar-num">03 / EU AI ACT ART. 12</div>
+      <h3>Hash-chained ES256 audit receipts</h3>
+      <p>Every pass emits a signed <code>X-Swarm-Audit-Receipt</code> over canonical JSON. Chain calls via <code>X-Swarm-Prev-Receipt</code> and compile auditor bundles with Tool #23.</p>
     </div>
   </div>
-  <p id="stripe-status" class="muted" style="margin-top:12px">Autonomous crypto agents can also mint directly with Base or Solana USDC at <code>POST /api/v1/blind/mint</code> (<code>GET /api/v1/blind/mint</code> for full schema).</p>
-  <details style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px">
-    <summary class="muted" style="cursor:pointer;font-weight:600;color:var(--text)">Already paid? Recover a paid Stripe session (<code>cs_live_...</code>)</summary>
-    <p class="muted" style="margin:6px 0 8px">If you closed your browser before minting finished, paste your Stripe Checkout session ID below to mint &amp; download your unlinkable tokens locally.</p>
+
+  <div id="fiat-redeem-banner" class="banner">
+    <strong>Stripe Checkout Complete!</strong> Session ID: <code id="fiat-redeem-session"></code>
+    <p class="muted" style="margin:6px 0 10px">Your browser automatically blinds &amp; unblinds your RFC 9474 privacy tokens locally (zero linkage between your card and API calls), loads them into the Playground, and prepares both a <code>.json</code> download and a mobile-friendly 1-line <code>curl</code> snippet.</p>
     <div class="pg-actions" style="margin-top:0">
-      <input type="text" id="fiat-recover-session" class="txt" placeholder="cs_live_..." aria-label="Paid Stripe session ID">
-      <select id="fiat-recover-bucket" aria-label="Recovered bucket" style="background:#060b16;color:#e2e8f0;border:1px solid #233252;border-radius:8px;padding:8px 10px;font-size:13px">
+      <select id="fiat-redeem-bucket" class="sel" aria-label="Purchased bucket">
         <option value="bucket_1">$1 Pack (100 tokens)</option>
         <option value="bucket_5">$5 Pack (500 tokens)</option>
         <option value="bucket_25">$25 Pack (2,500 tokens)</option>
       </select>
-      <button type="button" id="fiat-recover-btn" class="btn sec">Recover &amp; Mint Tokens</button>
+      <button type="button" id="fiat-redeem-btn" class="btn btn-emerald">Mint &amp; Download Privacy Tokens (.json)</button>
+      <button type="button" id="fiat-redeem-download" class="btn sec" style="display:none">Download Tokens (.json)</button>
+      <button type="button" id="fiat-redeem-copy" class="btn sec" style="display:none">Copy All Tokens</button>
+      <button type="button" id="fiat-redeem-curl" class="btn sec" style="display:none">Copy 1-Line curl Snippet</button>
     </div>
-    <p id="fiat-recover-status" class="muted" style="margin:6px 0 0"></p>
-  </details>
-</section>
+    <p id="fiat-redeem-status" class="muted" style="margin:8px 0 0"></p>
+  </div>
 
-<section class="panel" id="b2b-subscriptions">
-  <h2>Instant Monthly B2B API Key Subscriptions (Zero Crypto • Standard Bearer Auth)</h2>
-  <p class="muted" style="margin-top:0">Drop a standard <code>Authorization: Bearer agz_live_...</code> API key into your CI/CD pipelines, HIPAA gateways, or enterprise LLM proxies. Full Zero-Debit-on-Failure, optional <code>XChaCha20-Poly1305</code> E2E encryption, hash-chained EU AI Act Art. 12 receipts, and self-service Stripe Billing Portal.</p>
-  <div class="packs" style="grid-template-columns:repeat(2,1fr)">
-    <div class="pack featured">
-      <div>
-        <span class="badge violet">Starter Monthly • 24% Off</span>
-        <div class="price">$19.00 <span class="muted" style="font-size:14px">/ month</span></div>
-        <p class="muted"><strong>2,500 Cleanroom &amp; Evidence Pack calls / mo</strong> ($0.0076 / call)<br>Instant <code>agz_live_...</code> API key • XChaCha20 E2E • EU AI Act Art. 12 receipts</p>
-      </div>
-      <button type="button" class="btn violet" data-stripe-plan="starter_monthly">Get Instant Monthly API Key ($19/mo)</button>
+  <div id="sub-claim-banner" class="banner">
+    <strong>Monthly Cleanroom API Key Ready!</strong> Session ID: <code id="sub-claim-session"></code>
+    <p class="muted" style="margin:6px 0 10px">Your one-time <code>agz_live_...</code> Bearer API key is generated below (only its SHA-256 hash is stored on our servers). Save it securely now &mdash; it cannot be shown again.</p>
+    <pre id="sub-claim-key-box" style="display:none;margin:8px 0"></pre>
+    <div class="pg-actions" style="margin-top:0">
+      <button type="button" id="sub-claim-btn" class="btn btn-emerald">Claim One-Time API Key</button>
+      <button type="button" id="sub-claim-copy" class="btn sec" style="display:none">Copy API Key</button>
+      <button type="button" id="sub-claim-py" class="btn sec" style="display:none">Copy Python SDK Snippet</button>
     </div>
-    <div class="pack">
+    <p id="sub-claim-status" class="muted" style="margin:8px 0 0"></p>
+  </div>
+
+  <section class="block" id="playground">
+    <div class="sec-head">
       <div>
-        <span class="badge ok">Team Monthly • 47% Off</span>
-        <div class="price">$79.00 <span class="muted" style="font-size:14px">/ month</span></div>
-        <p class="muted"><strong>15,000 Cleanroom &amp; Evidence Pack calls / mo</strong> ($0.0053 / call)<br>Corporate Stripe invoice • Self-service Billing Portal • Full fleet SLA</p>
+        <p class="sec-kicker">Interactive Workbench</p>
+        <h2>Live Cleanroom Playground</h2>
+        <p class="sec-sub">Run real zero-retention redaction right in your browser (10 free calls/day/IP). Your browser verifies every returned ES256 <code>X-Swarm-Audit-Receipt</code> offline via WebCrypto and hash-chains sequential runs.</p>
       </div>
-      <button type="button" class="btn sec" data-stripe-plan="team_monthly">Get Team API Key ($79/mo)</button>
+    </div>
+
+    <div class="workbench">
+      <div class="wb-top">
+        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px">
+          <span id="pg-mode-badge" class="badge">Mode: Free Keyless Sandbox</span>
+          <span id="pg-chain-badge" class="badge violet">Chain depth: 0</span>
+        </div>
+        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px">
+          <button type="button" id="pg-wallet-download" class="btn sec btn-sm" style="display:none">Download Backup (.json)</button>
+          <button type="button" id="pg-wallet-clear" class="btn sec btn-sm" style="display:none">Clear Wallet</button>
+        </div>
+      </div>
+
+      <div class="pg-tabs" role="tablist" aria-label="Cleanroom Tools">
+        <button type="button" class="pg-tab active" data-cleanroom-tool="x402_cleanroom_pii_firewall">PII &amp; Prompt Firewall</button>
+        <button type="button" class="pg-tab" data-cleanroom-tool="x402_cleanroom_hipaa_phi_scrubber">HIPAA Safe Harbor (12 Classes + 90+)</button>
+        <button type="button" class="pg-tab" data-cleanroom-tool="x402_cleanroom_secret_scanner">DevSecOps Secret Scanner</button>
+        <button type="button" class="pg-tab" data-cleanroom-tool="x402_cleanroom_contract_risk_audit">Legal Contract Risk Audit</button>
+        <button type="button" class="pg-tab" data-cleanroom-tool="x402_private_financial_guardrail">Financial Policy Guardrail</button>
+      </div>
+
+      <div class="pg-grid">
+        <div>
+          <div class="pane-bar">
+            <span>Input Payload</span>
+            <span id="pg-bytes"></span>
+          </div>
+          <textarea id="pg-input" aria-label="Cleanroom sample input"></textarea>
+          <div class="pg-actions">
+            <button type="button" id="pg-run" class="btn btn-primary">Run Cleanroom (Free Sandbox)</button>
+            <button type="button" id="pg-reset" class="btn sec">Reset Chain</button>
+          </div>
+          <p id="pg-status" class="muted" style="margin:10px 0 0">Click <strong>Run Cleanroom</strong> to scrub live &amp; verify the ES256 receipt in-browser.</p>
+        </div>
+
+        <div>
+          <div class="pane-bar">
+            <span>Deterministic Response</span>
+            <span>RAM-only &middot; no-store</span>
+          </div>
+          <div class="console-frame">
+            <div class="console-chrome">
+              <span class="dots"><i></i><i></i><i></i></span>
+              <span>POST /api/v1/* &rarr; JSON</span>
+            </div>
+            <pre id="pg-output">{{ "ready": true, "hint": "Click Run Cleanroom to inspect deterministic redacted JSON output." }}</pre>
+          </div>
+          <div id="pg-receipt-box" class="receipt-panel" style="display:none">
+            <span id="pg-receipt-badge" class="badge ok"></span>
+            <pre id="pg-receipt-json"></pre>
+          </div>
+          <button type="button" id="pg-upgrade-cta" class="btn btn-emerald" style="display:none;margin-top:12px">Unlock 100 Unlimited Production Calls ($1 Card Pack) &rarr;</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" id="b2b-subscriptions">
+    <div class="sec-head">
+      <div>
+        <p class="sec-kicker">B2B Recurring API Access</p>
+        <h2>Monthly Cleanroom API Key Subscriptions</h2>
+        <p class="sec-sub">Standard <code>Authorization: Bearer agz_live_...</code> keys for CI/CD pipelines, HIPAA gateways, and enterprise LLM proxies. Full Zero-Debit-on-Failure, optional <code>XChaCha20-Poly1305</code> E2E encryption, hash-chained EU AI Act Art. 12 receipts, and self-service Stripe Billing Portal.</p>
+      </div>
+    </div>
+
+    <div class="pricing-sub-grid">
+      <div class="pack featured">
+        <div>
+          <div class="pack-label">Starter Monthly &middot; Save 24%</div>
+          <div class="price">$19<small> / month</small></div>
+          <p class="pack-meta"><strong>2,500 Cleanroom &amp; Evidence Pack calls / mo</strong> ($0.0076 / call)</p>
+          <ul class="pack-list">
+            <li>Instant SHA-256 hashed <code>agz_live_...</code> Bearer API key</li>
+            <li>All 6 Privacy Cleanroom &amp; EU AI Act Art. 12 tools included</li>
+            <li>Optional <code>X25519 + XChaCha20-Poly1305</code> E2E encryption</li>
+            <li>Zero-Debit-on-Failure &amp; automatic monthly credit refill</li>
+          </ul>
+        </div>
+        <button type="button" class="btn btn-primary" data-stripe-plan="starter_monthly">Get Instant Monthly API Key ($19/mo)</button>
+      </div>
+
+      <div class="pack">
+        <div>
+          <div class="pack-label">Team Monthly &middot; Save 47%</div>
+          <div class="price">$79<small> / month</small></div>
+          <p class="pack-meta"><strong>15,000 Cleanroom &amp; Evidence Pack calls / mo</strong> ($0.0053 / call)</p>
+          <ul class="pack-list">
+            <li>High-volume production quota for multi-agent fleets</li>
+            <li>Corporate Stripe invoicing &amp; self-service Billing Portal</li>
+            <li>Offline-verifiable ES256 receipts accepted by Tool #23</li>
+            <li>Usage telemetry at <code>GET /api/v1/billing/usage</code></li>
+          </ul>
+        </div>
+        <button type="button" class="btn sec" data-stripe-plan="team_monthly">Get Team API Key ($79/mo)</button>
+      </div>
+    </div>
+    <p id="sub-status" class="muted" style="margin:14px 0 0">Programmatic discovery: <code>GET /api/v1/billing/plans</code> &middot; Usage: <code>GET /api/v1/billing/usage</code> &middot; Billing Portal: <code>POST /api/v1/billing/portal</code>.</p>
+  </section>
+
+  <section class="block" id="buy-tokens">
+    <div class="sec-head">
+      <div>
+        <p class="sec-kicker">Unlinkable Pay-As-You-Go</p>
+        <h2>Blind-x402 Privacy Token Packs (Card or USDC)</h2>
+        <p class="sec-sub">{stripe_mode_note}. Uniform <code>$0.010</code> RFC 9474/9578 RSA blind tokens work across all 6 Privacy Cleanroom &amp; EU AI Act Evidence Pack tools with <code>&lt;2ms</code> local verification and zero payer-to-payload linkage.</p>
+      </div>
+    </div>
+
+    <div class="packs">
+      <div class="pack">
+        <div>
+          <div class="pack-label">Starter Pack</div>
+          <div class="price">$1<small>.00</small></div>
+          <p class="pack-meta"><strong>100 Blind-x402 tokens</strong> ($0.010 / call)</p>
+          <ul class="pack-list">
+            <li>Zero retention &amp; offline ES256 receipts</li>
+            <li>Auto-mints in browser as <code>.json</code> pack</li>
+          </ul>
+        </div>
+        <button type="button" class="btn sec" data-stripe-bucket="bucket_1">Buy $1 Pack with Card</button>
+      </div>
+
+      <div class="pack featured">
+        <div>
+          <div class="pack-label">Most Popular &middot; Team Pack</div>
+          <div class="price">$5<small>.00</small></div>
+          <p class="pack-meta"><strong>500 Blind-x402 tokens</strong> ($0.010 / call)</p>
+          <ul class="pack-list">
+            <li>XChaCha20 E2E + hash-chained EU AI Act logs</li>
+            <li>Drop-in <code>CleanroomGuard.from_token_file()</code></li>
+          </ul>
+        </div>
+        <button type="button" class="btn btn-primary" data-stripe-bucket="bucket_5">Buy $5 Pack with Card</button>
+      </div>
+
+      <div class="pack">
+        <div>
+          <div class="pack-label">Enterprise Fleet Pack</div>
+          <div class="price">$25<small>.00</small></div>
+          <p class="pack-meta"><strong>2,500 Blind-x402 tokens</strong> ($0.010 / call)</p>
+          <ul class="pack-list">
+            <li>Corporate card invoice &middot; zero crypto custody</li>
+            <li>Unlinkable tokens for air-gapped CI workers</li>
+          </ul>
+        </div>
+        <button type="button" class="btn sec" data-stripe-bucket="bucket_25">Buy $25 Pack with Card</button>
+      </div>
+    </div>
+
+    <p id="stripe-status" class="muted" style="margin:14px 0 0">Autonomous crypto agents can also mint directly with Base or Solana USDC at <code>POST /api/v1/blind/mint</code> (<code>GET /api/v1/blind/mint</code> for full schema).</p>
+
+    <details class="recover-box">
+      <summary>Already paid? Recover a paid Stripe session (<code>cs_live_...</code>)</summary>
+      <p class="muted" style="margin:8px 0 10px">If you closed your browser before minting finished, paste your Stripe Checkout session ID below to mint &amp; download your unlinkable tokens locally.</p>
+      <div class="pg-actions" style="margin-top:0">
+        <input type="text" id="fiat-recover-session" class="txt" placeholder="cs_live_..." aria-label="Paid Stripe session ID">
+        <select id="fiat-recover-bucket" class="sel" aria-label="Recovered bucket">
+          <option value="bucket_1">$1 Pack (100 tokens)</option>
+          <option value="bucket_5">$5 Pack (500 tokens)</option>
+          <option value="bucket_25">$25 Pack (2,500 tokens)</option>
+        </select>
+        <button type="button" id="fiat-recover-btn" class="btn sec">Recover &amp; Mint Tokens</button>
+      </div>
+      <p id="fiat-recover-status" class="muted" style="margin:8px 0 0"></p>
+    </details>
+  </section>
+
+  <section class="block" id="tools">
+    <div class="sec-head">
+      <div>
+        <p class="sec-kicker">Verified API Surface</p>
+        <h2>{len(active_specs)} Active Tools (REST POST &amp; Stateless MCP)</h2>
+        <p class="sec-sub">Every endpoint supports Direct HTTP REST, Streamable HTTP MCP (<code>/mcp</code>), A2A JSON-RPC (<code>/a2a</code>), and deterministic Zero-Debit-on-Failure verification.</p>
+      </div>
+    </div>
+
+    <div class="filter-bar" role="group" aria-label="Filter tool catalog">
+      <button type="button" class="filter-btn active" data-tool-filter="all">All ({len(active_specs)})</button>
+      <button type="button" class="filter-btn" data-tool-filter="cleanroom">Privacy Cleanroom ({cleanroom_count})</button>
+      <button type="button" class="filter-btn" data-tool-filter="security">Security &amp; Guardrails</button>
+      <button type="button" class="filter-btn" data-tool-filter="intel">On-Chain &amp; Research</button>
+      <button type="button" class="filter-btn" data-tool-filter="extract">JSON &amp; Extraction</button>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>REST Endpoint</th><th>Price (USDC)</th><th>Category</th><th>Description</th></tr></thead>
+        <tbody id="tools-tbody">{rows}</tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="block" id="quickstart">
+    <div class="sec-head">
+      <div>
+        <p class="sec-kicker">Developer Integration</p>
+        <h2>Integrate in 3 Lines</h2>
+        <p class="sec-sub">Start with the keyless free sandbox, drop in a monthly <code>agz_live_...</code> API key, load a downloaded Blind-x402 <code>.json</code> pack, or connect any MCP/x402 agent wallet.</p>
+      </div>
+    </div>
+
+    <div class="console-frame">
+      <div class="code-tabs">
+        <div class="code-tab-list" role="tablist" aria-label="Quickstart examples">
+          <button type="button" class="code-tab active" data-code-tab="py">Python SDK</button>
+          <button type="button" class="code-tab" data-code-tab="curl">cURL Sandbox</button>
+          <button type="button" class="code-tab" data-code-tab="ts">TypeScript @x402/fetch</button>
+          <button type="button" class="code-tab" data-code-tab="mcp">MCP Config</button>
+          <button type="button" class="code-tab" data-code-tab="verify">Verify ES256 Receipt</button>
+        </div>
+        <button type="button" id="qs-copy-btn" class="code-copy-btn">Copy</button>
+      </div>
+      <div class="code-pane active" data-code-pane="py"><pre>{_html_escape(sdk_example)}</pre></div>
+      <div class="code-pane" data-code-pane="curl"><pre>{_html_escape(curl_example)}</pre></div>
+      <div class="code-pane" data-code-pane="ts"><pre>{_html_escape(ts_example)}</pre></div>
+      <div class="code-pane" data-code-pane="mcp"><pre>{_html_escape(mcp_example)}</pre></div>
+      <div class="code-pane" data-code-pane="verify"><pre>{_html_escape(audit_verify_example)}</pre></div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="footer-grid">
+      <div>
+        <p class="sec-kicker" style="margin-bottom:12px">Machine-Readable Discovery (MCP, UCP, A2A, x402 &amp; ERC-8004)</p>
+        <div class="links-grid">
+          <a href="/.well-known/ucp">/.well-known/ucp (UCP + AP2)</a>
+          <a href="/.well-known/erc-8004.json">/.well-known/erc-8004.json</a>
+          <a href="/.well-known/blind-x402.json">/.well-known/blind-x402.json</a>
+          <a href="/.well-known/x402">/.well-known/x402</a>
+          <a href="/.well-known/x402.json">/.well-known/x402.json</a>
+          <a href="/.well-known/agent-card.json">/.well-known/agent-card.json</a>
+          <a href="/.well-known/mcp.json">/.well-known/mcp.json</a>
+          <a href="/.well-known/paycheck.json">/.well-known/paycheck.json</a>
+          <a href="/api/v1">/api/v1 (REST Index)</a>
+          <a href="/openapi.json">/openapi.json (OpenAPI 3.1)</a>
+          <a href="/llms.txt">/llms.txt</a>
+          <a href="/agents.json">/agents.json</a>
+          <a href="/.well-known/glama.json">/.well-known/glama.json</a>
+          <a href="/health">/health</a>
+        </div>
+      </div>
+
+      <div class="meta-card">
+        <p class="sec-kicker" style="margin-bottom:8px">Canonical Settlement Parameters</p>
+        <div class="meta-row"><span>Base Pay-To</span><code>{_html_escape(active_x402.pay_to)}</code></div>
+        {solana_footer}
+        <div class="meta-row"><span>USDC Asset ({_html_escape(active_x402.network)})</span><code>{_html_escape(active_x402.asset)}</code></div>
+        <div class="meta-row"><span>Facilitator</span><code>{_html_escape(active_x402.facilitator_url)}</code></div>
+        <div class="meta-row"><span>Programmatic Referral Rebate</span><code>{active_x402.referrer_bps / 100:.1f}% via X-X402-Referrer</code></div>
+      </div>
+    </div>
+
+    <div class="footer-bottom">
+      <span>ai-agentz.com &mdash; Zero-Retention Privacy Cleanroom &amp; x402 Trust Clearinghouse</span>
+      <span><a href="https://github.com/grainbelter/grainbelter-x402-extract-mcp">GitHub Repository</a> &middot; <a href="/api/v1/billing/plans">Billing Plans JSON</a></span>
     </div>
   </div>
-  <p id="sub-status" class="muted" style="margin-top:12px">Programmatic discovery: <code>GET /api/v1/billing/plans</code> • Usage check: <code>GET /api/v1/billing/usage</code> • Billing Portal: <code>POST /api/v1/billing/portal</code>.</p>
-</section>
-
-<section class="panel">
-  <h2>Machine-Readable Discovery (MCP, UCP, A2A, x402 &amp; ERC-8004)</h2>
-  <div class="links">
-    <a href="/.well-known/ucp">UCP + AP2 (/.well-known/ucp)</a>
-    <a href="/.well-known/erc-8004.json">ERC-8004 Identity (/.well-known/erc-8004.json)</a>
-    <a href="/.well-known/blind-x402.json">Blind-x402 &amp; X25519 (/.well-known/blind-x402.json)</a>
-    <a href="/.well-known/x402">x402 Discovery (/.well-known/x402)</a>
-    <a href="/.well-known/x402.json">x402 Manifest (/.well-known/x402.json)</a>
-    <a href="/.well-known/agent-card.json">A2A Agent Card &amp; JWKS (/.well-known/agent-card.json)</a>
-    <a href="/.well-known/mcp.json">MCP Server Card (/.well-known/mcp.json)</a>
-    <a href="/.well-known/paycheck.json">PayCheck (/.well-known/paycheck.json)</a>
-    <a href="/api/v1">REST Index (/api/v1)</a>
-    <a href="/openapi.json">OpenAPI 3.1 (/openapi.json)</a>
-    <a href="/llms.txt">llms.txt</a>
-    <a href="/agents.json">agents.json</a>
-    <a href="/.well-known/glama.json">glama.json</a>
-    <a href="/health">Health (/health)</a>
-  </div>
-</section>
-
-<section class="panel">
-  <h2>{len(active_specs)} Active Paid Tools (REST POST &amp; MCP)</h2>
-  <table><thead><tr><th>REST Endpoint</th><th>Price (USDC)</th><th>Category</th><th>Description</th></tr></thead>
-  <tbody>{rows}</tbody></table>
-</section>
-
-<section class="panel">
-  <h2>Quickstart: 3-Line SDK, Free Sandbox curl, @x402/fetch, MCP &amp; Audit Receipts</h2>
-  <h3>1. 3-Line Python Cleanroom SDK (<code>ai-agentz-cleanroom</code>)</h3>
-  <pre>{_html_escape(sdk_example)}</pre>
-  <h3>2. Keyless Free Sandbox Preview (<code>curl</code>)</h3>
-  <pre>{_html_escape(curl_example)}</pre>
-  <h3>3. Autonomous Paid REST Client (TypeScript <code>@x402/fetch</code>)</h3>
-  <pre>{_html_escape(ts_example)}</pre>
-  <h3>4. Stateless MCP Client Config (Claude / Cursor / LangChain)</h3>
-  <pre>{_html_escape(mcp_example)}</pre>
-  <h3>5. Verify <code>X-Swarm-Audit-Receipt</code> Offline (ES256 + RFC 8785 JCS)</h3>
-  <pre>{_html_escape(audit_verify_example)}</pre>
-  <p class="muted">Base Pay-To: <code>{_html_escape(active_x402.pay_to)}</code>{solana_footer} | USDC Asset: <code>{_html_escape(active_x402.asset)}</code> | Facilitator: <code>{_html_escape(active_x402.facilitator_url)}</code> | Referral Rebate: <code>{active_x402.referrer_bps / 100:.1f}%</code> via <code>X-X402-Referrer</code></p>
-</section>
-</div>
+</footer>
 <script src="/playground.js" defer></script>
 </body></html>"""
         return HTMLResponse(html)

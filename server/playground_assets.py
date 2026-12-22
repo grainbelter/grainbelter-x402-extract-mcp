@@ -425,10 +425,10 @@ PLAYGROUND_JS = r"""(function (root) {
       const n = new TextEncoder().encode(inputEl.value).length;
       if (loadedBlindTokens.length > 0) {
         bytesEl.textContent = n + " B (unlimited Blind-x402 mode)";
-        bytesEl.style.color = "#4ade80";
+        bytesEl.style.color = "#047857";
       } else {
         bytesEl.textContent = n + " / 1800 B sandbox limit";
-        bytesEl.style.color = n > 1800 ? "#f87171" : "#94a3b8";
+        bytesEl.style.color = n > 1800 ? "#b91c1c" : "#64748b";
       }
     }
 
@@ -515,7 +515,13 @@ PLAYGROUND_JS = r"""(function (root) {
           body: JSON.stringify(body)
         });
         const elapsed = (performance.now() - t0).toFixed(1);
-        const data = await resp.json();
+        const rawBody = await resp.text();
+        let data = {};
+        try {
+          data = rawBody ? JSON.parse(rawBody) : {};
+        } catch (_parseErr) {
+          data = { error: rawBody.slice(0, 300) || ("HTTP " + resp.status) };
+        }
 
         if (resp.status === 200 && usingBlind) {
           loadedBlindTokens.shift();
@@ -920,6 +926,50 @@ PLAYGROUND_JS = r"""(function (root) {
         try {
           await navigator.clipboard.writeText(snippet);
           if (subClaimStatus) subClaimStatus.textContent = "Copied Python SDK snippet with your API key!";
+        } catch (_e) {}
+      });
+    }
+
+    // Tool Catalog Category Filter
+    const toolFilterBtns = Array.from(document.querySelectorAll("[data-tool-filter]"));
+    const toolRows = Array.from(document.querySelectorAll("#tools-tbody tr[data-tool-group]"));
+    if (toolFilterBtns.length && toolRows.length) {
+      toolFilterBtns.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const group = btn.getAttribute("data-tool-filter") || "all";
+          toolFilterBtns.forEach((b) => b.classList.toggle("active", b === btn));
+          toolRows.forEach((row) => {
+            const rg = row.getAttribute("data-tool-group") || "";
+            row.style.display = (group === "all" || rg === group) ? "" : "none";
+          });
+        });
+      });
+    }
+
+    // Tabbed Developer Quickstart + Copy Button
+    const codeTabs = Array.from(document.querySelectorAll("[data-code-tab]"));
+    const codePanes = Array.from(document.querySelectorAll("[data-code-pane]"));
+    const qsCopyBtn = document.getElementById("qs-copy-btn");
+    if (codeTabs.length && codePanes.length) {
+      codeTabs.forEach((tab) => {
+        tab.addEventListener("click", () => {
+          const target = tab.getAttribute("data-code-tab");
+          codeTabs.forEach((t) => t.classList.toggle("active", t === tab));
+          codePanes.forEach((pane) => {
+            pane.classList.toggle("active", pane.getAttribute("data-code-pane") === target);
+          });
+        });
+      });
+    }
+    if (qsCopyBtn) {
+      qsCopyBtn.addEventListener("click", async () => {
+        const activePre = document.querySelector(".code-pane.active pre");
+        if (!activePre) return;
+        try {
+          await navigator.clipboard.writeText(activePre.textContent || "");
+          const orig = qsCopyBtn.textContent;
+          qsCopyBtn.textContent = "Copied!";
+          setTimeout(() => { qsCopyBtn.textContent = orig || "Copy"; }, 1600);
         } catch (_e) {}
       });
     }
