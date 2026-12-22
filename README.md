@@ -16,7 +16,7 @@ Every paid request enforces **Zero-Debit-on-Failure**, **Privacy-Preserving Exec
 2. Output is validated against strict **Draft 2020-12 JSON Schema** and deterministic financial/compliance invariants, with **`Cache-Control: no-store, private`** on all 402 and paid responses.
 3. On-chain `/settle` (or atomic SQLite WAL blind nullifier burn) executes **strictly AFTER deterministic PASS**. Any verification failure returns HTTP `422` (REST) or `isError: true` (MCP) with **`0` atomic USDC debited** and unspent blind tokens preserved.
 4. Every PASS response attaches an offline-verifiable, **hash-chainable** (`X-Swarm-Prev-Receipt` → `prev_receipt_sha256`) **`X-Swarm-Audit-Receipt`** compact **ES256 JWS** over **RFC 8785 canonical JSON**, verifiable offline against `/.well-known/agent-card.json` or compiled into an auditor-ready **EU AI Act Art. 12 / HIPAA Evidence Pack** via Tool #23.
-5. All 6 Zero-Retention Cleanroom tools (`$0.0250` USDC) support **Blind-x402 (`RFC 9578`)** anonymous tokens (funded via Base/Solana USDC or **Stripe/AP2 Fiat Checkout**), **`X25519 + XChaCha20-Poly1305`** end-to-end encrypted envelopes on both Blind-x402 and standard `exact` calls (`$0.015` floor), and **Tari Ootle Stealth** (`X-X402-Referrer-Stealth`).
+5. All 6 Zero-Retention Cleanroom tools (`$0.0100` USDC) support **Blind-x402 (`RFC 9578`)** anonymous tokens (`$1=100`, `$5=500`, `$25=2,500`, funded via Base/Solana USDC or **Stripe/AP2 Fiat Checkout**), **`X25519 + XChaCha20-Poly1305`** end-to-end encrypted envelopes on both Blind-x402 and standard `exact` calls (`$0.010` floor), and **Tari Ootle Stealth** (`X-X402-Referrer-Stealth`).
 
 ---
 
@@ -92,12 +92,12 @@ You can browse all 23 tool definitions, inspect their quality score, and test th
 | 15 | `audit_x402_endpoint` | `POST /api/v1/audit_x402_endpoint` | `$0.0050` | SSRF-safe live x402 v1/v2/MCP **2026 Five-Attack Security Suite** (`A+`–`F` grade, cache-leakage, timeout, spoofing & canonical asset checks) |
 | 16 | `web_research_search` | `POST /api/v1/web_research_search` | `$0.0060` | Concurrent multi-source research search across Wikipedia, GitHub, Hacker News & arXiv |
 | 17 | `solana_onchain_intel` | `POST /api/v1/solana_onchain_intel` | `$0.0080` | Live Solana Mainnet wallet, SOL balance, SPL USDC ATA & custom mint balance, recent tx & x402 readiness intel |
-| 18 | `x402_cleanroom_pii_firewall` | `POST /api/v1/x402_cleanroom_pii_firewall` | `$0.0250` | **Zero-Retention Cleanroom** PII, Luhn CC, SSN, IBAN, API secret & prompt-injection firewall |
-| 19 | `x402_private_financial_guardrail` | `POST /api/v1/x402_private_financial_guardrail` | `$0.0250` | **Zero-Retention Cleanroom** exact-`Decimal` treasury spend-cap, replay, sanction & concentration guardrail |
-| 20 | `x402_cleanroom_hipaa_phi_scrubber` | `POST /api/v1/x402_cleanroom_hipaa_phi_scrubber` | `$0.0250` | **Zero-Retention Cleanroom** HIPAA Safe Harbor (12 deterministic text PHI classes) clinical de-identifier |
-| 21 | `x402_cleanroom_secret_scanner` | `POST /api/v1/x402_cleanroom_secret_scanner` | `$0.0250` | **Zero-Retention Cleanroom** DevSecOps & AI agent code/config/prompt secret leak scanner |
-| 22 | `x402_cleanroom_contract_risk_audit` | `POST /api/v1/x402_cleanroom_contract_risk_audit` | `$0.0250` | **Zero-Retention Cleanroom** confidential legal/NDA/SaaS contract risk clause auditor |
-| 23 | `x402_compliance_evidence_pack` | `POST /api/v1/x402_compliance_evidence_pack` | `$0.0250` | **Zero-Retention Compliance** verifies hash-chained ES256 `X-Swarm-Audit-Receipt` tokens into an auditor-ready EU AI Act Art. 12 / HIPAA / SOC2 Evidence Pack |
+| 18 | `x402_cleanroom_pii_firewall` | `POST /api/v1/x402_cleanroom_pii_firewall` | `$0.0100` | **Zero-Retention Cleanroom** PII, Luhn CC, SSN, IBAN, API secret & prompt-injection firewall |
+| 19 | `x402_private_financial_guardrail` | `POST /api/v1/x402_private_financial_guardrail` | `$0.0100` | **Zero-Retention Cleanroom** exact-`Decimal` treasury spend-cap, replay, sanction & concentration guardrail |
+| 20 | `x402_cleanroom_hipaa_phi_scrubber` | `POST /api/v1/x402_cleanroom_hipaa_phi_scrubber` | `$0.0100` | **Zero-Retention Cleanroom** HIPAA Safe Harbor (12 deterministic text PHI classes + ages >89) clinical de-identifier |
+| 21 | `x402_cleanroom_secret_scanner` | `POST /api/v1/x402_cleanroom_secret_scanner` | `$0.0100` | **Zero-Retention Cleanroom** DevSecOps & AI agent code/config/prompt secret leak scanner |
+| 22 | `x402_cleanroom_contract_risk_audit` | `POST /api/v1/x402_cleanroom_contract_risk_audit` | `$0.0100` | **Zero-Retention Cleanroom** confidential legal/NDA/SaaS contract risk clause auditor |
+| 23 | `x402_compliance_evidence_pack` | `POST /api/v1/x402_compliance_evidence_pack` | `$0.0100` | **Zero-Retention Compliance** verifies hash-chained ES256 `X-Swarm-Audit-Receipt` tokens into an auditor-ready EU AI Act Art. 12 / HIPAA / SOC2 Evidence Pack |
 
 ---
 

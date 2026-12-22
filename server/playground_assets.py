@@ -56,7 +56,7 @@ PLAYGROUND_JS = r"""(function (root) {
     }
   };
 
-  const BUCKET_COUNTS = { bucket_1: 40, bucket_5: 200, bucket_25: 1000 };
+  const BUCKET_COUNTS = { bucket_1: 100, bucket_5: 500, bucket_25: 2500 };
   const BLIND_TOKEN_PREFIX = "bx402_v1_rsa_";
   const SHA384_LEN = 48;
 
@@ -364,7 +364,7 @@ PLAYGROUND_JS = r"""(function (root) {
         protocol: "blind-x402",
         rfc: "RFC 9474 / RFC 9578 (RSABSSA-SHA384-PSSZERO-Deterministic)",
         bucket_id: bucketId,
-        denomination_usd: "0.0250",
+        denomination_usd: "0.0100",
         minted_at_utc: new Date().toISOString(),
         token_count: tokens.length,
         usage: "Pass any token in header 'X-Blind-x402-Token: <token>' or CleanroomGuard(mode='blind', blind_tokens=tokens)",
@@ -545,7 +545,7 @@ PLAYGROUND_JS = r"""(function (root) {
             }
           } else {
             statusEl.textContent =
-              "Free daily sandbox limit reached (or payload > 2KB) — unlock 40 unlimited production calls for $1 below.";
+              "Free daily sandbox limit reached (or payload > 2KB) — unlock 100 unlimited production calls for $1 below.";
             if (upgradeCta) upgradeCta.style.display = "inline-block";
           }
           outputEl.textContent = JSON.stringify(data, null, 2);
@@ -619,7 +619,7 @@ PLAYGROUND_JS = r"""(function (root) {
       });
     });
 
-    // 1-Click In-Browser RFC 9474 Blind-x402 Minting after Stripe Checkout Return
+    // In-Browser RFC 9474 Blind-x402 Auto-Mint on Stripe Return + Paid Session Recovery
     const params = new URLSearchParams(window.location.search);
     const returnedSession = params.get("fiat_mint_session");
     const returnedBucket = params.get("fiat_mint_bucket") || "bucket_1";
@@ -629,91 +629,151 @@ PLAYGROUND_JS = r"""(function (root) {
     const redeemBtn = document.getElementById("fiat-redeem-btn");
     const redeemDlBtn = document.getElementById("fiat-redeem-download");
     const redeemCopyBtn = document.getElementById("fiat-redeem-copy");
+    const redeemCurlBtn = document.getElementById("fiat-redeem-curl");
     const redeemStatus = document.getElementById("fiat-redeem-status");
+    const recoverInput = document.getElementById("fiat-recover-session");
+    const recoverBucketSel = document.getElementById("fiat-recover-bucket");
+    const recoverBtn = document.getElementById("fiat-recover-btn");
+    const recoverStatus = document.getElementById("fiat-recover-status");
+    let activeRedeemSession = returnedSession || "";
     let lastMintedTokens = [];
     let lastMintedBucket = returnedBucket;
+    let mintInFlight = false;
+
+    async function runFiatRedeem(sessionId, bucketId, targetStatusEl, triggerBtn, allowBucketRetry) {
+      if (mintInFlight) return;
+      const cleanSession = String(sessionId || "").trim();
+      if (!/^cs_[A-Za-z0-9_]{8,128}$/.test(cleanSession)) {
+        if (targetStatusEl) targetStatusEl.textContent = "Enter a valid Stripe Checkout session ID starting with cs_live_ or cs_test_.";
+        return;
+      }
+      const resolvedBucket = BUCKET_COUNTS[bucketId] ? bucketId : "bucket_1";
+      const count = BUCKET_COUNTS[resolvedBucket] || 100;
+      mintInFlight = true;
+      if (triggerBtn) triggerBtn.disabled = true;
+      if (redeemBtn && redeemBtn !== triggerBtn) redeemBtn.disabled = true;
+      if (redeemBanner && redeemSessionEl) {
+        redeemSessionEl.textContent = cleanSession;
+        if (redeemBucketSel) redeemBucketSel.value = resolvedBucket;
+        redeemBanner.style.display = "block";
+      }
+      const setStatus = (msg) => {
+        if (redeemStatus) redeemStatus.textContent = msg;
+        if (targetStatusEl && targetStatusEl !== redeemStatus) targetStatusEl.textContent = msg;
+      };
+      setStatus("Fetching issuer RSA-2048 public key...");
+      try {
+        const discResp = await fetch("/.well-known/blind-x402.json");
+        if (!discResp.ok) throw new Error("Failed to fetch /.well-known/blind-x402.json");
+        const disc = await discResp.json();
+        const jwk = disc.jwks.keys[0];
+        const pubN = bytesToBigInt(b64urlToBytes(jwk.n));
+        const pubE = bytesToBigInt(b64urlToBytes(jwk.e));
+        const kid = jwk.kid;
+
+        const blindedB64List = [];
+        const states = [];
+        for (let i = 0; i < count; i++) {
+          const nonce = new Uint8Array(32);
+          crypto.getRandomValues(nonce);
+          const { blindedBytes, invR } = await blindMessage(nonce, pubN, pubE);
+          blindedB64List.push(bytesToB64url(blindedBytes));
+          states.push({ nonce, invR });
+          if ((i + 1) % 25 === 0 || i + 1 === count) {
+            setStatus("Blinding " + (i + 1) + " / " + count + " unlinkable tokens locally in your browser...");
+            await new Promise((r) => setTimeout(r, 0));
+          }
+        }
+
+        setStatus("Verifying Stripe payment & requesting blind signatures...");
+        const mintResp = await fetch("/api/v1/blind/mint/fiat-redeem", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            session_id: cleanSession,
+            bucket_id: resolvedBucket,
+            blinded_messages: blindedB64List
+          })
+        });
+        const mintData = await mintResp.json();
+        if (!mintResp.ok) {
+          if (
+            allowBucketRetry &&
+            mintData &&
+            typeof mintData.expected_bucket_id === "string" &&
+            BUCKET_COUNTS[mintData.expected_bucket_id] &&
+            mintData.expected_bucket_id !== resolvedBucket
+          ) {
+            mintInFlight = false;
+            if (redeemBucketSel) redeemBucketSel.value = mintData.expected_bucket_id;
+            if (recoverBucketSel) recoverBucketSel.value = mintData.expected_bucket_id;
+            setStatus("Detected purchased pack " + mintData.expected_bucket_id + " — retrying automatically...");
+            return await runFiatRedeem(cleanSession, mintData.expected_bucket_id, targetStatusEl, triggerBtn, false);
+          }
+          throw new Error(mintData.error || ("HTTP " + mintResp.status));
+        }
+
+        const minted = [];
+        for (let i = 0; i < mintData.blind_signatures.length; i++) {
+          const sigBytes = b64urlToBytes(mintData.blind_signatures[i]);
+          minted.push(await finalizeToken(states[i].nonce, sigBytes, states[i].invR, pubN, kid, pubE));
+        }
+        lastMintedTokens = minted;
+        lastMintedBucket = resolvedBucket;
+        loadedBlindTokens = loadedBlindTokens.concat(minted);
+        persistBlindTokens();
+        updateModeUi();
+        updateByteCount();
+        try {
+          downloadTokensJson(minted, resolvedBucket);
+        } catch (_e) {}
+        try {
+          if (window.location.search.indexOf("fiat_mint_session=") !== -1) {
+            window.history.replaceState({}, "", window.location.pathname);
+          }
+        } catch (_e) {}
+
+        if (redeemDlBtn) redeemDlBtn.style.display = "inline-block";
+        if (redeemCopyBtn) redeemCopyBtn.style.display = "inline-block";
+        if (redeemCurlBtn) redeemCurlBtn.style.display = "inline-block";
+        setStatus(
+          "Minted & verified " + minted.length + " unlinkable Blind-x402 tokens! Saved in localStorage & loaded into Playground (use Download .json or Copy 1-Line curl Snippet below)."
+        );
+      } catch (err) {
+        setStatus("Mint error: " + String(err.message || err));
+      } finally {
+        mintInFlight = false;
+        if (triggerBtn) triggerBtn.disabled = false;
+        if (redeemBtn) redeemBtn.disabled = false;
+      }
+    }
 
     if (returnedSession && redeemBanner && redeemSessionEl) {
+      activeRedeemSession = returnedSession;
       redeemSessionEl.textContent = returnedSession;
       if (redeemBucketSel && BUCKET_COUNTS[returnedBucket]) {
         redeemBucketSel.value = returnedBucket;
       }
       redeemBanner.style.display = "block";
+      // Auto-trigger browser-side RFC 9474 minting immediately upon Stripe redirect
+      if (/^cs_[A-Za-z0-9_]{8,128}$/.test(returnedSession)) {
+        runFiatRedeem(returnedSession, returnedBucket, redeemStatus, redeemBtn, true);
+      }
     }
 
-    if (redeemBtn && returnedSession) {
+    if (redeemBtn) {
       redeemBtn.addEventListener("click", async () => {
         const bucketId = (redeemBucketSel && redeemBucketSel.value) || returnedBucket;
-        const count = BUCKET_COUNTS[bucketId] || 40;
-        redeemBtn.disabled = true;
-        if (redeemStatus) redeemStatus.textContent = "Fetching issuer RSA-2048 public key...";
-        try {
-          const discResp = await fetch("/.well-known/blind-x402.json");
-          if (!discResp.ok) throw new Error("Failed to fetch /.well-known/blind-x402.json");
-          const disc = await discResp.json();
-          const jwk = disc.jwks.keys[0];
-          const pubN = bytesToBigInt(b64urlToBytes(jwk.n));
-          const pubE = bytesToBigInt(b64urlToBytes(jwk.e));
-          const kid = jwk.kid;
+        await runFiatRedeem(activeRedeemSession, bucketId, redeemStatus, redeemBtn, true);
+      });
+    }
 
-          const blindedB64List = [];
-          const states = [];
-          for (let i = 0; i < count; i++) {
-            const nonce = new Uint8Array(32);
-            crypto.getRandomValues(nonce);
-            const { blindedBytes, invR } = await blindMessage(nonce, pubN, pubE);
-            blindedB64List.push(bytesToB64url(blindedBytes));
-            states.push({ nonce, invR });
-            if ((i + 1) % 20 === 0 || i + 1 === count) {
-              if (redeemStatus) {
-                redeemStatus.textContent = "Blinding " + (i + 1) + " / " + count + " unlinkable tokens locally in your browser...";
-              }
-              await new Promise((r) => setTimeout(r, 0));
-            }
-          }
-
-          if (redeemStatus) redeemStatus.textContent = "Verifying Stripe payment & requesting blind signatures...";
-          const mintResp = await fetch("/api/v1/blind/mint/fiat-redeem", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              session_id: returnedSession,
-              bucket_id: bucketId,
-              blinded_messages: blindedB64List
-            })
-          });
-          const mintData = await mintResp.json();
-          if (!mintResp.ok) {
-            throw new Error(mintData.error || ("HTTP " + mintResp.status));
-          }
-
-          const minted = [];
-          for (let i = 0; i < mintData.blind_signatures.length; i++) {
-            const sigBytes = b64urlToBytes(mintData.blind_signatures[i]);
-            minted.push(await finalizeToken(states[i].nonce, sigBytes, states[i].invR, pubN, kid, pubE));
-          }
-          lastMintedTokens = minted;
-          lastMintedBucket = bucketId;
-          loadedBlindTokens = loadedBlindTokens.concat(minted);
-          persistBlindTokens();
-          updateModeUi();
-          updateByteCount();
-          downloadTokensJson(minted, bucketId);
-          try {
-            window.history.replaceState({}, "", window.location.pathname);
-          } catch (_e) {}
-
-          if (redeemDlBtn) redeemDlBtn.style.display = "inline-block";
-          if (redeemCopyBtn) redeemCopyBtn.style.display = "inline-block";
-          if (redeemStatus) {
-            redeemStatus.textContent =
-              "Minted & verified " + minted.length + " unlinkable Blind-x402 tokens! Saved in localStorage & loaded into Playground (click 'Download Tokens (.json)' if your browser blocked auto-download).";
-          }
-        } catch (err) {
-          if (redeemStatus) redeemStatus.textContent = "Mint error: " + String(err.message || err);
-        } finally {
-          redeemBtn.disabled = false;
-        }
+    if (recoverBtn && recoverInput) {
+      recoverBtn.addEventListener("click", async () => {
+        const sid = recoverInput.value.trim();
+        const bid = (recoverBucketSel && recoverBucketSel.value) || "bucket_1";
+        activeRedeemSession = sid;
+        await runFiatRedeem(sid, bid, recoverStatus, recoverBtn, true);
       });
     }
 
@@ -731,6 +791,25 @@ PLAYGROUND_JS = r"""(function (root) {
         try {
           await navigator.clipboard.writeText(JSON.stringify(lastMintedTokens, null, 2));
           if (redeemStatus) redeemStatus.textContent = "Copied " + lastMintedTokens.length + " Blind-x402 tokens to clipboard!";
+        } catch (_e) {
+          if (redeemStatus) redeemStatus.textContent = "Clipboard unavailable — click 'Download Tokens (.json)'.";
+        }
+      });
+    }
+
+    if (redeemCurlBtn) {
+      redeemCurlBtn.addEventListener("click", async () => {
+        if (!lastMintedTokens.length) return;
+        const tok = lastMintedTokens[0];
+        const cmd =
+          "curl -sS -X POST " +
+          window.location.origin +
+          "/api/v1/x402_cleanroom_pii_firewall -H 'Content-Type: application/json' -H 'X-Blind-x402-Token: " +
+          tok +
+          "' -d '{\"text\":\"Contact alice@acme.io, SSN 123-45-6789\"}'";
+        try {
+          await navigator.clipboard.writeText(cmd);
+          if (redeemStatus) redeemStatus.textContent = "Copied 1-line curl snippet (using token #1 of " + lastMintedTokens.length + ")!";
         } catch (_e) {
           if (redeemStatus) redeemStatus.textContent = "Clipboard unavailable — click 'Download Tokens (.json)'.";
         }

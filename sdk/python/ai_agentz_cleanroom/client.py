@@ -370,18 +370,26 @@ class CleanroomGuard:
         base_url: str | None = None,
         encrypt: bool = True,
         verify_receipts: bool = True,
+        persist_on_consume: bool = True,
         http_client: httpx.Client | httpx.BaseTransport | None = None,
     ) -> "CleanroomGuard":
-        """Load Blind-x402 tokens directly from the browser-downloaded `.json` pack file."""
+        """Load Blind-x402 tokens directly from the browser-downloaded `.json` pack file.
+
+        When `persist_on_consume=True` (default), spent or already-redeemed tokens are
+        atomically removed from `path` so process restarts never re-try burned tokens.
+        """
         from pathlib import Path
 
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        file_path = Path(path)
+        raw = json.loads(file_path.read_text(encoding="utf-8"))
+        envelope: dict[str, Any] | None = None
         if isinstance(raw, list):
             tokens = [str(t).strip() for t in raw if isinstance(t, str) and t.strip()]
             inferred_base = "https://ai-agentz.com"
         elif isinstance(raw, dict) and isinstance(raw.get("tokens"), list):
             tokens = [str(t).strip() for t in raw["tokens"] if isinstance(t, str) and t.strip()]
             inferred_base = str(raw.get("issuer") or "https://ai-agentz.com").strip()
+            envelope = dict(raw)
         else:
             raise ValueError("Token file must be a JSON list of Blind-x402 tokens or an object with a 'tokens' list.")
         return cls(
@@ -390,6 +398,8 @@ class CleanroomGuard:
             blind_tokens=tokens,
             encrypt=encrypt,
             verify_receipts=verify_receipts,
+            token_file_path=file_path if persist_on_consume else None,
+            token_file_envelope=envelope if persist_on_consume else None,
             http_client=http_client,
         )
 
@@ -401,10 +411,14 @@ class CleanroomGuard:
         payment_header: str | Callable[[str, dict[str, Any]], str] | None = None,
         encrypt: bool = True,
         verify_receipts: bool = True,
+        token_file_path: Any = None,
+        token_file_envelope: dict[str, Any] | None = None,
         http_client: httpx.Client | httpx.BaseTransport | None = None,
     ) -> None:
         if mode not in _VALID_MODES:
             raise ValueError(f"Unsupported mode '{mode}'. Expected one of {sorted(_VALID_MODES)}.")
+
+        from pathlib import Path
 
         self.base_url = base_url.rstrip("/")
         self.mode = mode
@@ -412,6 +426,10 @@ class CleanroomGuard:
         self.payment_header = payment_header
         self.encrypt = bool(encrypt)
         self.verify_receipts = bool(verify_receipts)
+        self._token_file_path: Path | None = Path(token_file_path) if token_file_path is not None else None
+        self._token_file_envelope: dict[str, Any] | None = (
+            dict(token_file_envelope) if token_file_envelope is not None else None
+        )
 
         self._owns_client = False
         if http_client is None:
@@ -437,6 +455,27 @@ class CleanroomGuard:
     @property
     def remaining_blind_tokens(self) -> list[str]:
         return list(self._blind_tokens)
+
+    def _persist_token_file(self) -> None:
+        """Atomically persist the remaining Blind-x402 token queue back to disk."""
+        if self._token_file_path is None:
+            return
+        import os
+
+        remaining = list(self._blind_tokens)
+        if self._token_file_envelope is not None:
+            out_obj: Any = dict(self._token_file_envelope)
+            out_obj["tokens"] = remaining
+            out_obj["token_count"] = len(remaining)
+        else:
+            out_obj = remaining
+        tmp_path = self._token_file_path.with_name(f".{self._token_file_path.name}.tmp.{secrets.token_hex(4)}")
+        tmp_path.write_text(json.dumps(out_obj, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp_path, self._token_file_path)
 
     def close(self) -> None:
         if self._owns_client:
@@ -502,28 +541,6 @@ class CleanroomGuard:
         if needs_x25519 or needs_jwks:
             self.discover()
 
-        headers: dict[str, str] = {"Content-Type": "application/json"}
-        used_blind_token: str | None = None
-        if self.mode == "sandbox":
-            headers[SANDBOX_HEADER] = "true"
-        elif self.mode == "blind":
-            if not self._blind_tokens:
-                raise RuntimeError("No blind tokens remaining in blind_tokens queue.")
-            used_blind_token = self._blind_tokens[0]
-            headers[BLIND_TOKEN_HEADER] = used_blind_token
-        elif self.mode == "exact":
-            resolved_payment = (
-                self.payment_header(tool_name, payload)
-                if callable(self.payment_header)
-                else self.payment_header
-            )
-            if not resolved_payment:
-                raise ValueError("payment_header is required when mode='exact'.")
-            headers[PAYMENT_SIGNATURE_HEADER] = str(resolved_payment)
-
-        if chain_receipt and self.last_receipt_jws:
-            headers[PREV_RECEIPT_HEADER] = self.last_receipt_jws
-
         reply_priv: X25519PrivateKey | None = None
         if use_encryption:
             if self.x25519_pub_bytes is None:
@@ -543,16 +560,49 @@ class CleanroomGuard:
         else:
             request_body = payload
 
-        response = self._client.post(
-            f"{self.base_url}/api/v1/{tool_name}",
-            json=request_body,
-            headers=headers,
-        )
-        if response.status_code == 402 and used_blind_token is not None:
-            err_txt = (response.text or "").lower()
-            if any(m in err_txt for m in ("already redeemed", "rejected", "invalid", "malformed")):
-                if self._blind_tokens and self._blind_tokens[0] == used_blind_token:
-                    self._blind_tokens.popleft()
+        max_attempts = max(1, len(self._blind_tokens)) if self.mode == "blind" else 1
+        response: httpx.Response | None = None
+        used_blind_token: str | None = None
+
+        for _attempt in range(max_attempts):
+            headers: dict[str, str] = {"Content-Type": "application/json"}
+            used_blind_token = None
+            if self.mode == "sandbox":
+                headers[SANDBOX_HEADER] = "true"
+            elif self.mode == "blind":
+                if not self._blind_tokens:
+                    raise RuntimeError("No blind tokens remaining in blind_tokens queue.")
+                used_blind_token = self._blind_tokens[0]
+                headers[BLIND_TOKEN_HEADER] = used_blind_token
+            elif self.mode == "exact":
+                resolved_payment = (
+                    self.payment_header(tool_name, payload)
+                    if callable(self.payment_header)
+                    else self.payment_header
+                )
+                if not resolved_payment:
+                    raise ValueError("payment_header is required when mode='exact'.")
+                headers[PAYMENT_SIGNATURE_HEADER] = str(resolved_payment)
+
+            if chain_receipt and self.last_receipt_jws:
+                headers[PREV_RECEIPT_HEADER] = self.last_receipt_jws
+
+            response = self._client.post(
+                f"{self.base_url}/api/v1/{tool_name}",
+                json=request_body,
+                headers=headers,
+            )
+            if response.status_code == 402 and used_blind_token is not None:
+                err_txt = (response.text or "").lower()
+                if any(m in err_txt for m in ("already redeemed", "rejected", "invalid", "malformed")):
+                    if self._blind_tokens and self._blind_tokens[0] == used_blind_token:
+                        self._blind_tokens.popleft()
+                        self._persist_token_file()
+                    if self._blind_tokens:
+                        continue
+            break
+
+        assert response is not None
         if response.status_code not in (200, 422):
             response.raise_for_status()
 
@@ -605,6 +655,7 @@ class CleanroomGuard:
         if used_blind_token is not None and response.status_code == 200 and verified:
             if self._blind_tokens and self._blind_tokens[0] == used_blind_token:
                 self._blind_tokens.popleft()
+                self._persist_token_file()
 
         return CleanroomResult(
             verified=verified,

@@ -676,13 +676,13 @@ def test_triad_v211_reliability_security_and_conversion_upgrades(
         assert llms.index("x402_cleanroom_pii_firewall") < llms.index("validate_json_schema")
 
         oas = client.get("/openapi.json").json()
-        assert oas["info"]["version"] == "2.1.1"
+        assert oas["info"]["version"] == "2.1.2"
         assert "/api/v1/blind/mint/fiat-checkout" in oas["paths"]
         pii_params = {p["name"] for p in oas["paths"]["/api/v1/x402_cleanroom_pii_firewall"]["post"]["parameters"]}
         assert {"X-Blind-x402-Token", "X-Cleanroom-Sandbox", "X-Swarm-Prev-Receipt"}.issubset(pii_params)
 
         mcp_card = client.get("/.well-known/mcp.json").json()
-        assert mcp_card["version"] == "2.1.1"
+        assert mcp_card["version"] == "2.1.2"
         assert "23 x402 v2" in mcp_card["description"]
 
         paycheck = client.get("/.well-known/paycheck.json").json()
@@ -705,5 +705,243 @@ def test_triad_v211_reliability_security_and_conversion_upgrades(
         assert guard.base_url == "https://ai-agentz.com"
         assert guard.remaining_blind_tokens == ["bx402_v1_rsa_tok1", "bx402_v1_rsa_tok2"]
         guard.close()
+
+
+def test_sprint1_v212_redenomination_stripe_webhook_self_describing_and_sdk_persistence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Sprint #1 v2.1.2: $0.010 pricing, Stripe webhook HMAC + order lifecycle, self-describing schemas, and SDK persistence + auto-retry."""
+    import base64
+    import hashlib
+    import hmac
+    import secrets
+    import sys
+    import time
+
+    from server.blind_x402 import (
+        BLIND_BUCKETS,
+        BLIND_DENOMINATION_ATOMIC_USDC,
+        client_blind_message,
+        client_finalize_token,
+        jwk_to_blind_public_numbers,
+    )
+    from server.encrypted_payload import ENCRYPTED_PAYLOAD_MIN_ATOMIC_USDC
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk" / "python"))
+    from ai_agentz_cleanroom import CleanroomGuard
+
+    # 1. Verify $0.010 re-denomination across Blind-x402, encrypted floor, and all 6 Cleanroom tools
+    assert BLIND_DENOMINATION_ATOMIC_USDC == 10_000
+    assert ENCRYPTED_PAYLOAD_MIN_ATOMIC_USDC == 10_000
+    assert BLIND_BUCKETS["bucket_1"].token_count == 100
+    assert BLIND_BUCKETS["bucket_5"].token_count == 500
+    assert BLIND_BUCKETS["bucket_25"].token_count == 2_500
+
+    reg = build_full_pricing_registry()
+    for tool in (
+        "x402_cleanroom_pii_firewall",
+        "x402_private_financial_guardrail",
+        "x402_cleanroom_hipaa_phi_scrubber",
+        "x402_cleanroom_secret_scanner",
+        "x402_cleanroom_contract_risk_audit",
+        "x402_compliance_evidence_pack",
+    ):
+        spec = reg.get_active(tool)
+        assert spec is not None and spec.price_atomic_usdc == 10_000
+
+    ledger = SwarmLedger(tmp_path / "ledger_v212.db")
+    monkeypatch.setenv("A2A_SIGNING_KEY_PATH", str(tmp_path / "a2a_v212.pem"))
+    monkeypatch.setenv("BLIND_X402_KEY_PATH", str(tmp_path / "blind_v212.pem"))
+    monkeypatch.setenv("CLEANROOM_X25519_KEY_PATH", str(tmp_path / "x25519_v212.pem"))
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_v212")
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_v212_test_secret")
+
+    def _stripe_handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "POST" and req.url.path == "/v1/checkout/sessions":
+            return httpx.Response(
+                200,
+                json={"id": "cs_live_v212order0001", "url": "https://checkout.stripe.com/pay/cs_live_v212order0001"},
+            )
+        if req.method == "GET" and req.url.path == "/v1/checkout/sessions/cs_live_v212order0001":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "cs_live_v212order0001",
+                    "mode": "payment",
+                    "status": "complete",
+                    "payment_status": "paid",
+                    "currency": "usd",
+                    "amount_total": 100,
+                    "metadata": {"bucket_id": "bucket_1", "token_count": "100"},
+                },
+            )
+        return httpx.Response(404, json={"error": "not found"})
+
+    mock_http = httpx.AsyncClient(transport=httpx.MockTransport(_stripe_handler))
+    x402_cfg = X402Config(
+        network="eip155:8453",
+        asset="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        pay_to="0xf3e5e55b49f7b00c7c40147208ceb49b8333fa6e",
+        facilitator_url="https://facilitator.example.test",
+        public_base_url="https://ai-agentz.com",
+    )
+    app = create_app(
+        ledger=ledger,
+        x402_config=x402_cfg,
+        pricing_registry=reg,
+        fetch_client=mock_http,
+    )
+
+    with TestClient(app) as client:
+        # 2. Self-describing Blind-mint GET endpoints, 400 hints, OpenAPI 3.1 requestBody, and /llms.txt install
+        for path in ("/api/v1/blind/mint", "/api/v1/blind/mint/fiat-checkout", "/api/v1/blind/mint/fiat-redeem"):
+            info = client.get(path).json()
+            assert info["denomination_atomic_usdc"] == 10_000
+            assert "request_schema" in info and "example_request" in info and len(info["workflow_steps"]) >= 3
+
+        r_bad_checkout = client.post("/api/v1/blind/mint/fiat-checkout", json={})
+        assert r_bad_checkout.status_code == 400
+        assert r_bad_checkout.json()["example_request"] == {"bucket_id": "bucket_1"}
+
+        oas = client.get("/openapi.json").json()
+        for path in ("/api/v1/blind/mint", "/api/v1/blind/mint/fiat-checkout", "/api/v1/blind/mint/fiat-redeem"):
+            assert "requestBody" in oas["paths"][path]["post"]
+            assert "example" in oas["paths"][path]["post"]["requestBody"]["content"]["application/json"]
+
+        llms = client.get("/llms.txt").text
+        assert 'pip install "git+https://github.com/grainbelter/grainbelter-x402-extract-mcp.git#subdirectory=sdk/python"' in llms
+        assert "100 tokens" in llms and "500 tokens" in llms and "2,500 tokens" in llms
+
+        home = client.get("/").text
+        assert 'id="fiat-recover-session"' in home
+        assert 'id="fiat-redeem-curl"' in home
+        assert "100 Blind-x402 tokens" in home
+
+        # 3. Stripe Checkout creation records 'created' order in fiat_stripe_orders
+        r_co = client.post("/api/v1/blind/mint/fiat-checkout", json={"bucket_id": "bucket_1"})
+        assert r_co.status_code == 200
+        assert r_co.json()["token_count"] == 100
+        order_created = ledger.get_stripe_order("cs_live_v212order0001")
+        assert order_created is not None and order_created["status"] == "created"
+
+        # 4. Stripe Webhook HMAC-SHA256 verification (bad sig -> 400, stale ts -> 400, valid -> 200 & 'paid')
+        wh_payload = json.dumps(
+            {
+                "id": "evt_v212_001",
+                "type": "checkout.session.completed",
+                "data": {
+                    "object": {
+                        "id": "cs_live_v212order0001",
+                        "mode": "payment",
+                        "payment_status": "paid",
+                        "amount_total": 100,
+                        "payment_intent": "pi_v212_001",
+                        "metadata": {"bucket_id": "bucket_1"},
+                    }
+                },
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+
+        r_wh_bad = client.post("/api/v1/stripe/webhook", content=wh_payload, headers={"Stripe-Signature": "t=123,v1=deadbeef"})
+        assert r_wh_bad.status_code == 400
+
+        stale_ts = int(time.time()) - 900
+        stale_sig = hmac.new(b"whsec_v212_test_secret", f"{stale_ts}.".encode("ascii") + wh_payload, hashlib.sha256).hexdigest()
+        r_wh_stale = client.post("/api/v1/stripe/webhook", content=wh_payload, headers={"Stripe-Signature": f"t={stale_ts},v1={stale_sig}"})
+        assert r_wh_stale.status_code == 400
+
+        now_ts = int(time.time())
+        good_sig = hmac.new(b"whsec_v212_test_secret", f"{now_ts}.".encode("ascii") + wh_payload, hashlib.sha256).hexdigest()
+        r_wh_ok = client.post(
+            "/api/v1/stripe/webhook",
+            content=wh_payload,
+            headers={"Stripe-Signature": f"t={now_ts},v1={good_sig}"},
+        )
+        assert r_wh_ok.status_code == 200
+        assert r_wh_ok.json()["handled"] is True
+        order_paid = ledger.get_stripe_order("cs_live_v212order0001")
+        assert order_paid is not None and order_paid["status"] == "paid"
+        assert len(ledger.list_unredeemed_paid_stripe_orders()) == 1
+
+        # 5. Wrong bucket_id on fiat-redeem returns expected_bucket_id hint; right bucket_id mints 3 tokens & marks redeemed
+        disc = client.get("/.well-known/blind-x402.json").json()
+        pub_n, pub_e, kid = jwk_to_blind_public_numbers(disc["jwks"]["keys"][0])
+        nonces = [secrets.token_bytes(32) for _ in range(3)]
+        blinded_states = [client_blind_message(n, pub_n=pub_n, pub_e=pub_e) for n in nonces]
+        blinded_b64 = [base64.urlsafe_b64encode(bm).rstrip(b"=").decode("ascii") for bm, _ in blinded_states]
+
+        r_wrong_bucket = client.post(
+            "/api/v1/blind/mint/fiat-redeem",
+            json={"session_id": "cs_live_v212order0001", "bucket_id": "bucket_5", "blinded_messages": blinded_b64},
+        )
+        assert r_wrong_bucket.status_code == 400
+        assert r_wrong_bucket.json()["expected_bucket_id"] == "bucket_1"
+
+        r_redeem = client.post(
+            "/api/v1/blind/mint/fiat-redeem",
+            json={"session_id": "cs_live_v212order0001", "bucket_id": "bucket_1", "blinded_messages": blinded_b64},
+        )
+        assert r_redeem.status_code == 200, r_redeem.text
+        sigs = r_redeem.json()["blind_signatures"]
+        assert r_redeem.json()["denomination_atomic_usdc"] == 10_000
+        assert ledger.get_stripe_order("cs_live_v212order0001")["status"] == "redeemed"
+        assert ledger.list_unredeemed_paid_stripe_orders() == []
+
+        minted_tokens = [
+            client_finalize_token(
+                msg=nonces[i],
+                blind_sig=base64.urlsafe_b64decode(sigs[i] + "=" * ((4 - len(sigs[i]) % 4) % 4)),
+                inv_r=blinded_states[i][1],
+                pub_n=pub_n,
+                pub_e=pub_e,
+                kid=kid,
+            )
+            for i in range(3)
+        ]
+
+        # 6. Python SDK from_token_file(persist_on_consume=True) persists to disk & auto-skips burned head token!
+        # Pre-burn token #0 directly so the SDK starts with [burned_tok0, fresh_tok1, fresh_tok2]
+        r_preburn = client.post(
+            "/api/v1/x402_cleanroom_pii_firewall",
+            headers={"X-Blind-x402-Token": minted_tokens[0]},
+            json={"text": "Contact alice@example.com"},
+        )
+        assert r_preburn.status_code == 200
+
+        tok_file = tmp_path / "ai-agentz-blind-tokens-bucket_1.json"
+        tok_file.write_text(
+            json.dumps(
+                {
+                    "issuer": "https://ai-agentz.com",
+                    "bucket_id": "bucket_1",
+                    "denomination_usd": "0.0100",
+                    "token_count": 3,
+                    "tokens": minted_tokens,
+                }
+            ),
+            encoding="utf-8",
+        )
+        guard = CleanroomGuard.from_token_file(
+            tok_file,
+            base_url="http://testserver",
+            encrypt=True,
+            persist_on_consume=True,
+            http_client=client,
+        )
+        # First call hits burned token #0 -> auto-skips & retries with token #1 -> 200 PASS encrypted at $0.010!
+        res = guard.scrub_pii("Email bob@acme.io SSN 123-45-6789")
+        assert res.verified is True
+        assert res.encrypted is True
+        assert res.receipt_verified is True
+        assert "[REDACTED:SSN]" in res.data["redacted_text"]
+        assert guard.remaining_blind_tokens == [minted_tokens[2]]
+
+        persisted = json.loads(tok_file.read_text(encoding="utf-8"))
+        assert persisted["bucket_id"] == "bucket_1"
+        assert persisted["token_count"] == 1
+        assert persisted["tokens"] == [minted_tokens[2]]
+        guard.close()
+
 
 

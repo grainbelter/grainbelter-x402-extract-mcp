@@ -141,7 +141,7 @@ def test_encrypted_cleanroom_e2e_floor_reply_encryption_and_stealth_referral(
         s_pub_b64 = enc_meta["publicKeyB64"]
         server_pub_bytes = base64.urlsafe_b64decode(s_pub_b64 + "=" * ((4 - len(s_pub_b64) % 4) % 4))
 
-        # 2. $0.015 Floor check: sending encrypted_envelope to $0.001 tool returns 400 & does NOT burn token!
+        # 2. $0.010 Floor check: sending encrypted_envelope to $0.001 tool returns 400 & does NOT burn token!
         env_cheap = seal_encrypted_envelope(
             {"payload": {"a": 1}, "json_schema": {"type": "object"}},
             recipient_pub_bytes=server_pub_bytes,
@@ -153,7 +153,7 @@ def test_encrypted_cleanroom_e2e_floor_reply_encryption_and_stealth_referral(
             json=env_cheap,
         )
         assert r_floor.status_code == 400
-        assert "0.015" in r_floor.text
+        assert "0.010" in r_floor.text
         assert ledger.get_blind_x402_stats()["redeemed_tokens"] == 0
 
         # Verify empty operating_reinvestment refuses unfunded stealth referral accrual
@@ -210,13 +210,13 @@ def test_encrypted_cleanroom_e2e_floor_reply_encryption_and_stealth_referral(
         assert "[REDACTED:EMAIL]" in decrypted["data"]["redacted_text"]
         assert "[REDACTED:SSN]" in decrypted["data"]["redacted_text"]
 
-        # Verify 10% Stealth referral rebate (2,500 atomic USDC) accrued AND debited from operating_reinvestment!
+        # Verify 10% Stealth referral rebate (1,000 atomic USDC on $0.010 call) accrued AND debited from operating_reinvestment!
         stealth_refs = ledger.list_stealth_referrals()
         assert len(stealth_refs) == 1
         assert stealth_refs[0]["stealth_address"] == stealth_ref
-        assert stealth_refs[0]["accrued_atomic"] == 2_500
+        assert stealth_refs[0]["accrued_atomic"] == 1_000
         assert stealth_refs[0]["settled_count"] == 1
-        assert ledger.get_treasury_balances()["operating_reinvestment"] == op_before - 2_500
+        assert ledger.get_treasury_balances()["operating_reinvestment"] == op_before - 1_000
 
         # Verify per-address daily cap refuses accrual above cap
         monkeypatch.setenv("X402_STEALTH_REFERRAL_DAILY_CAP_ATOMIC", "5000")

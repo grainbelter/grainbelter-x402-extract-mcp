@@ -1,7 +1,7 @@
 """Blind-x402 (RFC 9474 / RFC 9578 RSABSSA-SHA384-PSS-Deterministic) Privacy Token Engine.
 
 Implements privacy-preserving, unlinkable single-use micro-payment tokens (`bx402_v1_rsa_`):
-  - Fixed USDC funding buckets ($1 / $5 / $25) mint uniform $0.025 (25,000 atomic USDC) tokens.
+  - Fixed USDC funding buckets ($1 / $5 / $25) mint uniform $0.010 (10,000 atomic USDC) tokens.
   - Unlinkable RSA Blind Signatures (RFC 9474 RSABSSA-SHA384-PSS-Deterministic) ensure
     the issuer cannot correlate which on-chain mint payment funded which API call.
   - Sub-2ms local verification + atomic SQLite WAL nullifier burn strictly AFTER
@@ -26,7 +26,7 @@ BLIND_SCHEME_NAME = "blind_v1_rsa"
 BLIND_TOKEN_PREFIX = "bx402_v1_rsa_"
 BLIND_TOKEN_HEADER = "X-Blind-x402-Token"
 BLIND_AUTH_SCHEME = "Blind-x402"
-BLIND_DENOMINATION_ATOMIC_USDC = 25_000  # $0.025 uniform denomination
+BLIND_DENOMINATION_ATOMIC_USDC = 10_000  # $0.010 uniform denomination
 BLIND_RSA_BITS = 2048
 BLIND_RSA_KEY_BYTES = BLIND_RSA_BITS // 8  # 256 bytes
 _SHA384_LEN = 48  # bytes
@@ -55,21 +55,21 @@ class BlindBucketSpec:
 BLIND_BUCKETS: dict[str, BlindBucketSpec] = {
     "bucket_1": BlindBucketSpec(
         bucket_id="bucket_1",
-        label="$1.00 Bucket (40 x $0.025 blind tokens)",
+        label="$1.00 Bucket (100 x $0.010 blind tokens)",
         price_atomic_usdc=1_000_000,
-        token_count=40,
+        token_count=100,
     ),
     "bucket_5": BlindBucketSpec(
         bucket_id="bucket_5",
-        label="$5.00 Bucket (200 x $0.025 blind tokens)",
+        label="$5.00 Bucket (500 x $0.010 blind tokens)",
         price_atomic_usdc=5_000_000,
-        token_count=200,
+        token_count=500,
     ),
     "bucket_25": BlindBucketSpec(
         bucket_id="bucket_25",
-        label="$25.00 Bucket (1,000 x $0.025 blind tokens)",
+        label="$25.00 Bucket (2,500 x $0.010 blind tokens)",
         price_atomic_usdc=25_000_000,
-        token_count=1_000,
+        token_count=2_500,
     ),
 }
 

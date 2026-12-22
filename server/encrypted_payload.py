@@ -4,7 +4,7 @@ Implements `draft-irtf-cfrg-xchacha` (HChaCha20 subkey derivation + IETF ChaCha2
 with 24-byte nonces) combined with RFC 7748 X25519 ephemeral ECDH and HKDF-SHA256.
 
 Zero plaintext request/response bodies are ever written to disk or logs.
-Enforces the $0.015 (15,000 atomic USDC) minimum price floor for encrypted cleanroom calls.
+Enforces the $0.010 (10,000 atomic USDC) minimum price floor for encrypted cleanroom calls.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 ENCRYPTED_ENVELOPE_VERSION = "1"
 ENCRYPTED_ALG = "X25519-HKDF-SHA256-XChaCha20Poly1305"
 ENCRYPTED_CONTENT_TYPE = "application/x402-encrypted+json"
-ENCRYPTED_PAYLOAD_MIN_ATOMIC_USDC = 15_000  # $0.015 floor for encrypted cleanroom calls
+ENCRYPTED_PAYLOAD_MIN_ATOMIC_USDC = 10_000  # $0.010 floor for encrypted cleanroom calls
 _HKDF_INFO = b"x402-extract-mcp:xchacha20poly1305:v1"
 
 

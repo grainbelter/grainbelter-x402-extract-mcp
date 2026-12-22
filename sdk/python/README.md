@@ -5,7 +5,7 @@ Zero-retention Cleanroom client SDK for [`x402-extract-mcp`](https://ai-agentz.c
 ## Installation
 
 ```bash
-pip install ai-agentz-cleanroom
+pip install "git+https://github.com/grainbelter/grainbelter-x402-extract-mcp.git#subdirectory=sdk/python"
 ```
 
 ## 3-Line Quickstart
@@ -13,7 +13,9 @@ pip install ai-agentz-cleanroom
 ```python
 from ai_agentz_cleanroom import CleanroomGuard
 
-guard = CleanroomGuard()  # defaults to free rate-limited sandbox at https://ai-agentz.com
+guard = CleanroomGuard()  # free sandbox at https://ai-agentz.com
+# Or load a browser-downloaded Blind-x402 pack ($1 = 100 calls, auto-persisted on disk):
+# guard = CleanroomGuard.from_token_file("ai-agentz-blind-tokens-bucket_1.json")
 res = guard.scrub_pii("Contact john@acme.com or SSN 123-45-6789.")
 print(res.data["redacted_text"], res.receipt_verified)
 ```
@@ -21,7 +23,7 @@ print(res.data["redacted_text"], res.receipt_verified)
 ## Modes
 
 - **Sandbox (`mode="sandbox"`, default):** Sends `X-Cleanroom-Sandbox: true` for free rate-limited preview calls.
-- **Blind-x402 (`mode="blind"`, `blind_tokens=[...]`):** Consumes unlinkable `bx402_v1_rsa_...` tokens via `X-Blind-x402-Token` and seals requests/replies end-to-end with `X25519-HKDF-SHA256-XChaCha20Poly1305`.
+- **Blind-x402 (`mode="blind"`, `blind_tokens=[...]` or `CleanroomGuard.from_token_file(...)`):** Consumes unlinkable `$0.010` `bx402_v1_rsa_...` tokens via `X-Blind-x402-Token`, atomically persists remaining tokens back to disk (`persist_on_consume=True`), auto-skips already-burned tokens, and seals requests/replies end-to-end with `X25519-HKDF-SHA256-XChaCha20Poly1305`.
 - **Exact x402 (`mode="exact"`, `payment_header="..."`):** Sends `PAYMENT-SIGNATURE` and seals requests/replies end-to-end with `X25519-HKDF-SHA256-XChaCha20Poly1305`.
 
 ## Available Helpers

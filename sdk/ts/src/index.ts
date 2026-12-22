@@ -48,6 +48,8 @@ export interface CleanroomGuardOptions {
   paymentHeader?: string | ((toolName: string, payload: Record<string, unknown>) => string | Promise<string>);
   encrypt?: boolean;
   verifyReceipts?: boolean;
+  tokenFilePath?: string | null;
+  tokenFileEnvelope?: Record<string, unknown> | null;
   fetch?: typeof globalThis.fetch;
 }
 
@@ -425,12 +427,15 @@ export async function verifyAuditReceipt(
   if (!jwks || !Array.isArray(jwks.keys)) {
     return { valid: false, claims: null, reason: "No JWKS keys available for verification." };
   }
-  const kid = typeof hdr.kid === "string" ? hdr.kid : undefined;
+  const kid = typeof hdr.kid === "string" && hdr.kid.trim() ? hdr.kid.trim() : undefined;
+  if (!kid) {
+    return { valid: false, claims: null, reason: "JWS header missing non-empty string 'kid'." };
+  }
   const matched = jwks.keys.find(
-    (k) => k && k.kty === "EC" && k.crv === "P-256" && (!kid || k.kid === kid),
+    (k) => k && k.kty === "EC" && k.crv === "P-256" && k.kid === kid,
   );
   if (!matched) {
-    return { valid: false, claims: null, reason: `No matching JWK in JWKS for kid='${kid ?? ""}'.` };
+    return { valid: false, claims: null, reason: `No matching EC P-256 JWK in JWKS for kid='${kid}'.` };
   }
 
   const rawSig = b64urlDecode(sigB64);
@@ -464,7 +469,7 @@ export async function verifyAuditReceipt(
     return {
       valid: true,
       claims,
-      reason: `Verified X-Swarm-Audit-Receipt (kid=${kid ?? ""}, alg=ES256, jcs=RFC8785).`,
+      reason: `Verified X-Swarm-Audit-Receipt (kid=${kid}, alg=ES256, jcs=RFC8785).`,
     };
   } catch (err) {
     return { valid: false, claims: null, reason: `ES256 verification error: ${String(err)}` };
@@ -508,18 +513,23 @@ export class CleanroomGuard {
   private readonly paymentHeader?:
     | string
     | ((toolName: string, payload: Record<string, unknown>) => string | Promise<string>);
+  private readonly tokenFilePath: string | null;
+  private readonly tokenFileEnvelope: Record<string, unknown> | null;
   private readonly fetchImpl: typeof globalThis.fetch;
 
   static async fromTokenFile(
     filePath: string,
-    options: Omit<CleanroomGuardOptions, "mode" | "blindTokens"> = {},
+    options: Omit<CleanroomGuardOptions, "mode" | "blindTokens" | "tokenFilePath" | "tokenFileEnvelope"> & {
+      persistOnConsume?: boolean;
+    } = {},
   ): Promise<CleanroomGuard> {
     const { readFileSync } = await import("node:fs");
     const parsed = JSON.parse(readFileSync(filePath, "utf8")) as
       | string[]
-      | { issuer?: string; tokens?: string[] };
+      | ({ issuer?: string; tokens?: string[] } & Record<string, unknown>);
     let tokens: string[];
     let inferredBase = "https://ai-agentz.com";
+    let envelope: Record<string, unknown> | null = null;
     if (Array.isArray(parsed)) {
       tokens = parsed.filter((t): t is string => typeof t === "string" && t.trim().length > 0);
     } else if (parsed && typeof parsed === "object" && Array.isArray(parsed.tokens)) {
@@ -527,14 +537,18 @@ export class CleanroomGuard {
       if (typeof parsed.issuer === "string" && parsed.issuer.trim()) {
         inferredBase = parsed.issuer.trim();
       }
+      envelope = { ...parsed };
     } else {
       throw new Error("Token file must be a JSON array of Blind-x402 tokens or an object with a 'tokens' array.");
     }
+    const persist = options.persistOnConsume ?? true;
     return new CleanroomGuard({
       ...options,
       baseUrl: options.baseUrl ?? inferredBase,
       mode: "blind",
       blindTokens: tokens,
+      tokenFilePath: persist ? filePath : null,
+      tokenFileEnvelope: persist ? envelope : null,
     });
   }
 
@@ -545,11 +559,36 @@ export class CleanroomGuard {
     this.paymentHeader = options.paymentHeader;
     this.encrypt = options.encrypt ?? true;
     this.verifyReceipts = options.verifyReceipts ?? true;
+    this.tokenFilePath = options.tokenFilePath ?? null;
+    this.tokenFileEnvelope = options.tokenFileEnvelope ? { ...options.tokenFileEnvelope } : null;
     this.fetchImpl = options.fetch ?? globalThis.fetch;
   }
 
   get remainingBlindTokens(): string[] {
     return [...this.blindTokens];
+  }
+
+  private async persistTokenFile(): Promise<void> {
+    if (!this.tokenFilePath) {
+      return;
+    }
+    const { writeFileSync, renameSync, chmodSync } = await import("node:fs");
+    const { dirname, basename, join } = await import("node:path");
+    const remaining = [...this.blindTokens];
+    const outObj = this.tokenFileEnvelope
+      ? { ...this.tokenFileEnvelope, tokens: remaining, token_count: remaining.length }
+      : remaining;
+    const tmpPath = join(
+      dirname(this.tokenFilePath),
+      `.${basename(this.tokenFilePath)}.tmp.${randomBytes(4).toString("hex")}`,
+    );
+    writeFileSync(tmpPath, `${JSON.stringify(outObj, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    try {
+      chmodSync(tmpPath, 0o600);
+    } catch {
+      // ignore chmod errors on filesystems that don't support POSIX modes
+    }
+    renameSync(tmpPath, this.tokenFilePath);
   }
 
   async discover(force = false): Promise<DiscoveryResult> {
@@ -611,32 +650,6 @@ export class CleanroomGuard {
       await this.discover();
     }
 
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    let usedBlindToken: string | null = null;
-    if (this.mode === "sandbox") {
-      headers[SANDBOX_HEADER] = "true";
-    } else if (this.mode === "blind") {
-      const token = this.blindTokens[0];
-      if (!token) {
-        throw new Error("No blind tokens remaining in blindTokens queue.");
-      }
-      usedBlindToken = token;
-      headers[BLIND_TOKEN_HEADER] = token;
-    } else if (this.mode === "exact") {
-      const sig =
-        typeof this.paymentHeader === "function"
-          ? await this.paymentHeader(toolName, payload)
-          : this.paymentHeader;
-      if (!sig) {
-        throw new Error("paymentHeader is required when mode='exact'.");
-      }
-      headers[PAYMENT_SIGNATURE_HEADER] = sig;
-    }
-
-    if (chainReceipt && this.lastReceiptJws) {
-      headers[PREV_RECEIPT_HEADER] = this.lastReceiptJws;
-    }
-
     let requestBody: Record<string, unknown> | EncryptedEnvelopeWrapper = payload;
     let replyKeyPair: CryptoKeyPair | null = null;
     let replyPubBytes: Uint8Array | undefined;
@@ -661,25 +674,66 @@ export class CleanroomGuard {
       });
     }
 
-    const response = await this.fetchImpl(`${this.baseUrl}/api/v1/${toolName}`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(requestBody),
-    });
+    const maxAttempts = this.mode === "blind" ? Math.max(1, this.blindTokens.length) : 1;
+    let response: Response | null = null;
+    let usedBlindToken: string | null = null;
 
-    if (response.status === 402 && usedBlindToken !== null) {
-      const errTxt = (await response.text()).toLowerCase();
-      if (
-        errTxt.includes("already redeemed") ||
-        errTxt.includes("rejected") ||
-        errTxt.includes("invalid") ||
-        errTxt.includes("malformed")
-      ) {
-        if (this.blindTokens[0] === usedBlindToken) {
-          this.blindTokens.shift();
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      usedBlindToken = null;
+      if (this.mode === "sandbox") {
+        headers[SANDBOX_HEADER] = "true";
+      } else if (this.mode === "blind") {
+        const token = this.blindTokens[0];
+        if (!token) {
+          throw new Error("No blind tokens remaining in blindTokens queue.");
         }
+        usedBlindToken = token;
+        headers[BLIND_TOKEN_HEADER] = token;
+      } else if (this.mode === "exact") {
+        const sig =
+          typeof this.paymentHeader === "function"
+            ? await this.paymentHeader(toolName, payload)
+            : this.paymentHeader;
+        if (!sig) {
+          throw new Error("paymentHeader is required when mode='exact'.");
+        }
+        headers[PAYMENT_SIGNATURE_HEADER] = sig;
       }
-      throw new Error(`Cleanroom request failed (${toolName}): HTTP 402`);
+
+      if (chainReceipt && this.lastReceiptJws) {
+        headers[PREV_RECEIPT_HEADER] = this.lastReceiptJws;
+      }
+
+      response = await this.fetchImpl(`${this.baseUrl}/api/v1/${toolName}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(requestBody),
+      });
+
+      if (response.status === 402 && usedBlindToken !== null) {
+        const errTxt = (await response.text()).toLowerCase();
+        if (
+          errTxt.includes("already redeemed") ||
+          errTxt.includes("rejected") ||
+          errTxt.includes("invalid") ||
+          errTxt.includes("malformed")
+        ) {
+          if (this.blindTokens[0] === usedBlindToken) {
+            this.blindTokens.shift();
+            await this.persistTokenFile();
+          }
+          if (this.blindTokens.length > 0) {
+            continue;
+          }
+        }
+        throw new Error(`Cleanroom request failed (${toolName}): HTTP 402`);
+      }
+      break;
+    }
+
+    if (!response) {
+      throw new Error(`Cleanroom request failed (${toolName}): no response received.`);
     }
 
     if (response.status !== 200 && response.status !== 422) {
@@ -741,6 +795,7 @@ export class CleanroomGuard {
     if (usedBlindToken !== null && response.status === 200 && verified) {
       if (this.blindTokens[0] === usedBlindToken) {
         this.blindTokens.shift();
+        await this.persistTokenFile();
       }
     }
 

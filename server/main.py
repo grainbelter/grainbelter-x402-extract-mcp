@@ -860,8 +860,8 @@ def create_app(
     async def blind_x402_mint(request: Request) -> JSONResponse:
         """Paid Blind-x402 (RFC 9474 / RFC 9578) token minting endpoint (`POST /api/v1/blind/mint`).
 
-        Accepts fixed USDC funding buckets (`bucket_1`=$1/40 tokens, `bucket_5`=$5/200 tokens,
-        `bucket_25`=$25/1000 tokens) paid via x402 v2 (Base or Solana). Validates all blinded
+        Accepts fixed USDC funding buckets (`bucket_1`=$1/100 tokens, `bucket_5`=$5/500 tokens,
+        `bucket_25`=$25/2500 tokens) paid via x402 v2 (Base or Solana). Validates all blinded
         messages (length, 1 < b < n, gcd(b, n) == 1) strictly BEFORE on-chain /settle so a
         buyer's USDC can never be settled for invalid blinded inputs.
         """
@@ -916,6 +916,11 @@ def create_app(
                 {
                     "error": f"Unknown bucket_id '{bucket_id}'. Must be one of: {', '.join(BLIND_BUCKETS.keys())}.",
                     "buckets": [b.as_dict() for b in BLIND_BUCKETS.values()],
+                    "example_request": {
+                        "bucket_id": "bucket_1",
+                        "blinded_messages": ["<base64url-encoded 256-byte RFC 9474 blinded message>"],
+                    },
+                    "discovery_url": f"{active_x402.public_base_url.rstrip('/')}/.well-known/blind-x402.json",
                 },
                 status_code=400,
             )
@@ -928,6 +933,11 @@ def create_app(
             return JSONResponse(
                 {
                     "error": f"blinded_messages must be a list of 1..{bucket.token_count} base64url-encoded 256-byte blinded messages.",
+                    "example_request": {
+                        "bucket_id": bucket.bucket_id,
+                        "blinded_messages": ["<base64url-encoded 256-byte RFC 9474 blinded message>"],
+                    },
+                    "discovery_url": f"{active_x402.public_base_url.rstrip('/')}/.well-known/blind-x402.json",
                 },
                 status_code=400,
             )
@@ -1159,6 +1169,7 @@ def create_app(
                 {
                     "error": f"Unknown bucket_id '{bucket_id}'. Must be one of: {', '.join(BLIND_BUCKETS.keys())}.",
                     "buckets": [b.as_dict() for b in BLIND_BUCKETS.values()],
+                    "example_request": {"bucket_id": "bucket_1"},
                 },
                 status_code=400,
             )
@@ -1248,10 +1259,20 @@ def create_app(
                 headers={"Cache-Control": "no-store, private"},
             )
 
+        session_id = str(data["id"])
+        await anyio.to_thread.run_sync(
+            lambda: active_ledger.record_stripe_order_created(
+                session_id=session_id,
+                bucket_id=bucket.bucket_id,
+                token_count=bucket.token_count,
+                amount_cents=amount_cents,
+            )
+        )
+
         return JSONResponse(
             {
                 "provider": "stripe_checkout",
-                "session_id": str(data["id"]),
+                "session_id": session_id,
                 "checkout_url": str(data.get("url") or ""),
                 "bucket_id": bucket.bucket_id,
                 "token_count": bucket.token_count,
@@ -1307,20 +1328,45 @@ def create_app(
 
         session_id = str(body.get("session_id") or "").strip()
         if not session_id or not _re.fullmatch(r"cs_[A-Za-z0-9_]{8,128}", session_id):
-            return JSONResponse({"error": "Valid Stripe session_id (cs_...) is required."}, status_code=400)
+            return JSONResponse(
+                {
+                    "error": "Valid Stripe session_id (cs_...) is required.",
+                    "example_request": {
+                        "session_id": "cs_live_example12345678",
+                        "bucket_id": "bucket_1",
+                        "blinded_messages": ["<base64url-encoded 256-byte RFC 9474 blinded message>"],
+                    },
+                },
+                status_code=400,
+            )
 
         bucket_id = str(body.get("bucket_id") or "").strip()
         bucket = BLIND_BUCKETS.get(bucket_id)
         if bucket is None:
             return JSONResponse(
-                {"error": f"Unknown bucket_id '{bucket_id}'. Must be one of: {', '.join(BLIND_BUCKETS.keys())}."},
+                {
+                    "error": f"Unknown bucket_id '{bucket_id}'. Must be one of: {', '.join(BLIND_BUCKETS.keys())}.",
+                    "buckets": [b.as_dict() for b in BLIND_BUCKETS.values()],
+                    "example_request": {
+                        "session_id": session_id,
+                        "bucket_id": "bucket_1",
+                        "blinded_messages": ["<base64url-encoded 256-byte RFC 9474 blinded message>"],
+                    },
+                },
                 status_code=400,
             )
 
         blinded_b64_list = body.get("blinded_messages")
         if not isinstance(blinded_b64_list, list) or not (1 <= len(blinded_b64_list) <= bucket.token_count):
             return JSONResponse(
-                {"error": f"blinded_messages must be a list of 1..{bucket.token_count} base64url strings."},
+                {
+                    "error": f"blinded_messages must be a list of 1..{bucket.token_count} base64url strings.",
+                    "example_request": {
+                        "session_id": session_id,
+                        "bucket_id": bucket.bucket_id,
+                        "blinded_messages": ["<base64url-encoded 256-byte RFC 9474 blinded message>"],
+                    },
+                },
                 status_code=400,
             )
 
@@ -1402,18 +1448,25 @@ def create_app(
                 status_code=402,
                 headers={"Cache-Control": "no-store, private"},
             )
+        sess_meta = sess.get("metadata") if isinstance(sess.get("metadata"), dict) else {}
+        actual_bucket_id = str(sess_meta.get("bucket_id") or "")
+        if actual_bucket_id != bucket.bucket_id:
+            err_payload: dict[str, Any] = {
+                "error": "Stripe session missing or mismatched metadata.bucket_id.",
+            }
+            if actual_bucket_id in BLIND_BUCKETS:
+                err_payload["expected_bucket_id"] = actual_bucket_id
+                err_payload["expected_token_count"] = BLIND_BUCKETS[actual_bucket_id].token_count
+            return JSONResponse(
+                err_payload,
+                status_code=400,
+                headers={"Cache-Control": "no-store, private"},
+            )
         expected_cents = max(100, int(bucket.price_atomic_usdc // 10_000))
         if int(sess.get("amount_total") or 0) < expected_cents:
             return JSONResponse(
                 {"error": "Stripe paid amount is below requested bucket price."},
                 status_code=402,
-                headers={"Cache-Control": "no-store, private"},
-            )
-        sess_meta = sess.get("metadata") if isinstance(sess.get("metadata"), dict) else {}
-        if str(sess_meta.get("bucket_id") or "") != bucket.bucket_id:
-            return JSONResponse(
-                {"error": "Stripe session missing or mismatched metadata.bucket_id."},
-                status_code=400,
                 headers={"Cache-Control": "no-store, private"},
             )
 
@@ -1436,6 +1489,15 @@ def create_app(
                 headers={"Cache-Control": "no-store, private"},
             )
 
+        await anyio.to_thread.run_sync(
+            lambda: active_ledger.mark_stripe_order_redeemed(
+                session_id=session_id,
+                bucket_id=bucket.bucket_id,
+                token_count=len(decoded_blinded),
+                amount_cents=expected_cents,
+            )
+        )
+
         jwk = blind_public_key_to_jwk(blind_pub)
         blind_sigs = await anyio.to_thread.run_sync(
             lambda: [
@@ -1454,6 +1516,116 @@ def create_app(
                 "network": "fiat:stripe",
                 "tx_hash": f"stripe:{session_id}",
             },
+            headers={"Cache-Control": "no-store, private"},
+        )
+
+    def _verify_stripe_webhook_signature(
+        raw_body: bytes,
+        sig_header: str,
+        secret: str,
+        *,
+        tolerance_seconds: int = 300,
+    ) -> tuple[bool, str]:
+        """Verify Stripe-Signature HMAC-SHA256 header (`t=...,v1=...`) with timestamp freshness."""
+        if not sig_header or not secret:
+            return False, "Missing Stripe-Signature header or webhook secret."
+        timestamp: int | None = None
+        v1_sigs: list[str] = []
+        for part in sig_header.split(","):
+            kv = part.strip().split("=", 1)
+            if len(kv) != 2:
+                continue
+            k, v = kv[0].strip(), kv[1].strip()
+            if k == "t":
+                try:
+                    timestamp = int(v)
+                except ValueError:
+                    return False, "Invalid Stripe-Signature timestamp."
+            elif k == "v1" and v:
+                v1_sigs.append(v)
+        if timestamp is None or not v1_sigs:
+            return False, "Stripe-Signature missing 't' or 'v1' components."
+        if abs(int(time.time()) - timestamp) > max(30, int(tolerance_seconds)):
+            return False, "Stripe-Signature timestamp outside tolerance window."
+        signed_payload = f"{timestamp}.".encode("ascii") + raw_body
+        expected = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+        if not any(hmac.compare_digest(expected, cand) for cand in v1_sigs):
+            return False, "Invalid Stripe-Signature HMAC digest."
+        return True, "ok"
+
+    async def stripe_webhook(request: Request) -> JSONResponse:
+        """HMAC-verified Stripe Webhook (`POST /api/v1/stripe/webhook`) for paid Checkout reconciliation."""
+        from server.blind_x402 import BLIND_BUCKETS
+
+        webhook_secret = os.getenv("STRIPE_WEBHOOK_SECRET", "").strip()
+        if not webhook_secret:
+            return JSONResponse(
+                {"error": "STRIPE_WEBHOOK_SECRET is not configured."},
+                status_code=503,
+                headers={"Cache-Control": "no-store, private"},
+            )
+
+        raw_body = await request.body()
+        if len(raw_body) > active_x402.max_body_bytes:
+            return JSONResponse(
+                {"error": "Webhook payload exceeds size limit."},
+                status_code=413,
+                headers={"Cache-Control": "no-store, private"},
+            )
+
+        sig_header = request.headers.get("stripe-signature", "").strip()
+        ok, reason = _verify_stripe_webhook_signature(raw_body, sig_header, webhook_secret)
+        if not ok:
+            return JSONResponse(
+                {"error": reason},
+                status_code=400,
+                headers={"Cache-Control": "no-store, private"},
+            )
+
+        try:
+            event = json.loads(raw_body.decode("utf-8"))
+        except Exception:
+            return JSONResponse(
+                {"error": "Invalid JSON webhook body."},
+                status_code=400,
+                headers={"Cache-Control": "no-store, private"},
+            )
+        if not isinstance(event, dict):
+            return JSONResponse(
+                {"error": "Webhook event must be a JSON object."},
+                status_code=400,
+                headers={"Cache-Control": "no-store, private"},
+            )
+
+        event_id = str(event.get("id") or "").strip()
+        event_type = str(event.get("type") or "").strip()
+        data_obj = event.get("data", {}).get("object") if isinstance(event.get("data"), dict) else None
+        handled = False
+
+        if event_type in ("checkout.session.completed", "checkout.session.async_payment_succeeded") and isinstance(data_obj, dict):
+            mode = str(data_obj.get("mode") or "").strip().lower()
+            payment_status = str(data_obj.get("payment_status") or "").strip().lower()
+            session_id = str(data_obj.get("id") or "").strip()
+            meta = data_obj.get("metadata") if isinstance(data_obj.get("metadata"), dict) else {}
+            bucket_id = str(meta.get("bucket_id") or "").strip()
+            if mode == "payment" and payment_status == "paid" and session_id and bucket_id in BLIND_BUCKETS:
+                bucket = BLIND_BUCKETS[bucket_id]
+                amount_cents = int(data_obj.get("amount_total") or max(100, int(bucket.price_atomic_usdc // 10_000)))
+                payment_intent = str(data_obj.get("payment_intent") or "").strip()
+                await anyio.to_thread.run_sync(
+                    lambda: active_ledger.mark_stripe_order_paid(
+                        session_id=session_id,
+                        bucket_id=bucket.bucket_id,
+                        token_count=bucket.token_count,
+                        amount_cents=amount_cents,
+                        payment_intent_id=payment_intent,
+                        stripe_event_id=event_id,
+                    )
+                )
+                handled = True
+
+        return JSONResponse(
+            {"received": True, "event_id": event_id, "event_type": event_type, "handled": handled},
             headers={"Cache-Control": "no-store, private"},
         )
 
@@ -2594,7 +2766,7 @@ def create_app(
                             "name": "X-Blind-x402-Token",
                             "in": "header",
                             "required": False,
-                            "description": "Unlinkable RFC 9474/9578 Blind-x402 token ($0.025 pack) for zero-linkage settlement.",
+                            "description": "Unlinkable RFC 9474/9578 Blind-x402 token ($0.010 pack) for zero-linkage settlement.",
                             "schema": {"type": "string"},
                         },
                         {
@@ -2686,47 +2858,133 @@ def create_app(
         paths["/api/v1/blind/mint"] = {
             "get": {
                 "operationId": "blind_x402_mint_info",
-                "summary": "Discover Blind-x402 (RFC 9474) token buckets and pricing",
-                "responses": {"200": {"description": "Blind-x402 bucket discovery JSON."}},
+                "summary": "Discover Blind-x402 (RFC 9474) token buckets, schema, and $0.010 pricing",
+                "responses": {"200": {"description": "Self-describing Blind-x402 bucket discovery JSON."}},
             },
             "post": {
                 "operationId": "blind_x402_mint",
-                "summary": "Mint unlinkable Blind-x402 privacy tokens via Base/Solana USDC",
+                "summary": "Mint unlinkable Blind-x402 privacy tokens via Base/Solana USDC ($1=100, $5=500, $25=2,500)",
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "bucket_id": {"type": "string", "enum": ["bucket_1", "bucket_5", "bucket_25"]},
+                                    "blinded_messages": {
+                                        "type": "array",
+                                        "minItems": 1,
+                                        "maxItems": 2500,
+                                        "items": {
+                                            "type": "string",
+                                            "description": "Base64url-encoded 256-byte RFC 9474 RSABSSA-SHA384-PSSZERO-Deterministic blinded message.",
+                                        },
+                                    },
+                                },
+                                "required": ["bucket_id", "blinded_messages"],
+                            },
+                            "example": {
+                                "bucket_id": "bucket_1",
+                                "blinded_messages": ["<base64url-encoded 256-byte RFC 9474 blinded message>"],
+                            },
+                        }
+                    },
+                },
                 "responses": {
                     "200": {"description": "RFC 9474 blind signatures returned."},
+                    "400": {"description": "Invalid bucket_id or blinded_messages; response includes example_request."},
                     "402": {"description": "x402 v2 payment challenge for selected bucket."},
                 },
             },
         }
         paths["/api/v1/blind/mint/fiat-checkout"] = {
+            "get": {
+                "operationId": "blind_x402_fiat_checkout_info",
+                "summary": "Discover Stripe Checkout request schema and $1/$5/$25 pack pricing",
+                "responses": {"200": {"description": "Self-describing Stripe Checkout schema JSON."}},
+            },
             "post": {
                 "operationId": "blind_x402_fiat_checkout",
-                "summary": "Create a Stripe Checkout session ($1/$5/$25) for Blind-x402 privacy token packs",
-                "responses": {"200": {"description": "Stripe Checkout session_id and checkout_url."}},
-            }
+                "summary": "Create a Stripe Checkout session ($1=100, $5=500, $25=2,500 tokens) for Blind-x402 packs",
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "bucket_id": {"type": "string", "enum": ["bucket_1", "bucket_5", "bucket_25"]},
+                                    "success_url": {"type": "string", "format": "uri"},
+                                    "cancel_url": {"type": "string", "format": "uri"},
+                                },
+                                "required": ["bucket_id"],
+                            },
+                            "example": {"bucket_id": "bucket_1"},
+                        }
+                    },
+                },
+                "responses": {
+                    "200": {"description": "Stripe Checkout session_id and checkout_url."},
+                    "400": {"description": "Unknown bucket_id or cross-origin redirect URL."},
+                },
+            },
         }
         paths["/api/v1/blind/mint/fiat-redeem"] = {
+            "get": {
+                "operationId": "blind_x402_fiat_redeem_info",
+                "summary": "Discover Stripe Checkout redemption request schema for RFC 9474 blind tokens",
+                "responses": {"200": {"description": "Self-describing Stripe redemption schema JSON."}},
+            },
             "post": {
                 "operationId": "blind_x402_fiat_redeem",
-                "summary": "Redeem a paid Stripe Checkout session for unlinkable RFC 9474 blind signatures (single-use)",
+                "summary": "Redeem a paid Stripe Checkout session (cs_...) for unlinkable RFC 9474 blind signatures (single-use)",
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "session_id": {"type": "string", "pattern": "^cs_[A-Za-z0-9_]{8,128}$"},
+                                    "bucket_id": {"type": "string", "enum": ["bucket_1", "bucket_5", "bucket_25"]},
+                                    "blinded_messages": {
+                                        "type": "array",
+                                        "minItems": 1,
+                                        "maxItems": 2500,
+                                        "items": {"type": "string"},
+                                    },
+                                },
+                                "required": ["session_id", "bucket_id", "blinded_messages"],
+                            },
+                            "example": {
+                                "session_id": "cs_live_example12345678",
+                                "bucket_id": "bucket_1",
+                                "blinded_messages": ["<base64url-encoded 256-byte RFC 9474 blinded message>"],
+                            },
+                        }
+                    },
+                },
                 "responses": {
                     "200": {"description": "RFC 9474 blind signatures returned."},
+                    "400": {"description": "Invalid session_id, bucket_id, or blinded_messages."},
+                    "402": {"description": "Stripe session unpaid or incomplete."},
                     "409": {"description": "Stripe session already redeemed."},
                 },
-            }
+            },
         }
         return JSONResponse(
             {
                 "openapi": "3.1.0",
                 "info": {
                     "title": "ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse",
-                    "version": "2.1.1",
+                    "version": "2.1.2",
                     "description": (
-                        "Deterministic zero-retention Privacy Cleanroom (PII & Prompt Firewall, HIPAA Safe Harbor, "
+                        "Deterministic zero-retention Privacy Cleanroom ($0.010/call: PII & Prompt Firewall, HIPAA Safe Harbor, "
                         "DevSecOps Secret Scanner, Financial Policy Guardrail, Legal Contract Risk Audit, and "
                         "EU AI Act Art. 12 Evidence Packs) plus Five-Attack x402 security auditing, Base/Solana "
                         "on-chain intel, and structured JSON guardrails. Supports keyless sandbox preview "
-                        "(X-Cleanroom-Sandbox: true), unlinkable Blind-x402 (RFC 9474/9578) packs via Stripe Card "
+                        "(X-Cleanroom-Sandbox: true), unlinkable Blind-x402 (RFC 9474/9578) packs ($1=100, $5=500, $25=2,500) via Stripe Card "
                         f"or Base/Solana USDC, XChaCha20-Poly1305 E2E encryption, and hash-chained ES256 audit receipts on {net_label}."
                     ),
                 },
@@ -2763,13 +3021,16 @@ def create_app(
         lines = [
             "# ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse",
             "",
-            f"> Deterministic zero-retention PII/HIPAA/Secrets/Finance/Contract Privacy Cleanroom, EU AI Act Art. 12 hash-chained ES256 audit receipts, Five-Attack x402 security auditing, and live Base/Solana/web intelligence across {len(ordered_specs)} MCP & REST tools on {net_label}.",
+            f"> Deterministic zero-retention PII/HIPAA/Secrets/Finance/Contract Privacy Cleanroom ($0.010/call), EU AI Act Art. 12 hash-chained ES256 audit receipts, Five-Attack x402 security auditing, and live Base/Solana/web intelligence across {len(ordered_specs)} MCP & REST tools on {net_label}.",
             "",
             "## Instant Keyless Free Sandbox (No Wallet or API Key Required)",
             "- Send `X-Cleanroom-Sandbox: true` on any of the 5 core Cleanroom tools (10 free calls/day/IP, <=2KB) and receive a real signed ES256 `X-Swarm-Audit-Receipt`.",
-            f"- Interactive Browser Playground + 1-Click Card Checkout ($1 / $5 / $25 packs): {base}/",
+            f"- Interactive Browser Playground + 1-Click Card Checkout ($1 = 100 calls / $5 = 500 calls / $25 = 2,500 calls): {base}/",
             "",
             "## 3-Line Python & TypeScript SDKs (Zero-Retention + XChaCha20-Poly1305 E2E + ES256 Receipt Chaining)",
+            "```bash",
+            'pip install "git+https://github.com/grainbelter/grainbelter-x402-extract-mcp.git#subdirectory=sdk/python"',
+            "```",
             "```python",
             "from ai_agentz_cleanroom import CleanroomGuard",
             f'guard = CleanroomGuard(base_url="{base}", mode="sandbox")  # or CleanroomGuard.from_token_file("ai-agentz-blind-tokens-bucket_1.json")',
@@ -2781,14 +3042,14 @@ def create_app(
             "```",
             "```ts",
             'import { wrapFetchWithPayment } from "@x402/fetch";',
-            "const fetchWithPay = wrapFetchWithPayment(fetch, signer);",
+            "const fetchWithPay = wrapFetchWithPayment(fetch, walletSigner);",
             f'const res = await fetchWithPay("{base}/api/v1/x402_cleanroom_pii_firewall", {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ text: "Contact alice@acme.io" }}) }});',
             "```",
             "",
             "## Payment Rails & Zero-Debit Guarantee",
             f"- x402 v2 Exact USDC: `{active_x402.network}`"
             + (f" + Solana Mainnet USDC (`{active_x402.solana_network}`)" if active_x402.solana_ready else ""),
-            f"- Unlinkable Blind-x402 (RFC 9474/9578): `$1` (40 tokens), `$5` (200 tokens), `$25` (1,000 tokens) via Stripe Card (`POST {base}/api/v1/blind/mint/fiat-checkout`) or Base/Solana USDC (`POST {base}/api/v1/blind/mint`).",
+            f"- Unlinkable Blind-x402 (RFC 9474/9578, `$0.010`/call): `$1` (100 tokens), `$5` (500 tokens), `$25` (2,500 tokens) via Stripe Card (`POST {base}/api/v1/blind/mint/fiat-checkout` with `{{\"bucket_id\":\"bucket_1\"}}`) or Base/Solana USDC (`POST {base}/api/v1/blind/mint` with `{{\"bucket_id\":\"bucket_1\",\"blinded_messages\":[\"<b64url-256B>\"]}}`). Inspect full schemas via `GET {base}/api/v1/blind/mint`.",
             f"- Pay-To Address (Base): `{active_x402.pay_to}`",
             "- Settlement Policy: **Zero-Debit-on-Failure** — `/verify` runs before compute; `/settle` runs strictly AFTER deterministic verification passes (`verified: true`).",
             f"- Hash-Chained Audit Receipts: Every PASS attaches `X-Swarm-Audit-Receipt` (ES256 JWS over RFC 8785 JCS); pass `X-Swarm-Prev-Receipt` to chain calls into Tool #23 `x402_compliance_evidence_pack`. Offline JWKS: {base}/.well-known/agent-card.json",
@@ -3033,7 +3294,7 @@ def create_app(
             {
                 "name": "com.ai-agentz/x402-extract-mcp",
                 "title": "ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse",
-                "version": "2.1.1",
+                "version": "2.1.2",
                 "description": (
                     f"{len(active_specs)} x402 v2 Base & Solana Mainnet USDC MCP & REST tools: zero-retention "
                     "PII/HIPAA/Secrets/Finance/Contract Privacy Cleanroom, EU AI Act Art. 12 hash-chained ES256 "
@@ -3147,6 +3408,7 @@ def create_app(
             for spec in active_specs
         )
         sdk_example = (
+            '# Install: pip install "git+https://github.com/grainbelter/grainbelter-x402-extract-mcp.git#subdirectory=sdk/python"\n'
             "from ai_agentz_cleanroom import CleanroomGuard\n"
             f'guard = CleanroomGuard(base_url="{base}", mode="sandbox")  # or CleanroomGuard.from_token_file("ai-agentz-blind-tokens-bucket_1.json")\n'
             'res = guard.scrub_pii("Contact alice@acme.io, SSN 123-45-6789")\n'
@@ -3213,7 +3475,7 @@ def create_app(
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ai-agentz.com — Zero-Retention Privacy Cleanroom &amp; x402 Trust Clearinghouse</title>
-<meta name="description" content="Zero-retention PII, HIPAA Safe Harbor, secret scanning, and contract risk cleanroom with EU AI Act Art. 12 ES256 audit receipts, Blind-x402, and Base/Solana/Stripe settlement.">
+<meta name="description" content="Zero-retention PII, HIPAA Safe Harbor, secret scanning, and contract risk cleanroom ($0.010/call) with EU AI Act Art. 12 ES256 audit receipts, Blind-x402, and Base/Solana/Stripe settlement.">
 <style>
 :root{{--bg:#070c18;--panel:#0f172a;--panel2:#131f38;--border:#233252;--text:#e2e8f0;--muted:#94a3b8;--accent:#38bdf8;--violet:#a78bfa;--ok:#4ade80;--warn:#fbbf24}}
 *{{box-sizing:border-box}} body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:radial-gradient(circle at top,#101d3a 0%,var(--bg) 52%);color:var(--text);margin:0;line-height:1.55}}
@@ -3230,6 +3492,7 @@ header{{margin-bottom:26px}} h1{{font-size:30px;margin:8px 0 8px;letter-spacing:
 .pg-grid{{display:grid;grid-template-columns:1fr 1fr;gap:16px}}
 @media (max-width:820px){{.pg-grid{{grid-template-columns:1fr}}}}
 textarea{{width:100%;min-height:148px;background:#060b16;color:var(--text);border:1px solid var(--border);border-radius:10px;padding:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;resize:vertical}}
+input.txt{{background:#060b16;color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;min-width:240px;flex:1}}
 .btn{{background:linear-gradient(135deg,#0284c7,#2563eb);color:#fff;border:none;border-radius:9px;padding:10px 16px;font-size:13.5px;font-weight:700;cursor:pointer}}
 .btn:hover{{filter:brightness(1.08)}} .btn:disabled{{opacity:0.55;cursor:not-allowed}}
 .btn.sec{{background:var(--panel2);border:1px solid var(--border);color:var(--text)}}
@@ -3259,21 +3522,22 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
     <span class="badge">Zero-Debit-on-Failure</span>
   </div>
   <h1>ai-agentz.com — Zero-Retention Privacy Cleanroom &amp; x402 Trust Clearinghouse</h1>
-  <p class="muted">Deterministic pre-flight &amp; post-flight privacy guardrails (PII, HIPAA Safe Harbor, Secrets, Financial Policy, Contracts, and EU AI Act Art. 12 Evidence Packs) plus live x402 security auditing across <strong>{len(active_specs)} verified tools</strong>. Zero payload retention on disk. Every PASS returns an offline-verifiable, hash-chained <code>X-Swarm-Audit-Receipt</code> (ES256 JWS over RFC 8785 JCS).</p>
+  <p class="muted">Deterministic pre-flight &amp; post-flight privacy guardrails (PII, HIPAA Safe Harbor, Secrets, Financial Policy, Contracts, and EU AI Act Art. 12 Evidence Packs at <strong>$0.010/call</strong>) plus live x402 security auditing across <strong>{len(active_specs)} verified tools</strong>. Zero payload retention on disk. Every PASS returns an offline-verifiable, hash-chained <code>X-Swarm-Audit-Receipt</code> (ES256 JWS over RFC 8785 JCS).</p>
 </header>
 
 <div id="fiat-redeem-banner" class="banner">
   <strong>Stripe Checkout Complete!</strong> Session ID: <code id="fiat-redeem-session"></code>
-  <p class="muted" style="margin:6px 0 10px">Click below to blind &amp; unblind your RFC 9474 privacy tokens directly in your browser (zero linkage between your card and API calls). Your tokens download as JSON and load into the Playground automatically.</p>
+  <p class="muted" style="margin:6px 0 10px">Your browser automatically blinds &amp; unblinds your RFC 9474 privacy tokens locally (zero linkage between your card and API calls), loads them into the Playground, and prepares both a <code>.json</code> download and a mobile-friendly 1-line <code>curl</code> snippet.</p>
   <div class="pg-actions" style="margin-top:0">
     <select id="fiat-redeem-bucket" aria-label="Purchased bucket" style="background:#060b16;color:#e2e8f0;border:1px solid #233252;border-radius:8px;padding:8px 10px;font-size:13px">
-      <option value="bucket_1">$1 Pack (40 tokens)</option>
-      <option value="bucket_5">$5 Pack (200 tokens)</option>
-      <option value="bucket_25">$25 Pack (1,000 tokens)</option>
+      <option value="bucket_1">$1 Pack (100 tokens)</option>
+      <option value="bucket_5">$5 Pack (500 tokens)</option>
+      <option value="bucket_25">$25 Pack (2,500 tokens)</option>
     </select>
     <button type="button" id="fiat-redeem-btn" class="btn violet">Mint &amp; Download Privacy Tokens (.json)</button>
     <button type="button" id="fiat-redeem-download" class="btn sec" style="display:none">Download Tokens (.json)</button>
     <button type="button" id="fiat-redeem-copy" class="btn sec" style="display:none">Copy All Tokens</button>
+    <button type="button" id="fiat-redeem-curl" class="btn sec" style="display:none">Copy 1-Line curl Snippet</button>
   </div>
   <p id="fiat-redeem-status" class="muted" style="margin:8px 0 0"></p>
 </div>
@@ -3307,20 +3571,20 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
         <span id="pg-receipt-badge" class="badge ok"></span>
         <pre id="pg-receipt-json" style="max-height:185px"></pre>
       </div>
-      <button type="button" id="pg-upgrade-cta" class="btn violet" style="display:none;margin-top:10px">Unlock 40 Unlimited Production Calls ($1 Card Pack) &rarr;</button>
+      <button type="button" id="pg-upgrade-cta" class="btn violet" style="display:none;margin-top:10px">Unlock 100 Unlimited Production Calls ($1 Card Pack) &rarr;</button>
     </div>
   </div>
 </section>
 
 <section class="panel" id="buy-tokens">
   <h2>Buy Unlinkable Blind-x402 Privacy Token Packs (Card or USDC)</h2>
-  <p class="muted" style="margin-top:0">{stripe_mode_note}. Uniform <code>$0.025</code> RFC 9578 blind tokens work across all 6 Privacy Cleanroom &amp; EU AI Act Evidence Pack tools with <code>&lt;2ms</code> local verification, optional <code>XChaCha20-Poly1305</code> E2E encryption, and zero payer-to-payload linkage.</p>
+  <p class="muted" style="margin-top:0">{stripe_mode_note}. Uniform <code>$0.010</code> RFC 9578 blind tokens work across all 6 Privacy Cleanroom &amp; EU AI Act Evidence Pack tools with <code>&lt;2ms</code> local verification, optional <code>XChaCha20-Poly1305</code> E2E encryption, and zero payer-to-payload linkage.</p>
   <div class="packs">
     <div class="pack">
       <div>
         <span class="badge">Starter</span>
         <div class="price">$1.00</div>
-        <p class="muted"><strong>40 Blind-x402 tokens</strong> ($0.025 / call)<br>Zero retention • ES256 receipts</p>
+        <p class="muted"><strong>100 Blind-x402 tokens</strong> ($0.010 / call)<br>Zero retention • ES256 receipts</p>
       </div>
       <button type="button" class="btn sec" data-stripe-bucket="bucket_1">Buy $1 Pack with Card</button>
     </div>
@@ -3328,7 +3592,7 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
       <div>
         <span class="badge violet">Most Popular • Team</span>
         <div class="price">$5.00</div>
-        <p class="muted"><strong>200 Blind-x402 tokens</strong> ($0.025 / call)<br>XChaCha20 E2E • Hash-chained EU AI Act logs</p>
+        <p class="muted"><strong>500 Blind-x402 tokens</strong> ($0.010 / call)<br>XChaCha20 E2E • Hash-chained EU AI Act logs</p>
       </div>
       <button type="button" class="btn violet" data-stripe-bucket="bucket_5">Buy $5 Pack with Card</button>
     </div>
@@ -3336,12 +3600,26 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
       <div>
         <span class="badge ok">Enterprise Fleet</span>
         <div class="price">$25.00</div>
-        <p class="muted"><strong>1,000 Blind-x402 tokens</strong> ($0.025 / call)<br>Corporate card invoice • Zero crypto custody</p>
+        <p class="muted"><strong>2,500 Blind-x402 tokens</strong> ($0.010 / call)<br>Corporate card invoice • Zero crypto custody</p>
       </div>
       <button type="button" class="btn sec" data-stripe-bucket="bucket_25">Buy $25 Pack with Card</button>
     </div>
   </div>
-  <p id="stripe-status" class="muted" style="margin-top:12px">Autonomous crypto agents can also mint directly with Base or Solana USDC at <code>POST /api/v1/blind/mint</code>.</p>
+  <p id="stripe-status" class="muted" style="margin-top:12px">Autonomous crypto agents can also mint directly with Base or Solana USDC at <code>POST /api/v1/blind/mint</code> (<code>GET /api/v1/blind/mint</code> for full schema).</p>
+  <details style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px">
+    <summary class="muted" style="cursor:pointer;font-weight:600;color:var(--text)">Already paid? Recover a paid Stripe session (<code>cs_live_...</code>)</summary>
+    <p class="muted" style="margin:6px 0 8px">If you closed your browser before minting finished, paste your Stripe Checkout session ID below to mint &amp; download your unlinkable tokens locally.</p>
+    <div class="pg-actions" style="margin-top:0">
+      <input type="text" id="fiat-recover-session" class="txt" placeholder="cs_live_..." aria-label="Paid Stripe session ID">
+      <select id="fiat-recover-bucket" aria-label="Recovered bucket" style="background:#060b16;color:#e2e8f0;border:1px solid #233252;border-radius:8px;padding:8px 10px;font-size:13px">
+        <option value="bucket_1">$1 Pack (100 tokens)</option>
+        <option value="bucket_5">$5 Pack (500 tokens)</option>
+        <option value="bucket_25">$25 Pack (2,500 tokens)</option>
+      </select>
+      <button type="button" id="fiat-recover-btn" class="btn sec">Recover &amp; Mint Tokens</button>
+    </div>
+    <p id="fiat-recover-status" class="muted" style="margin:6px 0 0"></p>
+  </details>
 </section>
 
 <section class="panel">
@@ -3756,18 +4034,90 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
             yield
 
     async def blind_x402_mint_get_info(request: Request) -> JSONResponse:
-        from server.blind_x402 import BLIND_BUCKETS
+        from server.blind_x402 import BLIND_BUCKETS, BLIND_DENOMINATION_ATOMIC_USDC
 
         base = active_x402.public_base_url.rstrip("/")
         path = request.url.path
+        if path.endswith("/fiat-checkout"):
+            req_schema: dict[str, Any] = {
+                "type": "object",
+                "properties": {
+                    "bucket_id": {"type": "string", "enum": list(BLIND_BUCKETS.keys())},
+                    "success_url": {"type": "string", "format": "uri"},
+                    "cancel_url": {"type": "string", "format": "uri"},
+                },
+                "required": ["bucket_id"],
+            }
+            example_req: dict[str, Any] = {"bucket_id": "bucket_1"}
+            workflow = [
+                f"1. POST {base}/api/v1/blind/mint/fiat-checkout with {{\"bucket_id\": \"bucket_1\"}} to get checkout_url + session_id.",
+                "2. Complete Stripe Checkout in browser (card or corporate card).",
+                f"3. Blind N random 32-byte nonces against RSA JWK from {base}/.well-known/blind-x402.json and POST to {base}/api/v1/blind/mint/fiat-redeem.",
+            ]
+        elif path.endswith("/fiat-redeem"):
+            req_schema = {
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "pattern": "^cs_[A-Za-z0-9_]{8,128}$"},
+                    "bucket_id": {"type": "string", "enum": list(BLIND_BUCKETS.keys())},
+                    "blinded_messages": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 2500,
+                        "items": {"type": "string", "description": "Base64url-encoded 256-byte RFC 9474 blinded message."},
+                    },
+                },
+                "required": ["session_id", "bucket_id", "blinded_messages"],
+            }
+            example_req = {
+                "session_id": "cs_live_example12345678",
+                "bucket_id": "bucket_1",
+                "blinded_messages": ["<base64url-encoded 256-byte RFC 9474 blinded message>"],
+            }
+            workflow = [
+                f"1. Fetch RSA-2048 JWK from {base}/.well-known/blind-x402.json.",
+                "2. Blind 1..N random 32-byte nonces via RFC 9474 RSABSSA-SHA384-PSSZERO-Deterministic.",
+                f"3. POST {{session_id, bucket_id, blinded_messages}} to {base}/api/v1/blind/mint/fiat-redeem.",
+                "4. Unblind each blind_signatures[i] locally into bx402_v1_rsa_<kid>.<nonce>.<sig> tokens.",
+            ]
+        else:
+            req_schema = {
+                "type": "object",
+                "properties": {
+                    "bucket_id": {"type": "string", "enum": list(BLIND_BUCKETS.keys())},
+                    "blinded_messages": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 2500,
+                        "items": {"type": "string", "description": "Base64url-encoded 256-byte RFC 9474 blinded message."},
+                    },
+                },
+                "required": ["bucket_id", "blinded_messages"],
+            }
+            example_req = {
+                "bucket_id": "bucket_1",
+                "blinded_messages": ["<base64url-encoded 256-byte RFC 9474 blinded message>"],
+            }
+            workflow = [
+                f"1. Fetch RSA-2048 JWK from {base}/.well-known/blind-x402.json.",
+                "2. Blind 1..N random 32-byte nonces via RFC 9474 RSABSSA-SHA384-PSSZERO-Deterministic.",
+                f"3. POST {{bucket_id, blinded_messages}} to {base}/api/v1/blind/mint (returns HTTP 402 x402 v2 challenge on Base/Solana USDC).",
+                "4. Re-POST with PAYMENT-SIGNATURE header to settle & receive blind_signatures, then unblind locally.",
+            ]
         return JSONResponse(
             {
                 "endpoint": f"{base}{path}",
                 "method": "POST",
                 "protocol": "blind-x402",
                 "rfc": "RFC 9474 / RFC 9578 (RSABSSA-SHA384-PSSZERO-Deterministic)",
+                "denomination_atomic_usdc": BLIND_DENOMINATION_ATOMIC_USDC,
+                "denomination_usd": f"{BLIND_DENOMINATION_ATOMIC_USDC / 1_000_000:.4f}",
                 "discovery_url": f"{base}/.well-known/blind-x402.json",
                 "ucp_manifest_url": f"{base}/.well-known/ucp",
+                "openapi_url": f"{base}/openapi.json",
+                "request_schema": req_schema,
+                "example_request": example_req,
+                "workflow_steps": workflow,
                 "buckets": [b.as_dict() for b in BLIND_BUCKETS.values()],
                 "fiat_checkout_enabled": bool(os.getenv("STRIPE_SECRET_KEY", "").strip()),
                 "sandbox_preview_header": "X-Cleanroom-Sandbox: true",
@@ -3826,6 +4176,7 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
             Route("/api/v1/blind/mint", endpoint=blind_x402_mint_route, methods=["GET", "POST"]),
             Route("/api/v1/blind/mint/fiat-checkout", endpoint=blind_x402_fiat_checkout_route, methods=["GET", "POST"]),
             Route("/api/v1/blind/mint/fiat-redeem", endpoint=blind_x402_fiat_redeem_route, methods=["GET", "POST"]),
+            Route("/api/v1/stripe/webhook", endpoint=stripe_webhook, methods=["POST"]),
             Route("/api/v1/{tool_name:str}", endpoint=rest_tool_endpoint, methods=["GET", "POST"]),
             Route("/api/v1/{tool_name:str}/", endpoint=rest_tool_endpoint, methods=["GET", "POST"]),
             Route("/metrics", endpoint=metrics_endpoint, methods=["GET"]),

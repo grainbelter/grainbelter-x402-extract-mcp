@@ -819,6 +819,23 @@ class SwarmLedger:
             )
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS fiat_stripe_orders (
+                    session_id TEXT PRIMARY KEY,
+                    bucket_id TEXT NOT NULL,
+                    token_count INTEGER NOT NULL,
+                    amount_cents INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'created',
+                    payment_intent_id TEXT NOT NULL DEFAULT '',
+                    stripe_event_id TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    paid_at INTEGER,
+                    redeemed_at INTEGER,
+                    updated_at INTEGER NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS stealth_referrals (
                     stealth_address TEXT PRIMARY KEY,
                     accrued_atomic INTEGER NOT NULL DEFAULT 0,
@@ -3765,6 +3782,170 @@ class SwarmLedger:
                 "redeemed_atomic_usdc": int(burn_row["redeemed_atomic_usdc"]) if burn_row else 0,
                 "outstanding_tokens": max(0, minted - redeemed),
             }
+
+    def record_stripe_order_created(
+        self,
+        *,
+        session_id: str,
+        bucket_id: str,
+        token_count: int,
+        amount_cents: int,
+        now: int | None = None,
+    ) -> None:
+        """Record a newly created Stripe Checkout session for Blind-x402 pack tracking."""
+        ts = int(now if now is not None else time.time())
+        with self._write_tx() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO fiat_stripe_orders (
+                    session_id, bucket_id, token_count, amount_cents, status,
+                    payment_intent_id, stripe_event_id, created_at, paid_at, redeemed_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'created', '', '', ?, NULL, NULL, ?)
+                """,
+                (str(session_id), str(bucket_id), int(token_count), int(amount_cents), ts, ts),
+            )
+
+    def mark_stripe_order_paid(
+        self,
+        *,
+        session_id: str,
+        bucket_id: str = "",
+        token_count: int = 0,
+        amount_cents: int = 0,
+        payment_intent_id: str = "",
+        stripe_event_id: str = "",
+        now: int | None = None,
+    ) -> dict[str, Any]:
+        """Idempotently record a paid Stripe Checkout session from webhook or verification."""
+        ts = int(now if now is not None else time.time())
+        sid = str(session_id).strip()
+        with self._write_tx() as conn:
+            existing = conn.execute(
+                "SELECT session_id, status, paid_at, redeemed_at FROM fiat_stripe_orders WHERE session_id = ?",
+                (sid,),
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    """
+                    INSERT INTO fiat_stripe_orders (
+                        session_id, bucket_id, token_count, amount_cents, status,
+                        payment_intent_id, stripe_event_id, created_at, paid_at, redeemed_at, updated_at
+                    ) VALUES (?, ?, ?, ?, 'paid', ?, ?, ?, ?, NULL, ?)
+                    """,
+                    (
+                        sid,
+                        str(bucket_id),
+                        int(token_count),
+                        int(amount_cents),
+                        str(payment_intent_id or ""),
+                        str(stripe_event_id or ""),
+                        ts,
+                        ts,
+                        ts,
+                    ),
+                )
+                return {"session_id": sid, "status": "paid", "inserted": True}
+            next_status = "redeemed" if str(existing["status"]) == "redeemed" else "paid"
+            paid_at = int(existing["paid_at"]) if existing["paid_at"] is not None else ts
+            conn.execute(
+                """
+                UPDATE fiat_stripe_orders
+                SET status = ?,
+                    bucket_id = CASE WHEN ? != '' THEN ? ELSE bucket_id END,
+                    token_count = CASE WHEN ? > 0 THEN ? ELSE token_count END,
+                    amount_cents = CASE WHEN ? > 0 THEN ? ELSE amount_cents END,
+                    payment_intent_id = CASE WHEN ? != '' THEN ? ELSE payment_intent_id END,
+                    stripe_event_id = CASE WHEN ? != '' THEN ? ELSE stripe_event_id END,
+                    paid_at = ?,
+                    updated_at = ?
+                WHERE session_id = ?
+                """,
+                (
+                    next_status,
+                    str(bucket_id),
+                    str(bucket_id),
+                    int(token_count),
+                    int(token_count),
+                    int(amount_cents),
+                    int(amount_cents),
+                    str(payment_intent_id or ""),
+                    str(payment_intent_id or ""),
+                    str(stripe_event_id or ""),
+                    str(stripe_event_id or ""),
+                    paid_at,
+                    ts,
+                    sid,
+                ),
+            )
+            return {"session_id": sid, "status": next_status, "inserted": False}
+
+    def mark_stripe_order_redeemed(
+        self,
+        *,
+        session_id: str,
+        bucket_id: str = "",
+        token_count: int = 0,
+        amount_cents: int = 0,
+        now: int | None = None,
+    ) -> None:
+        """Mark a paid Stripe Checkout session as redeemed into Blind-x402 tokens."""
+        ts = int(now if now is not None else time.time())
+        sid = str(session_id).strip()
+        with self._write_tx() as conn:
+            existing = conn.execute(
+                "SELECT session_id, paid_at FROM fiat_stripe_orders WHERE session_id = ?",
+                (sid,),
+            ).fetchone()
+            if existing is None:
+                conn.execute(
+                    """
+                    INSERT INTO fiat_stripe_orders (
+                        session_id, bucket_id, token_count, amount_cents, status,
+                        payment_intent_id, stripe_event_id, created_at, paid_at, redeemed_at, updated_at
+                    ) VALUES (?, ?, ?, ?, 'redeemed', '', '', ?, ?, ?, ?)
+                    """,
+                    (sid, str(bucket_id), int(token_count), int(amount_cents), ts, ts, ts, ts),
+                )
+            else:
+                paid_at = int(existing["paid_at"]) if existing["paid_at"] is not None else ts
+                conn.execute(
+                    """
+                    UPDATE fiat_stripe_orders
+                    SET status = 'redeemed', paid_at = ?, redeemed_at = ?, updated_at = ?
+                    WHERE session_id = ?
+                    """,
+                    (paid_at, ts, ts, sid),
+                )
+
+    def get_stripe_order(self, session_id: str) -> dict[str, Any] | None:
+        """Return a tracked Stripe Checkout order row by session_id."""
+        with self._read_conn() as conn:
+            row = conn.execute(
+                """
+                SELECT session_id, bucket_id, token_count, amount_cents, status,
+                       payment_intent_id, stripe_event_id, created_at, paid_at, redeemed_at, updated_at
+                FROM fiat_stripe_orders
+                WHERE session_id = ?
+                """,
+                (str(session_id).strip(),),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def list_unredeemed_paid_stripe_orders(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        """Return Stripe Checkout orders confirmed paid via webhook but not yet minted into Blind-x402 tokens."""
+        with self._read_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT session_id, bucket_id, token_count, amount_cents, status,
+                       payment_intent_id, stripe_event_id, created_at, paid_at, updated_at
+                FROM fiat_stripe_orders
+                WHERE status = 'paid'
+                ORDER BY paid_at DESC
+                LIMIT ?
+                """,
+                (max(1, int(limit)),),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def accrue_stealth_referral(
         self,

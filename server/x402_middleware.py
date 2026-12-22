@@ -1471,7 +1471,7 @@ def build_full_pricing_registry() -> ToolPricingRegistry:
     registry.register(
         ToolPricingSpec(
             tool_name="x402_cleanroom_pii_firewall",
-            price_atomic_usdc=int(os.getenv("X402_CLEANROOM_PII_PRICE_ATOMIC_USDC", "25000")),
+            price_atomic_usdc=int(os.getenv("X402_CLEANROOM_PII_PRICE_ATOMIC_USDC", "10000")),
             description=(
                 "Zero-retention cleanroom PII, credential/secret, and prompt-injection redaction firewall. "
                 "Supports Blind-x402 (RFC 9578) anonymous tokens and emits ES256 zero_retention audit receipts."
@@ -1501,7 +1501,7 @@ def build_full_pricing_registry() -> ToolPricingRegistry:
     registry.register(
         ToolPricingSpec(
             tool_name="x402_private_financial_guardrail",
-            price_atomic_usdc=int(os.getenv("X402_PRIVATE_FIN_GUARDRAIL_PRICE_ATOMIC_USDC", "25000")),
+            price_atomic_usdc=int(os.getenv("X402_PRIVATE_FIN_GUARDRAIL_PRICE_ATOMIC_USDC", "10000")),
             description=(
                 "Zero-retention exact-Decimal financial transfer, spend-cap, replay, sanction, and "
                 "counterparty concentration guardrail. Supports Blind-x402 (RFC 9578) anonymous tokens."
@@ -1549,7 +1549,7 @@ def build_full_pricing_registry() -> ToolPricingRegistry:
     registry.register(
         ToolPricingSpec(
             tool_name="x402_cleanroom_hipaa_phi_scrubber",
-            price_atomic_usdc=int(os.getenv("X402_CLEANROOM_HIPAA_PRICE_ATOMIC_USDC", "25000")),
+            price_atomic_usdc=int(os.getenv("X402_CLEANROOM_HIPAA_PRICE_ATOMIC_USDC", "10000")),
             description=(
                 "Zero-retention HIPAA Safe Harbor (12 deterministic text PHI classes + ages >89) clinical text de-identifier. "
                 "Free keyless preview via X-Cleanroom-Sandbox: true; supports Blind-x402 & XChaCha20-Poly1305."
@@ -1578,7 +1578,7 @@ def build_full_pricing_registry() -> ToolPricingRegistry:
     registry.register(
         ToolPricingSpec(
             tool_name="x402_cleanroom_secret_scanner",
-            price_atomic_usdc=int(os.getenv("X402_CLEANROOM_SECRET_SCAN_PRICE_ATOMIC_USDC", "25000")),
+            price_atomic_usdc=int(os.getenv("X402_CLEANROOM_SECRET_SCAN_PRICE_ATOMIC_USDC", "10000")),
             description=(
                 "Zero-retention DevSecOps & AI agent code/config/prompt secret leak scanner (AWS, OpenAI, "
                 "Anthropic, GitHub, Stripe, PEM, EVM keys, DB URIs, high-entropy tokens). Free preview via X-Cleanroom-Sandbox: true."
@@ -1607,7 +1607,7 @@ def build_full_pricing_registry() -> ToolPricingRegistry:
     registry.register(
         ToolPricingSpec(
             tool_name="x402_cleanroom_contract_risk_audit",
-            price_atomic_usdc=int(os.getenv("X402_CLEANROOM_CONTRACT_AUDIT_PRICE_ATOMIC_USDC", "25000")),
+            price_atomic_usdc=int(os.getenv("X402_CLEANROOM_CONTRACT_AUDIT_PRICE_ATOMIC_USDC", "10000")),
             description=(
                 "Zero-retention confidential legal/NDA/SaaS contract risk clause auditor detecting unlimited "
                 "liability, AI data-training rights, IP assignment, auto-renewal, and missing DPA/caps. Free preview via X-Cleanroom-Sandbox: true."
@@ -1636,7 +1636,7 @@ def build_full_pricing_registry() -> ToolPricingRegistry:
     registry.register(
         ToolPricingSpec(
             tool_name="x402_compliance_evidence_pack",
-            price_atomic_usdc=int(os.getenv("X402_CLEANROOM_EVIDENCE_PRICE_ATOMIC_USDC", "25000")),
+            price_atomic_usdc=int(os.getenv("X402_CLEANROOM_EVIDENCE_PRICE_ATOMIC_USDC", "10000")),
             description=(
                 "Verify a chronological sequence of ES256 X-Swarm-Audit-Receipt JWS tokens and hash-chain "
                 "links into an auditor-ready EU AI Act Art. 12 / HIPAA Safe Harbor / SOC2 evidence bundle."
@@ -2927,7 +2927,12 @@ class X402PaymentMiddleware:
             await resp_get(scope, receive, send)
             return
 
-        is_rest_path = path.startswith("/api/v1/") and not path.startswith("/api/v1/blind/mint")
+        is_rest_path = (
+            path.startswith("/api/v1/")
+            and not path.startswith("/api/v1/blind/mint")
+            and not path.startswith("/api/v1/stripe/")
+            and not path.startswith("/api/v1/billing/")
+        )
         is_root_jsonrpc_candidate = (
             method == "POST"
             and path == "/"
@@ -3924,7 +3929,7 @@ class X402PaymentMiddleware:
             await resp(scope, receive, send)
             return
 
-        # Phase C: Optional X25519 + XChaCha20-Poly1305 Encrypted Cleanroom Envelope ($0.015 floor)
+        # Phase C: Optional X25519 + XChaCha20-Poly1305 Encrypted Cleanroom Envelope ($0.010 floor)
         replay, reply_pub_bytes, enc_err_resp = self._maybe_open_encrypted_envelope(
             rpc_body=rpc_body,
             spec=spec,

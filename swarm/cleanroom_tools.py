@@ -2,9 +2,9 @@
 
 Both tools operate strictly in-memory with zero payload persistence, zero response caching,
 and zero third-party API egress:
-  18. `x402_cleanroom_pii_firewall` ($0.025 / 25,000 atomic USDC)
+  18. `x402_cleanroom_pii_firewall` ($0.010 / 10,000 atomic USDC)
       Deterministic PII, secret/credential, and prompt-injection redaction firewall.
-  19. `x402_private_financial_guardrail` ($0.025 / 25,000 atomic USDC)
+  19. `x402_private_financial_guardrail` ($0.010 / 10,000 atomic USDC)
       Deterministic exact-Decimal financial transfer, concentration, sanction, and
       treasury policy guardrail.
 """
