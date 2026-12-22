@@ -520,6 +520,7 @@ def analyze_caddy_json_logs(
         is_expected = (
             status in (200, 201, 204, 304, 402, 422)
             or (status == 405 and path.rstrip("/") == "/mcp" and method == "GET")
+            or (status == 404 and method == "GET" and "/.well-known/oauth-" in path)
         )
         if not is_expected and status >= 400:
             norm_path = "/api/v1/*" if path.startswith("/api/v1/") else path
