@@ -3630,10 +3630,14 @@ class SwarmLedger:
         tx_hash: str,
         now: int | None = None,
     ) -> None:
-        """Record a paid Blind-x402 bucket mint (stores zero blinded messages or payer linkage)."""
+        """Record a paid Blind-x402 bucket mint and credit 60/30/10 treasury buckets atomically.
+
+        Stores zero blinded messages and zero payer wallet linkage (`payer='blind_mint_anonymous'`).
+        """
         ts = int(now if now is not None else time.time())
+        gross = int(gross_atomic_usdc)
         with self._write_tx() as conn:
-            conn.execute(
+            cur = conn.execute(
                 """
                 INSERT OR IGNORE INTO blind_mint_batches (
                     batch_id, bucket_id, token_count, gross_atomic_usdc, network, tx_hash, created_at
@@ -3643,12 +3647,58 @@ class SwarmLedger:
                     str(batch_id),
                     str(bucket_id),
                     int(token_count),
-                    int(gross_atomic_usdc),
+                    gross,
                     str(network),
                     str(tx_hash),
                     ts,
                 ),
             )
+            if cur.rowcount == 1 and gross > 0:
+                split = compute_treasury_split(gross)
+                for bucket_name, delta in (
+                    ("operating_reinvestment", split.operating_reinvestment_atomic),
+                    ("swarm_reserve", split.swarm_reserve_atomic),
+                    ("owner_sweep", split.owner_sweep_atomic),
+                ):
+                    if delta > 0:
+                        conn.execute(
+                            """
+                            UPDATE treasury_buckets
+                            SET balance_atomic = balance_atomic + ?, updated_at = ?
+                            WHERE bucket_name = ?
+                            """,
+                            (delta, ts, bucket_name),
+                        )
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO ledger_entries (
+                        tx_id, entry_type, tool_name, worker_id, payer, payee,
+                        amount_atomic, verified_pass, error_hash, metadata_json,
+                        created_at, network, payment_scheme
+                    ) VALUES (?, 'settlement', ?, ?, ?, ?, ?, 1, NULL, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(tx_hash) or str(batch_id),
+                        f"blind_mint_{bucket_id}",
+                        "blind-x402-issuer",
+                        "blind_mint_anonymous",
+                        "swarm_treasury",
+                        gross,
+                        json.dumps(
+                            {
+                                "batch_id": str(batch_id),
+                                "bucket_id": str(bucket_id),
+                                "token_count": int(token_count),
+                                "payment_scheme": "blind_v1_rsa",
+                                "treasury_split": split.as_dict(),
+                            },
+                            separators=(",", ":"),
+                        ),
+                        ts,
+                        str(network),
+                        "blind_v1_rsa",
+                    ),
+                )
 
     def get_blind_x402_stats(self) -> dict[str, Any]:
         """Return aggregate Blind-x402 mint & redemption telemetry (zero privacy linkage)."""

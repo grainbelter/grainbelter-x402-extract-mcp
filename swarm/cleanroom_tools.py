@@ -450,7 +450,8 @@ def run_private_financial_guardrail(
             )
 
         total += amt
-        by_counterparty[cp] = by_counterparty.get(cp, Decimal("0")) + amt
+        cp_key = cp.lower()
+        by_counterparty[cp_key] = by_counterparty.get(cp_key, Decimal("0")) + amt
 
     if total > cap_total:
         violations.append(
@@ -567,12 +568,14 @@ HIPAA_PHI_SCRUBBER_SCHEMA: dict[str, Any] = {
 }
 
 _MRN_RE = re.compile(r"(?i)\b(?:MRN|Medical\s+Record(?:\s+Number)?|Patient\s+ID)\s*[:#-]?\s*([A-Z0-9-]{5,18})\b")
-_PATIENT_NAME_RE = re.compile(r"(?i)\b(Patient(?:\s+Name)?|Member\s+Name)\s*:\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})")
+_PATIENT_NAME_RE = re.compile(r"\b(?i:Patient(?:\s+Name)?|Member\s+Name)\s*:\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})")
 _DATE_RE = re.compile(
     r"\b(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4})\b",
     re.IGNORECASE,
 )
-_ZIP5_RE = re.compile(r"\b(\d{5})(?:-\d{4})?\b")
+_ZIP5_RE = re.compile(
+    r"((?i:\b(?:zip(?:\s+code)?|postal(?:\s+code)?)\s*[:#-]?\s*)|\b[A-Z]{2}\s+)(\d{5})(?:-\d{4})?\b|\b(\d{5})-\d{4}\b"
+)
 _DEA_RE = re.compile(r"\b[A-Z]{2}\d{7}\b")
 _NPI_RE = re.compile(r"(?i)\bNPI\s*[:#-]?\s*(\d{10})\b")
 _HIPAA_RESTRICTED_ZIP3 = frozenset({"036", "059", "063", "102", "203", "556", "692", "790", "821", "823", "830", "831", "878", "879", "884", "890", "893"})
@@ -605,7 +608,9 @@ def run_cleanroom_hipaa_phi_scrubber(
 
     def _sub_patient(m: re.Match[str]) -> str:
         counts["patient_name_label"] += 1
-        return f"{m.group(1)}: [PHI:NAME]"
+        full = m.group(0)
+        name_val = m.group(1)
+        return full.replace(name_val, "[PHI:NAME]")
 
     out = _PATIENT_NAME_RE.sub(_sub_patient, out)
 
@@ -658,12 +663,13 @@ def run_cleanroom_hipaa_phi_scrubber(
     out = _DATE_RE.sub(_sub_date, out)
 
     def _sub_zip(m: re.Match[str]) -> str:
-        z5 = m.group(1)
+        prefix = m.group(1) or ""
+        z5 = m.group(2) or m.group(3) or ""
         counts["zip_code"] += 1
-        if preserve_zip3:
+        if preserve_zip3 and len(z5) == 5:
             z3 = "000" if z5[:3] in _HIPAA_RESTRICTED_ZIP3 else z5[:3]
-            return f"{z3}XX"
-        return "[PHI:ZIP]"
+            return f"{prefix}{z3}XX"
+        return f"{prefix}[PHI:ZIP]"
 
     out = _ZIP5_RE.sub(_sub_zip, out)
 
@@ -729,7 +735,7 @@ SECRET_SCANNER_SCHEMA: dict[str, Any] = {
 
 _SECRET_RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     ("AWS_ACCESS_KEY", "CRITICAL", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-    ("OPENAI_API_KEY", "CRITICAL", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b")),
+    ("OPENAI_API_KEY", "CRITICAL", re.compile(r"\bsk-(?!ant-)(?:proj-)?[A-Za-z0-9_-]{20,}\b")),
     ("ANTHROPIC_API_KEY", "CRITICAL", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}\b")),
     ("GITHUB_TOKEN", "CRITICAL", re.compile(r"\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")),
     ("STRIPE_LIVE_KEY", "CRITICAL", re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b")),

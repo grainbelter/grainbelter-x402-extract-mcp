@@ -264,6 +264,10 @@ def run_offline_stealth_benchmark(*, iterations: int = 250) -> dict[str, Any]:
     }
 
 
+_WALLETD_STATUS_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_WALLETD_STATUS_TTL_SECONDS = 15.0
+
+
 class TariOotleWalletdClient:
     """Lightweight JSON-RPC client for a localhost `tari_ootle_walletd` with `.cookie` auth."""
 
@@ -312,10 +316,16 @@ class TariOotleWalletdClient:
                 raise RuntimeError(str(data["error"]))
             return data.get("result") or {}
 
-    def get_status_summary(self) -> dict[str, Any]:
-        """Return safe, read-only walletd health & public stealth receive address (never exposes secrets)."""
+    def get_status_summary(self, *, use_cache: bool = True) -> dict[str, Any]:
+        """Return safe, read-only walletd health & public stealth receive address (15s TTL cached)."""
         if not self.configured:
             return {"enabled": False}
+        cache_key = (self.base_url, self.account_name)
+        now_mono = time.monotonic()
+        if use_cache:
+            cached = _WALLETD_STATUS_CACHE.get(cache_key)
+            if cached is not None and (now_mono - cached[0]) < _WALLETD_STATUS_TTL_SECONDS:
+                return dict(cached[1])
         t0 = time.perf_counter()
         try:
             info = self._rpc_sync("wallet.get_info")
@@ -327,7 +337,7 @@ class TariOotleWalletdClient:
             )
             address = str(chosen.get("address") or "") if isinstance(chosen, dict) else ""
             acct_meta = (chosen.get("account") or {}) if isinstance(chosen, dict) else {}
-            return {
+            result = {
                 "enabled": True,
                 "connected": True,
                 "network": str(info.get("network") or "esmeralda"),
@@ -336,10 +346,14 @@ class TariOotleWalletdClient:
                 "address": address,
                 "rpc_latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
+            _WALLETD_STATUS_CACHE[cache_key] = (now_mono, result)
+            return dict(result)
         except Exception as exc:
-            return {
+            result = {
                 "enabled": True,
                 "connected": False,
                 "error": str(exc)[:160],
                 "rpc_latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
+            _WALLETD_STATUS_CACHE[cache_key] = (now_mono, result)
+            return dict(result)

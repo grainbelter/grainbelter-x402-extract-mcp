@@ -3599,6 +3599,15 @@ class X402PaymentMiddleware:
             self._blind_pub_key = cached
         return cached
 
+    def _get_x25519_private_key(self) -> Any:
+        from server.encrypted_payload import load_or_create_x25519_key
+
+        cached = getattr(self, "_x25519_priv_key", None)
+        if cached is None:
+            cached, _ = load_or_create_x25519_key()
+            self._x25519_priv_key = cached
+        return cached
+
     async def _handle_blind_token_payment(
         self,
         *,
@@ -3688,7 +3697,7 @@ class X402PaymentMiddleware:
                 await resp(scope, receive, send)
                 return
             try:
-                enc_priv, _ = load_or_create_x25519_key()
+                enc_priv = self._get_x25519_private_key()
                 plain_bytes, reply_pub_bytes = open_encrypted_envelope(
                     rpc_body,
                     recipient_priv=enc_priv,

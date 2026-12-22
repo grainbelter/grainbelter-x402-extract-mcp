@@ -820,22 +820,26 @@ def create_app(
     async def blind_x402_discovery(_request: Request) -> JSONResponse:
         from server.blind_x402 import build_blind_discovery_document, load_or_create_blind_rsa_key
 
-        _, blind_pub = load_or_create_blind_rsa_key()
-        doc = build_blind_discovery_document(
-            public_base_url=active_x402.public_base_url,
-            public_key=blind_pub,
-        )
+        def _build() -> dict[str, Any]:
+            _, blind_pub = load_or_create_blind_rsa_key()
+            return build_blind_discovery_document(
+                public_base_url=active_x402.public_base_url,
+                public_key=blind_pub,
+            )
+
+        doc = await anyio.to_thread.run_sync(_build)
         return JSONResponse(doc)
 
     async def blind_x402_mint(request: Request) -> JSONResponse:
         """Paid Blind-x402 (RFC 9474 / RFC 9578) token minting endpoint (`POST /api/v1/blind/mint`).
 
         Accepts fixed USDC funding buckets (`bucket_1`=$1/40 tokens, `bucket_5`=$5/200 tokens,
-        `bucket_25`=$25/1000 tokens) paid via x402 v2 (Base or Solana). Blind-signs each
-        256-byte blinded message strictly AFTER on-chain /settle succeeds, without storing
-        the blinded messages or linking mints to subsequent token redemptions.
+        `bucket_25`=$25/1000 tokens) paid via x402 v2 (Base or Solana). Validates all blinded
+        messages (length, 1 < b < n, gcd(b, n) == 1) strictly BEFORE on-chain /settle so a
+        buyer's USDC can never be settled for invalid blinded inputs.
         """
         import base64 as _b64
+        import math as _math
         import uuid as _uuid
 
         from server.blind_x402 import (
@@ -852,8 +856,27 @@ def create_app(
             encode_x402_header,
         )
 
+        mw = getattr(request.app.state, "x402_middleware", None)
+        if mw is None:
+            return JSONResponse({"error": "Payment middleware unavailable."}, status_code=503)
+
+        allowed, retry_after = mw.rate_limiter.allow(mw._extract_client_key(request.scope))
+        if not allowed:
+            return JSONResponse(
+                {"error": "Rate limit exceeded on /api/v1/blind/mint.", "retryAfter": retry_after},
+                status_code=429,
+                headers={"Retry-After": str(retry_after)},
+            )
+
+        raw_body = await request.body()
+        if len(raw_body) > active_x402.max_body_bytes:
+            return JSONResponse(
+                {"error": f"Request payload exceeds {active_x402.max_body_bytes} bytes limit."},
+                status_code=413,
+            )
+
         try:
-            body = await request.json()
+            body = json.loads(raw_body.decode("utf-8")) if raw_body else {}
         except Exception:
             return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
         if not isinstance(body, dict):
@@ -882,6 +905,10 @@ def create_app(
                 status_code=400,
             )
 
+        # Load issuer RSA key BEFORE /verify and /settle so we validate 1 < b < n and gcd(b, n) == 1 pre-settle!
+        blind_priv, blind_pub = await anyio.to_thread.run_sync(load_or_create_blind_rsa_key)
+        rsa_n = blind_pub.public_numbers().n
+
         decoded_blinded: list[bytes] = []
         for idx, raw_b64 in enumerate(blinded_b64_list):
             if not isinstance(raw_b64, str) or not raw_b64.strip():
@@ -897,6 +924,12 @@ def create_app(
                     {"error": f"blinded_messages[{idx}] must be exactly {BLIND_RSA_KEY_BYTES} bytes."},
                     status_code=400,
                 )
+            b_int = int.from_bytes(raw_bytes, "big")
+            if b_int <= 1 or b_int >= rsa_n or _math.gcd(b_int, rsa_n) != 1:
+                return JSONResponse(
+                    {"error": f"blinded_messages[{idx}] integer out of RSA modulus range or not coprime to n."},
+                    status_code=400,
+                )
             decoded_blinded.append(raw_bytes)
 
         bucket_spec = ToolPricingSpec(
@@ -909,10 +942,6 @@ def create_app(
             category="privacy-cleanroom",
             tags=("x402", "blind-x402", "privacy"),
         )
-
-        mw = getattr(request.app.state, "x402_middleware", None)
-        if mw is None:
-            return JSONResponse({"error": "Payment middleware unavailable."}, status_code=503)
 
         if active_x402.solana_ready and not mw._solana_discovery_attempted:
             await mw.discover_solana_support()
@@ -988,14 +1017,15 @@ def create_app(
             resp_402.headers["PAYMENT-RESPONSE"] = encode_x402_header(fail_receipt)
             return resp_402
 
-        # On-chain settlement succeeded -> blind-sign all blinded messages (never persist blinded_messages!)
-        blind_priv, blind_pub = load_or_create_blind_rsa_key()
+        # On-chain settlement succeeded -> blind-sign all blinded messages off event loop (never persist blinded_messages!)
         jwk = blind_public_key_to_jwk(blind_pub)
         try:
-            blind_sigs = [
-                _b64.urlsafe_b64encode(issuer_blind_sign(bm, blind_priv)).rstrip(b"=").decode("ascii")
-                for bm in decoded_blinded
-            ]
+            blind_sigs = await anyio.to_thread.run_sync(
+                lambda: [
+                    _b64.urlsafe_b64encode(issuer_blind_sign(bm, blind_priv)).rstrip(b"=").decode("ascii")
+                    for bm in decoded_blinded
+                ]
+            )
         except Exception as exc:
             return JSONResponse({"error": f"Blind signing error: {exc}"}, status_code=400)
 

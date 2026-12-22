@@ -348,3 +348,80 @@ def test_cleanroom_hipaa_secret_scanner_and_contract_audit() -> None:
     codes = {c["clause_code"] for c in legal.data["flagged_clauses"]}
     assert {"UNLIMITED_LIABILITY", "AI_DATA_TRAINING_RIGHTS", "AUTO_RENEWAL_TRAP", "ARBITRATION_CLASS_WAIVER"}.issubset(codes)
 
+
+def test_triad_v2_hardening_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from swarm.cleanroom_tools import (
+        run_cleanroom_hipaa_phi_scrubber,
+        run_cleanroom_secret_scanner,
+    )
+
+    # 1. HIPAA preserves lowercase clinical prose and 5-digit CPT codes (99213) while redacting labeled ZIP
+    hipaa = run_cleanroom_hipaa_phi_scrubber(
+        clinical_text="Patient: denies fever; CPT 99213 billed; ZIP 94107; Patient: Jane Doe.",
+        preserve_zip3=True,
+    )
+    assert hipaa.passed
+    assert "Patient: denies fever" in hipaa.data["deidentified_text"]
+    assert "CPT 99213" in hipaa.data["deidentified_text"]
+    assert "ZIP 941XX" in hipaa.data["deidentified_text"]
+    assert "Jane Doe" not in hipaa.data["deidentified_text"]
+
+    # 2. Anthropic sk-ant-... key is NOT double-reported as OPENAI_API_KEY
+    sec = run_cleanroom_secret_scanner(
+        content="ANTHROPIC_KEY=sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456\n",
+        check_high_entropy=False,
+    )
+    assert sec.passed
+    assert sec.data["finding_count"] == 1
+    assert sec.data["findings"][0]["rule_id"] == "ANTHROPIC_API_KEY"
+
+    # 3. Counterparty concentration cap is case-insensitive
+    fin = run_private_financial_guardrail(
+        transfers=[
+            {"counterparty": "VendorA", "amount": "400.00"},
+            {"counterparty": "vendora", "amount": "400.00"},
+            {"counterparty": "VendorB", "amount": "200.00"},
+        ],
+        max_total_spend="2000.00",
+        max_counterparty_concentration_pct=50.0,
+    )
+    assert fin.passed
+    assert fin.data["max_concentration_pct"] == 80.0
+    assert any(v["code"] == "COUNTERPARTY_CONCENTRATION_EXCEEDED" for v in fin.data["violations"])
+
+    # 4. Pre-settle RSA modulus bound check rejects 0xFF*256 with HTTP 400 BEFORE payment settlement,
+    #    and record_blind_mint_batch credits 60/30/10 treasury buckets!
+    ledger = SwarmLedger(tmp_path / "ledger.db")
+    monkeypatch.setenv("A2A_SIGNING_KEY_PATH", str(tmp_path / "a2a.pem"))
+    monkeypatch.setenv("BLIND_X402_KEY_PATH", str(tmp_path / "blind.pem"))
+    app = create_app(
+        ledger=ledger,
+        x402_config=X402Config(
+            network="eip155:8453",
+            asset="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            pay_to="0xf3e5e55b49f7b00c7c40147208ceb49b8333fa6e",
+            facilitator_url="https://facilitator.example.test",
+            public_base_url="https://ai-agentz.com",
+        ),
+        pricing_registry=build_full_pricing_registry(),
+    )
+    with TestClient(app) as client:
+        bad_b64 = base64.urlsafe_b64encode(b"\xff" * 256).rstrip(b"=").decode("ascii")
+        r_bad = client.post("/api/v1/blind/mint", json={"bucket_id": "bucket_1", "blinded_messages": [bad_b64]})
+        assert r_bad.status_code == 400
+        assert "modulus" in r_bad.text.lower() or "coprime" in r_bad.text.lower()
+
+    ledger.record_blind_mint_batch(
+        batch_id="bmint-test-split",
+        bucket_id="bucket_1",
+        token_count=40,
+        gross_atomic_usdc=1_000_000,
+        network="eip155:8453",
+        tx_hash="0x" + "ab" * 32,
+    )
+    buckets = ledger.get_treasury_balances()
+    assert buckets["operating_reinvestment"] == 600_000
+    assert buckets["swarm_reserve"] == 300_000
+    assert buckets["owner_sweep"] == 100_000
+
+
