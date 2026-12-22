@@ -12,11 +12,11 @@
 Production **Zero-Retention Privacy Cleanroom, EU AI Act Compliance & x402 v2 Trust Clearinghouse** on **Base Mainnet (`eip155:8453`)**, **Solana Mainnet (`solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`)**, and **Fiat Stripe/AP2 → Blind-x402** exposing **23 verified micro-services** (including a **6-Tool Zero-Retention Privacy & Compliance Suite**) across **Direct HTTP REST** (`POST /api/v1/<tool>`), **Stateless Streamable HTTP MCP** (`POST /mcp`), **UCP** (`/.well-known/ucp`), **ERC-8004** (`/.well-known/erc-8004.json`), and an **ES256-signed A2A v1.0 Task Broker** (`/a2a`).
 
 Every paid request enforces **Zero-Debit-on-Failure**, **Privacy-Preserving Execution**, and **Cryptographic Auditability**:
-1. x402 v2 `/verify` (or `<2ms` local **Blind-x402 `RFC 9578`** RSA blind-token verification, or keyless **Free Sandbox Preview** via `X-Cleanroom-Sandbox: true`) runs **before** compute.
+1. x402 v2 `/verify` (or `<2ms` local **Blind-x402 `RFC 9578`** RSA blind-token verification, or **B2B Monthly API Key** `Authorization: Bearer agz_live_...`, or keyless **Free Sandbox Preview** via `X-Cleanroom-Sandbox: true`) runs **before** compute.
 2. Output is validated against strict **Draft 2020-12 JSON Schema** and deterministic financial/compliance invariants, with **`Cache-Control: no-store, private`** on all 402 and paid responses.
-3. On-chain `/settle` (or atomic SQLite WAL blind nullifier burn) executes **strictly AFTER deterministic PASS**. Any verification failure returns HTTP `422` (REST) or `isError: true` (MCP) with **`0` atomic USDC debited** and unspent blind tokens preserved.
+3. On-chain `/settle` (or atomic SQLite WAL blind nullifier burn / API key credit decrement) executes **strictly AFTER deterministic PASS**. Any verification failure returns HTTP `422` (REST) or `isError: true` (MCP) with **`0` atomic USDC / `0` credits debited** and unspent blind tokens preserved.
 4. Every PASS response attaches an offline-verifiable, **hash-chainable** (`X-Swarm-Prev-Receipt` → `prev_receipt_sha256`) **`X-Swarm-Audit-Receipt`** compact **ES256 JWS** over **RFC 8785 canonical JSON**, verifiable offline against `/.well-known/agent-card.json` or compiled into an auditor-ready **EU AI Act Art. 12 / HIPAA Evidence Pack** via Tool #23.
-5. All 6 Zero-Retention Cleanroom tools (`$0.0100` USDC) support **Blind-x402 (`RFC 9578`)** anonymous tokens (`$1=100`, `$5=500`, `$25=2,500`, funded via Base/Solana USDC or **Stripe/AP2 Fiat Checkout**), **`X25519 + XChaCha20-Poly1305`** end-to-end encrypted envelopes on both Blind-x402 and standard `exact` calls (`$0.010` floor), and **Tari Ootle Stealth** (`X-X402-Referrer-Stealth`).
+5. All 6 Zero-Retention Cleanroom tools (`$0.0100` pay-as-you-go, or **`$19/mo` Starter = 2,500 calls / `$79/mo` Team = 15,000 calls** B2B API keys) support **Blind-x402 (`RFC 9578`)** anonymous tokens (`$1=100`, `$5=500`, `$25=2,500`, funded via Base/Solana USDC or **Stripe/AP2 Fiat Checkout**), **`X25519 + XChaCha20-Poly1305`** end-to-end encrypted envelopes (`$0.010` floor), and **Tari Ootle Stealth** (`X-X402-Referrer-Stealth`).
 
 ---
 
@@ -24,11 +24,14 @@ Every paid request enforces **Zero-Debit-on-Failure**, **Privacy-Preserving Exec
 
 Try the Privacy Cleanroom **free right now** (no wallet or API key required — up to 10 keyless sandbox calls/day/IP with real ES256 `X-Swarm-Audit-Receipt` chaining):
 
+```bash
+pip install "git+https://github.com/grainbelter/grainbelter-x402-extract-mcp.git#subdirectory=sdk/python"
+```
+
 ```python
-# sdk/python (ai-agentz-cleanroom)
 from ai_agentz_cleanroom import CleanroomGuard
 
-guard = CleanroomGuard(mode="sandbox")  # or mode="blind", blind_tokens=[...]
+guard = CleanroomGuard(mode="sandbox")  # or api_key="agz_live_..." or CleanroomGuard.from_token_file("ai-agentz-blind-tokens-bucket_1.json")
 res = guard.scrub_pii("Email alice@acme.com, SSN 123-45-6789")
 assert res.receipt_verified and "[REDACTED:SSN]" in res.data["redacted_text"]
 ```

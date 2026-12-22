@@ -676,13 +676,13 @@ def test_triad_v211_reliability_security_and_conversion_upgrades(
         assert llms.index("x402_cleanroom_pii_firewall") < llms.index("validate_json_schema")
 
         oas = client.get("/openapi.json").json()
-        assert oas["info"]["version"] == "2.1.2"
+        assert oas["info"]["version"] == "2.2.0"
         assert "/api/v1/blind/mint/fiat-checkout" in oas["paths"]
         pii_params = {p["name"] for p in oas["paths"]["/api/v1/x402_cleanroom_pii_firewall"]["post"]["parameters"]}
         assert {"X-Blind-x402-Token", "X-Cleanroom-Sandbox", "X-Swarm-Prev-Receipt"}.issubset(pii_params)
 
         mcp_card = client.get("/.well-known/mcp.json").json()
-        assert mcp_card["version"] == "2.1.2"
+        assert mcp_card["version"] == "2.2.0"
         assert "23 x402 v2" in mcp_card["description"]
 
         paycheck = client.get("/.well-known/paycheck.json").json()
@@ -942,6 +942,206 @@ def test_sprint1_v212_redenomination_stripe_webhook_self_describing_and_sdk_pers
         assert persisted["token_count"] == 1
         assert persisted["tokens"] == [minted_tokens[2]]
         guard.close()
+
+
+def test_sprint2_v220_b2b_stripe_subscriptions_and_api_credit_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Sprint #2 v2.2.0: $19/$79 Stripe subscriptions, hashed agz_live_ API keys, Zero-Debit-on-Failure, XChaCha20 E2E, Evidence Pack acceptance, Billing Portal, and webhooks."""
+    import hashlib
+    import hmac
+    import sys
+    import time
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk" / "python"))
+    from ai_agentz_cleanroom import CleanroomGuard
+
+    ledger = SwarmLedger(tmp_path / "ledger_v220.db")
+    monkeypatch.setenv("A2A_SIGNING_KEY_PATH", str(tmp_path / "a2a_v220.pem"))
+    monkeypatch.setenv("BLIND_X402_KEY_PATH", str(tmp_path / "blind_v220.pem"))
+    monkeypatch.setenv("CLEANROOM_X25519_KEY_PATH", str(tmp_path / "x25519_v220.pem"))
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_v220")
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_v220_test_secret")
+
+    def _stripe_handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "POST" and req.url.path == "/v1/checkout/sessions":
+            return httpx.Response(
+                200,
+                json={"id": "cs_live_sub_v220_0001", "url": "https://checkout.stripe.com/pay/cs_live_sub_v220_0001"},
+            )
+        if req.method == "GET" and req.url.path == "/v1/checkout/sessions/cs_live_sub_v220_0001":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "cs_live_sub_v220_0001",
+                    "mode": "subscription",
+                    "status": "complete",
+                    "payment_status": "paid",
+                    "customer": "cus_v220_0001",
+                    "subscription": "sub_v220_0001",
+                    "customer_details": {"email": "cto@enterprise.example"},
+                    "metadata": {"plan_id": "starter_monthly", "monthly_credits": "2500"},
+                },
+            )
+        if req.method == "GET" and req.url.path == "/v1/checkout/sessions/cs_live_unpaid_0002":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "cs_live_unpaid_0002",
+                    "mode": "subscription",
+                    "status": "open",
+                    "payment_status": "unpaid",
+                    "metadata": {"plan_id": "starter_monthly"},
+                },
+            )
+        if req.method == "POST" and req.url.path == "/v1/billing_portal/sessions":
+            return httpx.Response(200, json={"url": "https://billing.stripe.com/session/bps_v220_0001"})
+        return httpx.Response(404, json={"error": "not found"})
+
+    mock_http = httpx.AsyncClient(transport=httpx.MockTransport(_stripe_handler))
+    x402_cfg = X402Config(
+        network="eip155:8453",
+        asset="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        pay_to="0xf3e5e55b49f7b00c7c40147208ceb49b8333fa6e",
+        facilitator_url="https://facilitator.example.test",
+        public_base_url="https://ai-agentz.com",
+    )
+    app = create_app(
+        ledger=ledger,
+        x402_config=x402_cfg,
+        pricing_registry=build_full_pricing_registry(),
+        fetch_client=mock_http,
+    )
+
+    with TestClient(app) as client:
+        # 1. Discover subscription plans + landing page B2B cards
+        plans_resp = client.get("/api/v1/billing/plans").json()
+        plan_ids = {p["plan_id"]: p for p in plans_resp["plans"]}
+        assert plan_ids["starter_monthly"]["price_usd_cents"] == 1900
+        assert plan_ids["starter_monthly"]["monthly_credits"] == 2500
+        assert plan_ids["team_monthly"]["price_usd_cents"] == 7900
+        assert plan_ids["team_monthly"]["monthly_credits"] == 15000
+
+        home = client.get("/").text
+        assert 'id="b2b-subscriptions"' in home
+        assert 'data-stripe-plan="starter_monthly"' in home
+        assert 'id="sub-claim-banner"' in home
+
+        # 2. Subscribe endpoint validates same-origin redirect URLs & creates Checkout session
+        r_bad_origin = client.post(
+            "/api/v1/billing/subscribe",
+            json={"plan_id": "starter_monthly", "success_url": "https://evil.example/steal"},
+        )
+        assert r_bad_origin.status_code == 400
+
+        r_sub = client.post("/api/v1/billing/subscribe", json={"plan_id": "starter_monthly"})
+        assert r_sub.status_code == 200
+        assert r_sub.json()["session_id"] == "cs_live_sub_v220_0001"
+        assert r_sub.json()["monthly_credits"] == 2500
+
+        # 3. Unpaid session refused (402); paid session issues one-time agz_live_ key; replay returns 409!
+        r_unpaid = client.post("/api/v1/billing/claim-key", json={"session_id": "cs_live_unpaid_0002"})
+        assert r_unpaid.status_code == 402
+
+        r_claim = client.post("/api/v1/billing/claim-key", json={"session_id": "cs_live_sub_v220_0001"})
+        assert r_claim.status_code == 200, r_claim.text
+        claim_data = r_claim.json()
+        raw_api_key = claim_data["api_key"]
+        assert raw_api_key.startswith("agz_live_")
+        assert claim_data["credits_remaining"] == 2500
+
+        r_replay = client.post("/api/v1/billing/claim-key", json={"session_id": "cs_live_sub_v220_0001"})
+        assert r_replay.status_code == 409
+
+        # Verify raw API key is NOT stored in SQLite (only SHA-256 hash)
+        stored_row = ledger.get_api_credit_key_by_hash(hashlib.sha256(raw_api_key.encode("utf-8")).hexdigest())
+        assert stored_row is not None
+        assert raw_api_key not in json.dumps(stored_row)
+
+        # 4. Authenticated usage & Billing Portal endpoints
+        assert client.get("/api/v1/billing/usage").status_code == 401
+        assert client.get("/api/v1/billing/usage", headers={"Authorization": "Bearer agz_live_invalid_000000000000"}).status_code == 401
+
+        r_usage = client.get("/api/v1/billing/usage", headers={"Authorization": f"Bearer {raw_api_key}"})
+        assert r_usage.status_code == 200
+        assert r_usage.json()["credits_remaining"] == 2500
+
+        r_portal_bad = client.post(
+            "/api/v1/billing/portal",
+            headers={"Authorization": f"Bearer {raw_api_key}"},
+            json={"return_url": "https://evil.example/"},
+        )
+        assert r_portal_bad.status_code == 400
+
+        r_portal = client.post("/api/v1/billing/portal", headers={"Authorization": f"Bearer {raw_api_key}"})
+        assert r_portal.status_code == 200
+        assert r_portal.json()["portal_url"] == "https://billing.stripe.com/session/bps_v220_0001"
+
+        # 5. Python SDK auto-detects mode="api_key", runs encrypted Cleanroom call, chains ES256 receipt -> Tool #23 Evidence Pack!
+        guard = CleanroomGuard(base_url="http://testserver", api_key=raw_api_key, encrypt=True, http_client=client)
+        assert guard.mode == "api_key"
+        r1 = guard.scrub_pii("Patient alice@acme.io SSN 123-45-6789")
+        assert r1.verified is True
+        assert r1.encrypted is True
+        assert r1.receipt_verified is True
+        assert r1.receipt_claims is not None and r1.receipt_claims["payment_scheme"] == "api_key_subscription"
+        assert guard.credits_remaining == 2499
+
+        # Zero-Debit-on-Failure: 422 validation failure must NOT decrement credits!
+        r_fail = client.post(
+            "/api/v1/x402_cleanroom_pii_firewall",
+            headers={"Authorization": f"Bearer {raw_api_key}"},
+            json={"text": ""},
+        )
+        assert r_fail.status_code == 422
+        assert "no-store" in (r_fail.headers.get("cache-control") or "").lower()
+        assert client.get("/api/v1/billing/usage", headers={"Authorization": f"Bearer {raw_api_key}"}).json()["credits_remaining"] == 2499
+
+        # Compile Evidence Pack (Tool #23) from api_key_subscription receipt -> compliance_ready == True!
+        ev = guard.build_evidence_pack(framework="eu_ai_act_art12")
+        assert ev.verified is True
+        assert ev.data["compliance_ready"] is True
+        assert len(ev.data["chain_root_sha256"]) == 64
+        assert guard.credits_remaining == 2498
+        guard.close()
+
+        # 6. Stripe Webhook lifecycle: invoice.payment_failed -> past_due (402); invoice.paid -> refill 2500 (200); subscription.deleted -> canceled (402)
+        def _post_wh(evt: dict) -> httpx.Response:
+            raw = json.dumps(evt, separators=(",", ":")).encode("utf-8")
+            ts = int(time.time())
+            sig = hmac.new(b"whsec_v220_test_secret", f"{ts}.".encode("ascii") + raw, hashlib.sha256).hexdigest()
+            return client.post("/api/v1/stripe/webhook", content=raw, headers={"Stripe-Signature": f"t={ts},v1={sig}"})
+
+        assert _post_wh({"id": "evt_pf", "type": "invoice.payment_failed", "data": {"object": {"subscription": "sub_v220_0001"}}}).status_code == 200
+        assert client.post(
+            "/api/v1/x402_cleanroom_pii_firewall",
+            headers={"Authorization": f"Bearer {raw_api_key}"},
+            json={"text": "hello@acme.io"},
+        ).status_code == 402
+
+        assert _post_wh(
+            {
+                "id": "evt_ren",
+                "type": "invoice.paid",
+                "data": {
+                    "object": {
+                        "id": "in_v220_ren_01",
+                        "subscription": "sub_v220_0001",
+                        "billing_reason": "subscription_cycle",
+                        "amount_paid": 1900,
+                    }
+                },
+            }
+        ).status_code == 200
+        assert client.get("/api/v1/billing/usage", headers={"Authorization": f"Bearer {raw_api_key}"}).json()["credits_remaining"] == 2500
+
+        assert _post_wh({"id": "evt_del", "type": "customer.subscription.deleted", "data": {"object": {"id": "sub_v220_0001"}}}).status_code == 200
+        assert client.post(
+            "/api/v1/x402_cleanroom_pii_firewall",
+            headers={"Authorization": f"Bearer {raw_api_key}"},
+            json={"text": "hello@acme.io"},
+        ).status_code == 402
+
 
 
 

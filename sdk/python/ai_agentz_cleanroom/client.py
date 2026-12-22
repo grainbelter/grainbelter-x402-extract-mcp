@@ -40,11 +40,13 @@ _HKDF_INFO = b"x402-extract-mcp:xchacha20poly1305:v1"
 SANDBOX_HEADER = "X-Cleanroom-Sandbox"
 BLIND_TOKEN_HEADER = "X-Blind-x402-Token"
 PAYMENT_SIGNATURE_HEADER = "PAYMENT-SIGNATURE"
+AUTHORIZATION_HEADER = "Authorization"
+API_CREDITS_REMAINING_HEADER = "X-API-Credits-Remaining"
 PREV_RECEIPT_HEADER = "X-Swarm-Prev-Receipt"
 AUDIT_RECEIPT_HEADER = "X-Swarm-Audit-Receipt"
 AUDIT_RECEIPT_JWS_TYP = "x402-audit+jwt"
 
-_VALID_MODES = frozenset({"sandbox", "blind", "exact"})
+_VALID_MODES = frozenset({"sandbox", "blind", "exact", "api_key"})
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -406,8 +408,9 @@ class CleanroomGuard:
     def __init__(
         self,
         base_url: str = "https://ai-agentz.com",
-        mode: str = "sandbox",
+        mode: str | None = None,
         blind_tokens: Iterable[str] | None = None,
+        api_key: str | None = None,
         payment_header: str | Callable[[str, dict[str, Any]], str] | None = None,
         encrypt: bool = True,
         verify_receipts: bool = True,
@@ -415,14 +418,17 @@ class CleanroomGuard:
         token_file_envelope: dict[str, Any] | None = None,
         http_client: httpx.Client | httpx.BaseTransport | None = None,
     ) -> None:
-        if mode not in _VALID_MODES:
-            raise ValueError(f"Unsupported mode '{mode}'. Expected one of {sorted(_VALID_MODES)}.")
+        resolved_mode = mode if mode is not None else ("api_key" if api_key else "sandbox")
+        if resolved_mode not in _VALID_MODES:
+            raise ValueError(f"Unsupported mode '{resolved_mode}'. Expected one of {sorted(_VALID_MODES)}.")
 
         from pathlib import Path
 
         self.base_url = base_url.rstrip("/")
-        self.mode = mode
+        self.mode = resolved_mode
         self._blind_tokens: deque[str] = deque(blind_tokens or [])
+        self.api_key: str | None = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
+        self.credits_remaining: int | None = None
         self.payment_header = payment_header
         self.encrypt = bool(encrypt)
         self.verify_receipts = bool(verify_receipts)
@@ -574,6 +580,10 @@ class CleanroomGuard:
                     raise RuntimeError("No blind tokens remaining in blind_tokens queue.")
                 used_blind_token = self._blind_tokens[0]
                 headers[BLIND_TOKEN_HEADER] = used_blind_token
+            elif self.mode == "api_key":
+                if not self.api_key:
+                    raise ValueError("api_key is required when mode='api_key'.")
+                headers[AUTHORIZATION_HEADER] = f"Bearer {self.api_key}"
             elif self.mode == "exact":
                 resolved_payment = (
                     self.payment_header(tool_name, payload)
@@ -605,6 +615,10 @@ class CleanroomGuard:
         assert response is not None
         if response.status_code not in (200, 422):
             response.raise_for_status()
+
+        raw_credits = response.headers.get(API_CREDITS_REMAINING_HEADER)
+        if raw_credits is not None and raw_credits.strip().isdigit():
+            self.credits_remaining = int(raw_credits.strip())
 
         resp_json: Any = response.json()
         response_encrypted = False

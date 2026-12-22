@@ -2279,6 +2279,12 @@ class X402PaymentMiddleware:
                     "fiatCheckoutUrl": f"{base}/api/v1/blind/mint/fiat-checkout",
                     "packsUsd": [1, 5, 25],
                 },
+                "monthlyApiKey": {
+                    "header": "Authorization: Bearer agz_live_...",
+                    "plansUrl": f"{base}/api/v1/billing/plans",
+                    "subscribeUrl": f"{base}/api/v1/billing/subscribe",
+                    "plansUsdMonthly": [19, 79],
+                },
                 "e2eEncryption": "X25519-HKDF-SHA256-XChaCha20Poly1305",
                 "auditReceiptHeader": "X-Swarm-Audit-Receipt",
             }
@@ -3158,6 +3164,26 @@ class X402PaymentMiddleware:
                 is_a2a=is_a2a,
                 brokerage_ctx=brokerage_ctx,
                 request_path=path,
+            )
+            return
+
+        # Fast-path: B2B Monthly Subscription API Credit Key (`Authorization: Bearer agz_live_...`)
+        from server.billing import extract_bearer_api_key
+
+        api_key_raw = extract_bearer_api_key(headers_map)
+        if api_key_raw:
+            await self._handle_api_key_payment(
+                scope=scope,
+                receive=receive,
+                send=send,
+                replay=replay,
+                raw_body=raw_body,
+                rpc_body=rpc_body,
+                spec=spec,
+                api_key_raw=api_key_raw,
+                endpoint_label=endpoint_label,
+                is_jsonrpc=is_jsonrpc,
+                is_a2a=is_a2a,
             )
             return
 
@@ -4132,6 +4158,252 @@ class X402PaymentMiddleware:
         final_headers.append((b"content-length", str(len(updated_bytes)).encode("ascii")))
         final_headers.append((b"cache-control", b"no-store, private"))
         final_headers.append((b"payment-response", encoded_receipt.encode("ascii")))
+        if audit_receipt_jws is not None:
+            final_headers.append(
+                (AUDIT_RECEIPT_HEADER_NAME.lower().encode("ascii"), audit_receipt_jws.encode("ascii"))
+            )
+
+        await send({"type": "http.response.start", "status": 200, "headers": final_headers})
+        await send({"type": "http.response.body", "body": updated_bytes, "more_body": False})
+
+    async def _handle_api_key_payment(
+        self,
+        *,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+        replay: Receive,
+        raw_body: bytes,
+        rpc_body: Any,
+        spec: ToolPricingSpec,
+        api_key_raw: str,
+        endpoint_label: str,
+        is_jsonrpc: bool,
+        is_a2a: bool,
+    ) -> None:
+        """Authenticate and settle a B2B `agz_live_...` API credit key with Zero-Debit-on-Failure."""
+        from server.billing import hash_api_key
+
+        key_hash = hash_api_key(api_key_raw)
+        key_row = await anyio.to_thread.run_sync(self.ledger.get_api_credit_key_by_hash, key_hash)
+        if key_row is None:
+            self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="verify_rejected")
+            resp = JSONResponse(
+                status_code=401,
+                content={"error": "Invalid API key."},
+                headers={"Cache-Control": "no-store, private"},
+            )
+            await resp(scope, receive, send)
+            return
+
+        key_status = str(key_row.get("status") or "").lower()
+        if key_status != "active":
+            self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="verify_rejected")
+            resp = JSONResponse(
+                status_code=402,
+                content={
+                    "error": f"Subscription API key is '{key_status}'. Manage billing via POST /api/v1/billing/portal.",
+                    "plan_id": key_row.get("plan_id"),
+                    "status": key_status,
+                },
+                headers={"Cache-Control": "no-store, private"},
+            )
+            await resp(scope, receive, send)
+            return
+
+        if int(key_row.get("credits_remaining") or 0) <= 0:
+            self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="verify_rejected")
+            resp = JSONResponse(
+                status_code=402,
+                content={
+                    "error": "Monthly API credits exhausted. Upgrade or manage billing via POST /api/v1/billing/portal.",
+                    "plan_id": key_row.get("plan_id"),
+                    "credits_remaining": 0,
+                },
+                headers={"Cache-Control": "no-store, private"},
+            )
+            await resp(scope, receive, send)
+            return
+
+        # Optional X25519 + XChaCha20-Poly1305 Encrypted Cleanroom Envelope ($0.010 floor)
+        replay, reply_pub_bytes, enc_err_resp = self._maybe_open_encrypted_envelope(
+            rpc_body=rpc_body,
+            spec=spec,
+            replay=replay,
+        )
+        if enc_err_resp is not None:
+            await enc_err_resp(scope, receive, send)
+            return
+
+        # Execute downstream tool (Zero-Debit-on-Failure: credit NOT decremented until deterministic PASS!)
+        scope["x402_payment_scheme"] = "api_key_subscription"
+        captured_status = 200
+        captured_headers: list[tuple[bytes, bytes]] = []
+        captured_chunks: list[bytes] = []
+
+        async def capture_send(message: Message) -> None:
+            nonlocal captured_status, captured_headers
+            if message["type"] == "http.response.start":
+                captured_status = int(message["status"])
+                captured_headers = list(message.get("headers", []))
+            elif message["type"] == "http.response.body":
+                chunk = message.get("body", b"")
+                if chunk:
+                    captured_chunks.append(chunk)
+
+        await self.app(scope, replay, capture_send)
+        response_bytes = b"".join(captured_chunks)
+
+        def _no_store_hdrs(hdrs: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
+            out = [(k, v) for k, v in hdrs if k.lower() != b"cache-control"]
+            out.append((b"cache-control", b"no-store, private"))
+            return out
+
+        if captured_status >= 400:
+            await send({"type": "http.response.start", "status": captured_status, "headers": _no_store_hdrs(captured_headers)})
+            await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
+            return
+
+        try:
+            rpc_response = json.loads(response_bytes.decode("utf-8")) if response_bytes else None
+        except Exception:
+            rpc_response = None
+        if not isinstance(rpc_response, dict):
+            await send({"type": "http.response.start", "status": captured_status, "headers": _no_store_hdrs(captured_headers)})
+            await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
+            return
+
+        is_rest = (not is_a2a) and (not is_jsonrpc)
+        if is_rest:
+            is_deterministic_pass = captured_status == 200 and rpc_response.get("verified") is True
+            tool_payload = rpc_response
+        elif not is_a2a:
+            res_obj = rpc_response.get("result") if isinstance(rpc_response.get("result"), dict) else {}
+            is_deterministic_pass = (
+                captured_status == 200
+                and "error" not in rpc_response
+                and res_obj.get("isError") is not True
+            )
+            tool_payload = self._extract_tool_payload(rpc_response, is_a2a=False)
+        elif is_jsonrpc:
+            res_obj = rpc_response.get("result") if isinstance(rpc_response.get("result"), dict) else {}
+            is_deterministic_pass = (
+                captured_status == 200
+                and "error" not in rpc_response
+                and res_obj.get("verified") is True
+                and isinstance(res_obj.get("status"), dict)
+                and res_obj["status"].get("state") == "completed"
+            )
+            tool_payload = self._extract_tool_payload(rpc_response, is_a2a=True)
+        else:
+            is_deterministic_pass = (
+                captured_status == 200
+                and rpc_response.get("verified") is True
+                and isinstance(rpc_response.get("status"), dict)
+                and rpc_response["status"].get("state") == "completed"
+            )
+            tool_payload = self._extract_tool_payload(rpc_response, is_a2a=True)
+
+        if not is_deterministic_pass:
+            self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="zero_debit_fail")
+            await send({"type": "http.response.start", "status": captured_status, "headers": _no_store_hdrs(captured_headers)})
+            await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
+            return
+
+        key_ref = f"sub:{key_row.get('key_prefix') or 'agz_live'}"
+        audit_receipt_jws: str | None = None
+        if self.audit_signing_bundle is not None:
+            try:
+                priv_key, key_id = self.audit_signing_bundle
+                prev_receipt_sha = self._extract_prev_receipt_sha256(scope)
+                audit_payload = build_audit_receipt_payload(
+                    tool=spec.tool_name,
+                    network="fiat:stripe_subscription",
+                    payment_scheme="api_key_subscription",
+                    schema_sha256=sha256_canonical_hex(spec.output_data_schema()),
+                    input_sha256=sha256_canonical_hex(rpc_body if isinstance(rpc_body, dict) else raw_body),
+                    output_sha256=sha256_canonical_hex(tool_payload),
+                    policy_verdict="PASS",
+                    zero_retention=bool(
+                        isinstance(tool_payload, dict)
+                        and (
+                            tool_payload.get("zero_retention") is True
+                            or (
+                                isinstance(tool_payload.get("data"), dict)
+                                and tool_payload["data"].get("zero_retention") is True
+                            )
+                        )
+                    ),
+                    tx_hash=key_ref,
+                    prev_receipt_sha256=prev_receipt_sha,
+                )
+                audit_receipt_jws = sign_audit_receipt(audit_payload, priv_key, key_id=key_id)
+            except Exception:
+                audit_receipt_jws = None
+
+        receipt_sha = hashlib.sha256(audit_receipt_jws.encode("ascii")).hexdigest() if audit_receipt_jws else ""
+        debited, credits_remaining = await anyio.to_thread.run_sync(
+            lambda: self.ledger.debit_api_credit_key(
+                key_hash=key_hash,
+                tool_name=spec.tool_name,
+                credits=1,
+                receipt_sha256=receipt_sha,
+            )
+        )
+        if not debited:
+            resp = JSONResponse(
+                status_code=402,
+                content={
+                    "error": "Monthly API credits exhausted concurrently.",
+                    "plan_id": key_row.get("plan_id"),
+                    "credits_remaining": credits_remaining,
+                },
+                headers={"Cache-Control": "no-store, private"},
+            )
+            await resp(scope, receive, send)
+            return
+
+        plan_id = str(key_row.get("plan_id") or "")
+        self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="settled_api_key_pass")
+
+        assert isinstance(rpc_response, dict)
+        meta_parent = rpc_response["result"] if is_jsonrpc else rpc_response
+        meta_obj = meta_parent.get("_meta")
+        if not isinstance(meta_obj, dict):
+            meta_obj = {}
+        meta_obj["x402/billing"] = {
+            "scheme": "api_key_subscription",
+            "plan_id": plan_id,
+            "credits_remaining": credits_remaining,
+        }
+        if audit_receipt_jws is not None:
+            meta_obj["swarm/audit-receipt"] = audit_receipt_jws
+        meta_parent["_meta"] = meta_obj
+
+        updated_bytes = json.dumps(rpc_response, separators=(",", ":")).encode("utf-8")
+        if reply_pub_bytes is not None:
+            updated_bytes = self._maybe_seal_encrypted_response(
+                updated_bytes=updated_bytes,
+                reply_pub_bytes=reply_pub_bytes,
+                spec=spec,
+            )
+
+        final_headers = [
+            (k, v)
+            for k, v in captured_headers
+            if k.lower()
+            not in (
+                b"content-length",
+                b"cache-control",
+                b"x-api-credits-remaining",
+                b"x-api-plan",
+                AUDIT_RECEIPT_HEADER_NAME.lower().encode("ascii"),
+            )
+        ]
+        final_headers.append((b"content-length", str(len(updated_bytes)).encode("ascii")))
+        final_headers.append((b"cache-control", b"no-store, private"))
+        final_headers.append((b"x-api-credits-remaining", str(credits_remaining).encode("ascii")))
+        final_headers.append((b"x-api-plan", plan_id.encode("ascii")))
         if audit_receipt_jws is not None:
             final_headers.append(
                 (AUDIT_RECEIPT_HEADER_NAME.lower().encode("ascii"), audit_receipt_jws.encode("ascii"))

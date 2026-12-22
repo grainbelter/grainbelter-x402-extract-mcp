@@ -815,6 +815,114 @@ PLAYGROUND_JS = r"""(function (root) {
         }
       });
     }
+
+    // 1-Click B2B Monthly Subscription Checkout Buttons ($19/mo Starter & $79/mo Team)
+    const subStatus = document.getElementById("sub-status");
+    document.querySelectorAll("[data-stripe-plan]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const planId = btn.getAttribute("data-stripe-plan");
+        btn.disabled = true;
+        if (subStatus) subStatus.textContent = "Creating secure Stripe Subscription checkout session...";
+        try {
+          const resp = await fetch("/api/v1/billing/subscribe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ plan_id: planId })
+          });
+          const data = await resp.json();
+          if (resp.ok && data.checkout_url) {
+            if (subStatus) subStatus.textContent = "Redirecting to Stripe Subscription Checkout (" + data.monthly_credits + " monthly calls)...";
+            window.location.href = data.checkout_url;
+          } else {
+            if (subStatus) subStatus.textContent = data.error || "Stripe Subscription Checkout unavailable.";
+          }
+        } catch (err) {
+          if (subStatus) subStatus.textContent = "Subscription checkout error: " + String(err);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    // Auto-Claim One-Time agz_live_... API Key after Stripe Subscription Return (?sub_session=cs_...)
+    const subSession = params.get("sub_session");
+    const subBanner = document.getElementById("sub-claim-banner");
+    const subSessionEl = document.getElementById("sub-claim-session");
+    const subKeyBox = document.getElementById("sub-claim-key-box");
+    const subClaimBtn = document.getElementById("sub-claim-btn");
+    const subCopyBtn = document.getElementById("sub-claim-copy");
+    const subPyBtn = document.getElementById("sub-claim-py");
+    const subClaimStatus = document.getElementById("sub-claim-status");
+    let claimedApiKey = "";
+
+    async function runSubClaim(sessionId) {
+      if (!subClaimBtn) return;
+      subClaimBtn.disabled = true;
+      if (subClaimStatus) subClaimStatus.textContent = "Verifying Stripe subscription & issuing one-time agz_live_ API key...";
+      try {
+        const resp = await fetch("/api/v1/billing/claim-key", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: sessionId })
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || ("HTTP " + resp.status));
+        claimedApiKey = data.api_key || "";
+        if (subKeyBox) {
+          subKeyBox.textContent = claimedApiKey;
+          subKeyBox.style.display = "block";
+        }
+        if (subCopyBtn) subCopyBtn.style.display = "inline-block";
+        if (subPyBtn) subPyBtn.style.display = "inline-block";
+        subClaimBtn.style.display = "none";
+        try {
+          if (window.location.search.indexOf("sub_session=") !== -1) {
+            window.history.replaceState({}, "", window.location.pathname);
+          }
+        } catch (_e) {}
+        if (subClaimStatus) {
+          subClaimStatus.textContent =
+            "Issued active " + data.plan_id + " key (" + data.credits_remaining + " monthly calls). Copy & store it securely now — it cannot be displayed again.";
+        }
+      } catch (err) {
+        if (subClaimStatus) subClaimStatus.textContent = "Claim error: " + String(err.message || err);
+        subClaimBtn.disabled = false;
+      }
+    }
+
+    if (subSession && subBanner && subSessionEl) {
+      subSessionEl.textContent = subSession;
+      subBanner.style.display = "block";
+      if (/^cs_[A-Za-z0-9_]{8,128}$/.test(subSession)) {
+        runSubClaim(subSession);
+      }
+    }
+    if (subClaimBtn && subSession) {
+      subClaimBtn.addEventListener("click", () => runSubClaim(subSession));
+    }
+    if (subCopyBtn) {
+      subCopyBtn.addEventListener("click", async () => {
+        if (!claimedApiKey) return;
+        try {
+          await navigator.clipboard.writeText(claimedApiKey);
+          if (subClaimStatus) subClaimStatus.textContent = "Copied agz_live_ API key to clipboard!";
+        } catch (_e) {}
+      });
+    }
+    if (subPyBtn) {
+      subPyBtn.addEventListener("click", async () => {
+        if (!claimedApiKey) return;
+        const snippet =
+          'from ai_agentz_cleanroom import CleanroomGuard\n' +
+          'guard = CleanroomGuard(base_url="' + window.location.origin + '", mode="api_key", api_key="' + claimedApiKey + '")\n' +
+          'res = guard.scrub_pii("Contact alice@acme.io, SSN 123-45-6789")\n' +
+          'print(res.data["redacted_text"], res.receipt_verified)';
+        try {
+          await navigator.clipboard.writeText(snippet);
+          if (subClaimStatus) subClaimStatus.textContent = "Copied Python SDK snippet with your API key!";
+        } catch (_e) {}
+      });
+    }
   }
 
   if (typeof document !== "undefined") {

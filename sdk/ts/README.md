@@ -23,7 +23,7 @@ console.log(res.data.redacted_text, res.receiptVerified);
 
 ## Features
 
-- **Modes:** `sandbox` (`X-Cleanroom-Sandbox: true`), `blind` (`X-Blind-x402-Token` queue with `fromTokenFile` atomic disk persistence & burned-token auto-retry), and `exact` (`PAYMENT-SIGNATURE`).
+- **Modes:** `sandbox` (`X-Cleanroom-Sandbox: true`), `api_key` (`Authorization: Bearer agz_live_...` monthly subscriptions), `blind` (`X-Blind-x402-Token` queue with `fromTokenFile` atomic disk persistence & burned-token auto-retry), and `exact` (`PAYMENT-SIGNATURE`).
 - **End-to-End Encryption:** `X25519-HKDF-SHA256-XChaCha20Poly1305` request sealing + ephemeral `reply_pub` response decryption.
 - **Audit Receipt Chaining & Verification:** Sends `X-Swarm-Prev-Receipt` and verifies `X-Swarm-Audit-Receipt` ES256 + RFC 8785 JCS signatures offline using WebCrypto `crypto.subtle`.
 - **1-Line Helpers:** `scrubPii()`, `scrubHipaa()`, `scanSecrets()`, `guardFinance()`, `auditContract()`, `buildEvidencePack()`.

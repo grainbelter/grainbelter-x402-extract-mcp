@@ -3,7 +3,7 @@
   "name": "com.ai-agentz/x402-extract-mcp",
   "title": "ai-agentz Privacy Cleanroom & x402 Trust Clearinghouse",
   "description": "23 x402 Base/Solana/Blind-x402 MCP tools: zero-retention PII/HIPAA cleanroom & EU AI Act receipts.",
-  "version": "2.1.2",
+  "version": "2.2.0",
   "websiteUrl": "https://ai-agentz.com",
   "repository": {
     "url": "https://github.com/grainbelter/grainbelter-x402-extract-mcp",

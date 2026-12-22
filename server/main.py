@@ -1623,9 +1623,458 @@ def create_app(
                     )
                 )
                 handled = True
+        elif event_type == "invoice.paid" and isinstance(data_obj, dict):
+            sub_id = str(data_obj.get("subscription") or "").strip()
+            inv_id = str(data_obj.get("id") or "").strip()
+            billing_reason = str(data_obj.get("billing_reason") or "").strip().lower()
+            amount_paid = int(data_obj.get("amount_paid") or 0)
+            period_end: int | None = None
+            lines_obj = data_obj.get("lines") if isinstance(data_obj.get("lines"), dict) else {}
+            line_items = lines_obj.get("data") if isinstance(lines_obj.get("data"), list) else []
+            if line_items and isinstance(line_items[0], dict):
+                period = line_items[0].get("period") if isinstance(line_items[0].get("period"), dict) else {}
+                if period.get("end"):
+                    try:
+                        period_end = int(period["end"])
+                    except (TypeError, ValueError):
+                        period_end = None
+            if sub_id and billing_reason != "subscription_create":
+                refilled = await anyio.to_thread.run_sync(
+                    lambda: active_ledger.refill_api_credit_key_by_subscription(
+                        stripe_subscription_id=sub_id,
+                        period_end_at=period_end,
+                        gross_atomic_usdc=max(0, amount_paid * 10_000),
+                        invoice_id=inv_id,
+                    )
+                )
+                handled = bool(refilled)
+        elif event_type == "customer.subscription.deleted" and isinstance(data_obj, dict):
+            sub_id = str(data_obj.get("id") or "").strip()
+            if sub_id:
+                handled = await anyio.to_thread.run_sync(
+                    lambda: active_ledger.set_api_credit_key_status_by_subscription(
+                        stripe_subscription_id=sub_id,
+                        status="canceled",
+                    )
+                )
+        elif event_type == "invoice.payment_failed" and isinstance(data_obj, dict):
+            sub_id = str(data_obj.get("subscription") or "").strip()
+            if sub_id:
+                handled = await anyio.to_thread.run_sync(
+                    lambda: active_ledger.set_api_credit_key_status_by_subscription(
+                        stripe_subscription_id=sub_id,
+                        status="past_due",
+                    )
+                )
 
         return JSONResponse(
             {"received": True, "event_id": event_id, "event_type": event_type, "handled": handled},
+            headers={"Cache-Control": "no-store, private"},
+        )
+
+    async def billing_plans(_request: Request) -> JSONResponse:
+        """Self-describing B2B monthly API key subscription plans (`GET /api/v1/billing/plans`)."""
+        from server.billing import SUBSCRIPTION_PLANS
+
+        base = active_x402.public_base_url.rstrip("/")
+        return JSONResponse(
+            {
+                "provider": "stripe_subscriptions",
+                "auth_header": "Authorization: Bearer agz_live_...",
+                "zero_debit_on_failure": True,
+                "e2e_encryption": "X25519-HKDF-SHA256-XChaCha20Poly1305",
+                "audit_receipt_header": "X-Swarm-Audit-Receipt",
+                "stripe_enabled": bool(os.getenv("STRIPE_SECRET_KEY", "").strip()),
+                "endpoints": {
+                    "plans": f"{base}/api/v1/billing/plans",
+                    "subscribe": f"{base}/api/v1/billing/subscribe",
+                    "claim_key": f"{base}/api/v1/billing/claim-key",
+                    "usage": f"{base}/api/v1/billing/usage",
+                    "portal": f"{base}/api/v1/billing/portal",
+                },
+                "plans": [p.as_dict() for p in SUBSCRIPTION_PLANS.values()],
+            },
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+
+    async def billing_subscribe(request: Request) -> JSONResponse:
+        """Create a Stripe Checkout (`mode="subscription"`) session for a monthly B2B Cleanroom API key."""
+        import httpx as _httpx
+        from urllib.parse import urlparse as _urlparse
+
+        from server.billing import SUBSCRIPTION_PLANS
+
+        if request.method.upper() == "GET":
+            return await billing_plans(request)
+
+        mw = getattr(request.app.state, "x402_middleware", None)
+        if mw is not None:
+            allowed, retry_after = mw.rate_limiter.allow(mw._extract_client_key(request.scope))
+            if not allowed:
+                return JSONResponse(
+                    {"error": "Rate limit exceeded on /api/v1/billing/subscribe.", "retryAfter": retry_after},
+                    status_code=429,
+                    headers={"Retry-After": str(retry_after), "Cache-Control": "no-store, private"},
+                )
+
+        body, err = await _read_json_dict(request)
+        if body is None:
+            return JSONResponse({"error": err, "example_request": {"plan_id": "starter_monthly"}}, status_code=400)
+
+        plan_id = str(body.get("plan_id") or "").strip()
+        plan = SUBSCRIPTION_PLANS.get(plan_id)
+        if plan is None:
+            return JSONResponse(
+                {
+                    "error": f"Unknown plan_id '{plan_id}'. Must be one of: {', '.join(SUBSCRIPTION_PLANS.keys())}.",
+                    "plans": [p.as_dict() for p in SUBSCRIPTION_PLANS.values()],
+                    "example_request": {"plan_id": "starter_monthly"},
+                },
+                status_code=400,
+            )
+
+        stripe_key = os.getenv("STRIPE_SECRET_KEY", "").strip()
+        base = active_x402.public_base_url.rstrip("/")
+        if not stripe_key:
+            return JSONResponse(
+                {
+                    "status": "stripe_key_not_configured",
+                    "error": "Stripe monthly subscriptions await operator STRIPE_SECRET_KEY.",
+                    "plan": plan.as_dict(),
+                },
+                status_code=503,
+                headers={"Cache-Control": "no-store, private"},
+            )
+
+        base_parts = _urlparse(base)
+
+        def _same_origin_url(raw_val: Any, default_url: str) -> str | None:
+            if not raw_val:
+                return default_url
+            cand = str(raw_val).strip()
+            if "\r" in cand or "\n" in cand:
+                return None
+            parsed = _urlparse(cand)
+            if parsed.scheme == base_parts.scheme and parsed.netloc == base_parts.netloc:
+                return cand
+            return None
+
+        default_success = f"{base}/?sub_session={{CHECKOUT_SESSION_ID}}&sub_plan={plan.plan_id}"
+        success_url = _same_origin_url(body.get("success_url"), default_success)
+        cancel_url = _same_origin_url(body.get("cancel_url"), f"{base}/")
+        if success_url is None or cancel_url is None:
+            return JSONResponse(
+                {"error": f"success_url and cancel_url must match same origin ({base_parts.scheme}://{base_parts.netloc})."},
+                status_code=400,
+                headers={"Cache-Control": "no-store, private"},
+            )
+
+        form_data: dict[str, str] = {
+            "mode": "subscription",
+            "success_url": success_url,
+            "cancel_url": cancel_url,
+            "line_items[0][quantity]": "1",
+            "metadata[plan_id]": plan.plan_id,
+            "metadata[monthly_credits]": str(plan.monthly_credits),
+            "subscription_data[metadata][plan_id]": plan.plan_id,
+            "subscription_data[metadata][monthly_credits]": str(plan.monthly_credits),
+        }
+        if plan.stripe_price_id:
+            form_data["line_items[0][price]"] = plan.stripe_price_id
+        else:
+            form_data["line_items[0][price_data][currency]"] = "usd"
+            form_data["line_items[0][price_data][unit_amount]"] = str(plan.price_usd_cents)
+            form_data["line_items[0][price_data][recurring][interval]"] = "month"
+            form_data["line_items[0][price_data][product_data][name]"] = f"ai-agentz {plan.name}"
+            form_data["line_items[0][price_data][product_data][description]"] = plan.description
+
+        stripe_base = os.getenv("STRIPE_API_BASE_URL", "https://api.stripe.com").rstrip("/")
+        client = fetch_client
+        owns = client is None
+        if client is None:
+            client = _httpx.AsyncClient(timeout=15.0)
+        try:
+            resp = await client.post(
+                f"{stripe_base}/v1/checkout/sessions",
+                data=form_data,
+                headers={"Authorization": f"Bearer {stripe_key}"},
+            )
+            data = resp.json()
+        except Exception:
+            return JSONResponse(
+                {"error": "Stripe Subscription Checkout service temporarily unavailable."},
+                status_code=502,
+                headers={"Cache-Control": "no-store, private"},
+            )
+        finally:
+            if owns:
+                await client.aclose()
+
+        if resp.status_code >= 400 or not isinstance(data, dict) or not data.get("id"):
+            return JSONResponse(
+                {"error": "Stripe Subscription Checkout session creation failed."},
+                status_code=502,
+                headers={"Cache-Control": "no-store, private"},
+            )
+
+        return JSONResponse(
+            {
+                "provider": "stripe_subscription",
+                "session_id": str(data["id"]),
+                "checkout_url": str(data.get("url") or ""),
+                "plan_id": plan.plan_id,
+                "monthly_credits": plan.monthly_credits,
+                "price_usd_cents": plan.price_usd_cents,
+                "claim_endpoint": f"{base}/api/v1/billing/claim-key",
+            },
+            headers={"Cache-Control": "no-store, private"},
+        )
+
+    async def billing_claim_key(request: Request) -> JSONResponse:
+        """Verify a completed Stripe subscription Checkout session and issue a one-time `agz_live_...` API key."""
+        import re as _re
+        import httpx as _httpx
+
+        from server.billing import SUBSCRIPTION_PLANS, generate_api_key
+
+        mw = getattr(request.app.state, "x402_middleware", None)
+        if mw is not None:
+            allowed, retry_after = mw.rate_limiter.allow(mw._extract_client_key(request.scope))
+            if not allowed:
+                return JSONResponse(
+                    {"error": "Rate limit exceeded on /api/v1/billing/claim-key.", "retryAfter": retry_after},
+                    status_code=429,
+                    headers={"Retry-After": str(retry_after), "Cache-Control": "no-store, private"},
+                )
+
+        stripe_key = os.getenv("STRIPE_SECRET_KEY", "").strip()
+        if not stripe_key:
+            return JSONResponse({"error": "STRIPE_SECRET_KEY is not configured."}, status_code=503)
+
+        body, err = await _read_json_dict(request)
+        if body is None:
+            return JSONResponse({"error": err, "example_request": {"session_id": "cs_live_..."}}, status_code=400)
+
+        session_id = str(body.get("session_id") or "").strip()
+        if not session_id or not _re.fullmatch(r"cs_[A-Za-z0-9_]{8,128}", session_id):
+            return JSONResponse(
+                {"error": "Valid Stripe Checkout session_id (cs_...) is required.", "example_request": {"session_id": "cs_live_..."}},
+                status_code=400,
+            )
+
+        stripe_base = os.getenv("STRIPE_API_BASE_URL", "https://api.stripe.com").rstrip("/")
+        client = fetch_client
+        owns = client is None
+        if client is None:
+            client = _httpx.AsyncClient(timeout=15.0)
+        try:
+            resp = await client.get(
+                f"{stripe_base}/v1/checkout/sessions/{session_id}",
+                headers={"Authorization": f"Bearer {stripe_key}"},
+            )
+            sess = resp.json()
+        except Exception:
+            return JSONResponse(
+                {"error": "Stripe verification service temporarily unavailable."},
+                status_code=502,
+                headers={"Cache-Control": "no-store, private"},
+            )
+        finally:
+            if owns:
+                await client.aclose()
+
+        if resp.status_code != 200 or not isinstance(sess, dict):
+            return JSONResponse(
+                {"error": "Stripe Checkout session not found or invalid."},
+                status_code=402,
+                headers={"Cache-Control": "no-store, private"},
+            )
+        if str(sess.get("mode") or "").strip().lower() != "subscription":
+            return JSONResponse(
+                {"error": "Stripe session mode must be 'subscription'."},
+                status_code=400,
+                headers={"Cache-Control": "no-store, private"},
+            )
+        if str(sess.get("status") or "").strip().lower() != "complete":
+            return JSONResponse(
+                {"error": f"Stripe subscription session is not complete (status={sess.get('status')})."},
+                status_code=402,
+                headers={"Cache-Control": "no-store, private"},
+            )
+        if str(sess.get("payment_status") or "").strip().lower() not in ("paid", "no_payment_required"):
+            return JSONResponse(
+                {"error": f"Stripe subscription session is not paid (payment_status={sess.get('payment_status')})."},
+                status_code=402,
+                headers={"Cache-Control": "no-store, private"},
+            )
+
+        sess_meta = sess.get("metadata") if isinstance(sess.get("metadata"), dict) else {}
+        plan_id = str(sess_meta.get("plan_id") or "").strip()
+        plan = SUBSCRIPTION_PLANS.get(plan_id)
+        if plan is None:
+            return JSONResponse(
+                {"error": "Stripe subscription session missing valid metadata.plan_id."},
+                status_code=400,
+                headers={"Cache-Control": "no-store, private"},
+            )
+
+        customer_id = str(sess.get("customer") or "").strip()
+        subscription_id = str(sess.get("subscription") or "").strip()
+        cust_details = sess.get("customer_details") if isinstance(sess.get("customer_details"), dict) else {}
+        raw_email = str(cust_details.get("email") or sess.get("customer_email") or "").strip().lower()
+        email_hash = hashlib.sha256(raw_email.encode("utf-8")).hexdigest()[:32] if raw_email else ""
+
+        raw_key, key_hash, key_prefix = generate_api_key()
+        provisioned, row = await anyio.to_thread.run_sync(
+            lambda: active_ledger.provision_api_credit_key(
+                key_hash=key_hash,
+                key_prefix=key_prefix,
+                plan_id=plan.plan_id,
+                monthly_allowance=plan.monthly_credits,
+                stripe_checkout_session_id=session_id,
+                stripe_customer_id=customer_id,
+                stripe_subscription_id=subscription_id,
+                customer_email_hash=email_hash,
+                gross_atomic_usdc=plan.price_usd_cents * 10_000,
+            )
+        )
+        if not provisioned:
+            return JSONResponse(
+                {
+                    "error": f"API key for Stripe session '{session_id}' has already been claimed.",
+                    "key_prefix": row.get("key_prefix"),
+                    "plan_id": row.get("plan_id"),
+                },
+                status_code=409,
+                headers={"Cache-Control": "no-store, private"},
+            )
+
+        base = active_x402.public_base_url.rstrip("/")
+        return JSONResponse(
+            {
+                "api_key": raw_key,
+                "key_prefix": key_prefix,
+                "plan_id": plan.plan_id,
+                "status": "active",
+                "credits_remaining": plan.monthly_credits,
+                "monthly_allowance": plan.monthly_credits,
+                "warning": "Store this API key securely now — it is hashed (SHA-256) on our servers and cannot be shown again.",
+                "usage_header": f"Authorization: Bearer {raw_key}",
+                "usage_endpoint": f"{base}/api/v1/billing/usage",
+                "portal_endpoint": f"{base}/api/v1/billing/portal",
+            },
+            headers={"Cache-Control": "no-store, private"},
+        )
+
+    async def billing_usage(request: Request) -> JSONResponse:
+        """Inspect remaining monthly credits for an authenticated `agz_live_...` API key."""
+        from server.billing import extract_bearer_api_key, hash_api_key
+
+        raw_key = extract_bearer_api_key(dict(request.headers))
+        if not raw_key:
+            return JSONResponse(
+                {"error": "Authorization: Bearer agz_live_... header is required."},
+                status_code=401,
+                headers={"Cache-Control": "no-store, private"},
+            )
+        row = await anyio.to_thread.run_sync(active_ledger.get_api_credit_key_by_hash, hash_api_key(raw_key))
+        if row is None:
+            return JSONResponse({"error": "Invalid API key."}, status_code=401, headers={"Cache-Control": "no-store, private"})
+
+        return JSONResponse(
+            {
+                "key_prefix": row["key_prefix"],
+                "plan_id": row["plan_id"],
+                "status": row["status"],
+                "credits_remaining": int(row["credits_remaining"]),
+                "monthly_allowance": int(row["monthly_allowance"]),
+                "period_end_at": row["period_end_at"],
+                "has_billing_portal": bool(row.get("stripe_customer_id")),
+            },
+            headers={"Cache-Control": "no-store, private"},
+        )
+
+    async def billing_portal(request: Request) -> JSONResponse:
+        """Create a self-service Stripe Billing Portal session for an authenticated `agz_live_...` subscriber."""
+        import httpx as _httpx
+        from urllib.parse import urlparse as _urlparse
+
+        from server.billing import extract_bearer_api_key, hash_api_key
+
+        raw_key = extract_bearer_api_key(dict(request.headers))
+        if not raw_key:
+            return JSONResponse(
+                {"error": "Authorization: Bearer agz_live_... header is required."},
+                status_code=401,
+                headers={"Cache-Control": "no-store, private"},
+            )
+        row = await anyio.to_thread.run_sync(active_ledger.get_api_credit_key_by_hash, hash_api_key(raw_key))
+        if row is None:
+            return JSONResponse({"error": "Invalid API key."}, status_code=401, headers={"Cache-Control": "no-store, private"})
+
+        customer_id = str(row.get("stripe_customer_id") or "").strip()
+        if not customer_id:
+            return JSONResponse(
+                {"error": "No Stripe customer ID associated with this API key."},
+                status_code=400,
+                headers={"Cache-Control": "no-store, private"},
+            )
+
+        stripe_key = os.getenv("STRIPE_SECRET_KEY", "").strip()
+        if not stripe_key:
+            return JSONResponse({"error": "STRIPE_SECRET_KEY is not configured."}, status_code=503)
+
+        base = active_x402.public_base_url.rstrip("/")
+        base_parts = _urlparse(base)
+        return_url = f"{base}/"
+        raw_body = await request.body()
+        if raw_body:
+            try:
+                body = json.loads(raw_body.decode("utf-8"))
+                if isinstance(body, dict) and body.get("return_url"):
+                    cand = str(body["return_url"]).strip()
+                    parsed = _urlparse(cand)
+                    if "\r" in cand or "\n" in cand or parsed.scheme != base_parts.scheme or parsed.netloc != base_parts.netloc:
+                        return JSONResponse(
+                            {"error": f"return_url must match same origin ({base_parts.scheme}://{base_parts.netloc})."},
+                            status_code=400,
+                            headers={"Cache-Control": "no-store, private"},
+                        )
+                    return_url = cand
+            except Exception:
+                return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+
+        stripe_base = os.getenv("STRIPE_API_BASE_URL", "https://api.stripe.com").rstrip("/")
+        client = fetch_client
+        owns = client is None
+        if client is None:
+            client = _httpx.AsyncClient(timeout=15.0)
+        try:
+            resp = await client.post(
+                f"{stripe_base}/v1/billing_portal/sessions",
+                data={"customer": customer_id, "return_url": return_url},
+                headers={"Authorization": f"Bearer {stripe_key}"},
+            )
+            data = resp.json()
+        except Exception:
+            return JSONResponse(
+                {"error": "Stripe Billing Portal service temporarily unavailable."},
+                status_code=502,
+                headers={"Cache-Control": "no-store, private"},
+            )
+        finally:
+            if owns:
+                await client.aclose()
+
+        if resp.status_code >= 400 or not isinstance(data, dict) or not data.get("url"):
+            return JSONResponse(
+                {"error": "Stripe Billing Portal session creation failed."},
+                status_code=502,
+                headers={"Cache-Control": "no-store, private"},
+            )
+
+        return JSONResponse(
+            {"portal_url": str(data["url"]), "customer_id": customer_id},
             headers={"Cache-Control": "no-store, private"},
         )
 
@@ -2973,19 +3422,103 @@ def create_app(
                 },
             },
         }
+        paths["/api/v1/billing/plans"] = {
+            "get": {
+                "operationId": "billing_plans",
+                "summary": "List B2B monthly API key subscription plans ($19/mo Starter = 2,500 calls, $79/mo Team = 15,000 calls)",
+                "responses": {"200": {"description": "Subscription plans JSON."}},
+            }
+        }
+        paths["/api/v1/billing/subscribe"] = {
+            "get": {
+                "operationId": "billing_subscribe_info",
+                "summary": "Discover monthly subscription plans",
+                "responses": {"200": {"description": "Subscription plans JSON."}},
+            },
+            "post": {
+                "operationId": "billing_subscribe",
+                "summary": "Create a Stripe Checkout subscription session ($19/mo Starter or $79/mo Team)",
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "plan_id": {"type": "string", "enum": ["starter_monthly", "team_monthly"]},
+                                    "success_url": {"type": "string", "format": "uri"},
+                                    "cancel_url": {"type": "string", "format": "uri"},
+                                },
+                                "required": ["plan_id"],
+                            },
+                            "example": {"plan_id": "starter_monthly"},
+                        }
+                    },
+                },
+                "responses": {
+                    "200": {"description": "Stripe subscription checkout_url and session_id."},
+                    "400": {"description": "Unknown plan_id or cross-origin redirect URL."},
+                },
+            },
+        }
+        paths["/api/v1/billing/claim-key"] = {
+            "post": {
+                "operationId": "billing_claim_key",
+                "summary": "Claim a one-time agz_live_... Bearer API key from a completed Stripe subscription Checkout session",
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {"session_id": {"type": "string", "pattern": "^cs_[A-Za-z0-9_]{8,128}$"}},
+                                "required": ["session_id"],
+                            },
+                            "example": {"session_id": "cs_live_example12345678"},
+                        }
+                    },
+                },
+                "responses": {
+                    "200": {"description": "One-time agz_live_... API key returned (hashed on server)."},
+                    "402": {"description": "Subscription session unpaid or incomplete."},
+                    "409": {"description": "API key already claimed for this session."},
+                },
+            }
+        }
+        paths["/api/v1/billing/usage"] = {
+            "get": {
+                "operationId": "billing_usage",
+                "summary": "Inspect remaining monthly credits for an authenticated Authorization: Bearer agz_live_... API key",
+                "responses": {
+                    "200": {"description": "Plan status and credits_remaining."},
+                    "401": {"description": "Missing or invalid API key."},
+                },
+            }
+        }
+        paths["/api/v1/billing/portal"] = {
+            "post": {
+                "operationId": "billing_portal",
+                "summary": "Create a self-service Stripe Billing Portal URL for an authenticated agz_live_... subscriber",
+                "responses": {
+                    "200": {"description": "Stripe Billing Portal URL."},
+                    "401": {"description": "Missing or invalid API key."},
+                },
+            }
+        }
         return JSONResponse(
             {
                 "openapi": "3.1.0",
                 "info": {
                     "title": "ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse",
-                    "version": "2.1.2",
+                    "version": "2.2.0",
                     "description": (
-                        "Deterministic zero-retention Privacy Cleanroom ($0.010/call: PII & Prompt Firewall, HIPAA Safe Harbor, "
-                        "DevSecOps Secret Scanner, Financial Policy Guardrail, Legal Contract Risk Audit, and "
-                        "EU AI Act Art. 12 Evidence Packs) plus Five-Attack x402 security auditing, Base/Solana "
-                        "on-chain intel, and structured JSON guardrails. Supports keyless sandbox preview "
-                        "(X-Cleanroom-Sandbox: true), unlinkable Blind-x402 (RFC 9474/9578) packs ($1=100, $5=500, $25=2,500) via Stripe Card "
-                        f"or Base/Solana USDC, XChaCha20-Poly1305 E2E encryption, and hash-chained ES256 audit receipts on {net_label}."
+                        "Deterministic zero-retention Privacy Cleanroom ($0.010/call pay-as-you-go or $19/mo & $79/mo B2B API keys: "
+                        "PII & Prompt Firewall, HIPAA Safe Harbor, DevSecOps Secret Scanner, Financial Policy Guardrail, "
+                        "Legal Contract Risk Audit, and EU AI Act Art. 12 Evidence Packs) plus Five-Attack x402 security auditing, "
+                        "Base/Solana on-chain intel, and structured JSON guardrails. Supports keyless sandbox preview "
+                        "(X-Cleanroom-Sandbox: true), monthly Bearer agz_live_... API keys, unlinkable Blind-x402 (RFC 9474/9578) packs "
+                        "($1=100, $5=500, $25=2,500) via Stripe Card or Base/Solana USDC, XChaCha20-Poly1305 E2E encryption, and "
+                        f"hash-chained ES256 audit receipts on {net_label}."
                     ),
                 },
                 "servers": [{"url": base, "description": f"{net_label} Server"}],
@@ -3021,11 +3554,11 @@ def create_app(
         lines = [
             "# ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse",
             "",
-            f"> Deterministic zero-retention PII/HIPAA/Secrets/Finance/Contract Privacy Cleanroom ($0.010/call), EU AI Act Art. 12 hash-chained ES256 audit receipts, Five-Attack x402 security auditing, and live Base/Solana/web intelligence across {len(ordered_specs)} MCP & REST tools on {net_label}.",
+            f"> Deterministic zero-retention PII/HIPAA/Secrets/Finance/Contract Privacy Cleanroom ($0.010/call or $19/mo & $79/mo B2B API keys), EU AI Act Art. 12 hash-chained ES256 audit receipts, Five-Attack x402 security auditing, and live Base/Solana/web intelligence across {len(ordered_specs)} MCP & REST tools on {net_label}.",
             "",
             "## Instant Keyless Free Sandbox (No Wallet or API Key Required)",
             "- Send `X-Cleanroom-Sandbox: true` on any of the 5 core Cleanroom tools (10 free calls/day/IP, <=2KB) and receive a real signed ES256 `X-Swarm-Audit-Receipt`.",
-            f"- Interactive Browser Playground + 1-Click Card Checkout ($1 = 100 calls / $5 = 500 calls / $25 = 2,500 calls): {base}/",
+            f"- Interactive Browser Playground + 1-Click Card Checkout ($1 = 100 calls / $5 = 500 calls / $25 = 2,500 calls) + Monthly API Keys ($19/mo Starter = 2,500 calls / $79/mo Team = 15,000 calls): {base}/",
             "",
             "## 3-Line Python & TypeScript SDKs (Zero-Retention + XChaCha20-Poly1305 E2E + ES256 Receipt Chaining)",
             "```bash",
@@ -3033,7 +3566,7 @@ def create_app(
             "```",
             "```python",
             "from ai_agentz_cleanroom import CleanroomGuard",
-            f'guard = CleanroomGuard(base_url="{base}", mode="sandbox")  # or CleanroomGuard.from_token_file("ai-agentz-blind-tokens-bucket_1.json")',
+            f'guard = CleanroomGuard(base_url="{base}", mode="sandbox")  # or mode="api_key", api_key="agz_live_..." or CleanroomGuard.from_token_file("ai-agentz-blind-tokens-bucket_1.json")',
             'res = guard.scrub_pii("Contact alice@acme.io, SSN 123-45-6789")',
             'assert res.receipt_verified and "[REDACTED:SSN]" in res.data["redacted_text"]',
             "```",
@@ -3047,6 +3580,7 @@ def create_app(
             "```",
             "",
             "## Payment Rails & Zero-Debit Guarantee",
+            f"- Monthly B2B API Key Subscriptions: `$19/mo` Starter (2,500 calls) or `$79/mo` Team (15,000 calls) via `POST {base}/api/v1/billing/subscribe` (`GET {base}/api/v1/billing/plans`). Authenticate with `Authorization: Bearer agz_live_...` (preserves Zero-Debit-on-Failure, XChaCha20 E2E, and ES256 receipts).",
             f"- x402 v2 Exact USDC: `{active_x402.network}`"
             + (f" + Solana Mainnet USDC (`{active_x402.solana_network}`)" if active_x402.solana_ready else ""),
             f"- Unlinkable Blind-x402 (RFC 9474/9578, `$0.010`/call): `$1` (100 tokens), `$5` (500 tokens), `$25` (2,500 tokens) via Stripe Card (`POST {base}/api/v1/blind/mint/fiat-checkout` with `{{\"bucket_id\":\"bucket_1\"}}`) or Base/Solana USDC (`POST {base}/api/v1/blind/mint` with `{{\"bucket_id\":\"bucket_1\",\"blinded_messages\":[\"<b64url-256B>\"]}}`). Inspect full schemas via `GET {base}/api/v1/blind/mint`.",
@@ -3294,7 +3828,7 @@ def create_app(
             {
                 "name": "com.ai-agentz/x402-extract-mcp",
                 "title": "ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse",
-                "version": "2.1.2",
+                "version": "2.2.0",
                 "description": (
                     f"{len(active_specs)} x402 v2 Base & Solana Mainnet USDC MCP & REST tools: zero-retention "
                     "PII/HIPAA/Secrets/Finance/Contract Privacy Cleanroom, EU AI Act Art. 12 hash-chained ES256 "
@@ -3542,6 +4076,18 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
   <p id="fiat-redeem-status" class="muted" style="margin:8px 0 0"></p>
 </div>
 
+<div id="sub-claim-banner" class="banner">
+  <strong>Monthly Cleanroom API Key Ready!</strong> Session ID: <code id="sub-claim-session"></code>
+  <p class="muted" style="margin:6px 0 10px">Your one-time <code>agz_live_...</code> Bearer API key is generated below (only its SHA-256 hash is stored on our servers). Save it securely now — it cannot be shown again.</p>
+  <pre id="sub-claim-key-box" style="display:none;margin:8px 0"></pre>
+  <div class="pg-actions" style="margin-top:0">
+    <button type="button" id="sub-claim-btn" class="btn violet">Claim One-Time API Key</button>
+    <button type="button" id="sub-claim-copy" class="btn sec" style="display:none">Copy API Key</button>
+    <button type="button" id="sub-claim-py" class="btn sec" style="display:none">Copy Python SDK Snippet</button>
+  </div>
+  <p id="sub-claim-status" class="muted" style="margin:8px 0 0"></p>
+</div>
+
 <section class="panel" id="playground">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
     <h2 style="margin:0">Live Interactive Cleanroom Playground (Free Keyless Sandbox)</h2>
@@ -3620,6 +4166,30 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
     </div>
     <p id="fiat-recover-status" class="muted" style="margin:6px 0 0"></p>
   </details>
+</section>
+
+<section class="panel" id="b2b-subscriptions">
+  <h2>Instant Monthly B2B API Key Subscriptions (Zero Crypto • Standard Bearer Auth)</h2>
+  <p class="muted" style="margin-top:0">Drop a standard <code>Authorization: Bearer agz_live_...</code> API key into your CI/CD pipelines, HIPAA gateways, or enterprise LLM proxies. Full Zero-Debit-on-Failure, optional <code>XChaCha20-Poly1305</code> E2E encryption, hash-chained EU AI Act Art. 12 receipts, and self-service Stripe Billing Portal.</p>
+  <div class="packs" style="grid-template-columns:repeat(2,1fr)">
+    <div class="pack featured">
+      <div>
+        <span class="badge violet">Starter Monthly • 24% Off</span>
+        <div class="price">$19.00 <span class="muted" style="font-size:14px">/ month</span></div>
+        <p class="muted"><strong>2,500 Cleanroom &amp; Evidence Pack calls / mo</strong> ($0.0076 / call)<br>Instant <code>agz_live_...</code> API key • XChaCha20 E2E • EU AI Act Art. 12 receipts</p>
+      </div>
+      <button type="button" class="btn violet" data-stripe-plan="starter_monthly">Get Instant Monthly API Key ($19/mo)</button>
+    </div>
+    <div class="pack">
+      <div>
+        <span class="badge ok">Team Monthly • 47% Off</span>
+        <div class="price">$79.00 <span class="muted" style="font-size:14px">/ month</span></div>
+        <p class="muted"><strong>15,000 Cleanroom &amp; Evidence Pack calls / mo</strong> ($0.0053 / call)<br>Corporate Stripe invoice • Self-service Billing Portal • Full fleet SLA</p>
+      </div>
+      <button type="button" class="btn sec" data-stripe-plan="team_monthly">Get Team API Key ($79/mo)</button>
+    </div>
+  </div>
+  <p id="sub-status" class="muted" style="margin-top:12px">Programmatic discovery: <code>GET /api/v1/billing/plans</code> • Usage check: <code>GET /api/v1/billing/usage</code> • Billing Portal: <code>POST /api/v1/billing/portal</code>.</p>
 </section>
 
 <section class="panel">
@@ -4177,6 +4747,11 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
             Route("/api/v1/blind/mint/fiat-checkout", endpoint=blind_x402_fiat_checkout_route, methods=["GET", "POST"]),
             Route("/api/v1/blind/mint/fiat-redeem", endpoint=blind_x402_fiat_redeem_route, methods=["GET", "POST"]),
             Route("/api/v1/stripe/webhook", endpoint=stripe_webhook, methods=["POST"]),
+            Route("/api/v1/billing/plans", endpoint=billing_plans, methods=["GET"]),
+            Route("/api/v1/billing/subscribe", endpoint=billing_subscribe, methods=["GET", "POST"]),
+            Route("/api/v1/billing/claim-key", endpoint=billing_claim_key, methods=["POST"]),
+            Route("/api/v1/billing/usage", endpoint=billing_usage, methods=["GET"]),
+            Route("/api/v1/billing/portal", endpoint=billing_portal, methods=["POST"]),
             Route("/api/v1/{tool_name:str}", endpoint=rest_tool_endpoint, methods=["GET", "POST"]),
             Route("/api/v1/{tool_name:str}/", endpoint=rest_tool_endpoint, methods=["GET", "POST"]),
             Route("/metrics", endpoint=metrics_endpoint, methods=["GET"]),

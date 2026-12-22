@@ -836,6 +836,43 @@ class SwarmLedger:
             )
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS api_credit_keys (
+                    key_hash TEXT PRIMARY KEY,
+                    key_prefix TEXT NOT NULL,
+                    plan_id TEXT NOT NULL,
+                    stripe_customer_id TEXT NOT NULL DEFAULT '',
+                    stripe_subscription_id TEXT NOT NULL DEFAULT '',
+                    stripe_checkout_session_id TEXT NOT NULL UNIQUE,
+                    customer_email_hash TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    credits_remaining INTEGER NOT NULL DEFAULT 0,
+                    monthly_allowance INTEGER NOT NULL DEFAULT 0,
+                    period_end_at INTEGER,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_api_credit_keys_sub
+                ON api_credit_keys(stripe_subscription_id);
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS api_credit_usage (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    key_hash TEXT NOT NULL,
+                    tool_name TEXT NOT NULL,
+                    credits_used INTEGER NOT NULL DEFAULT 1,
+                    receipt_sha256 TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS stealth_referrals (
                     stealth_address TEXT PRIMARY KEY,
                     accrued_atomic INTEGER NOT NULL DEFAULT 0,
@@ -3946,6 +3983,311 @@ class SwarmLedger:
                 (max(1, int(limit)),),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def provision_api_credit_key(
+        self,
+        *,
+        key_hash: str,
+        key_prefix: str,
+        plan_id: str,
+        monthly_allowance: int,
+        stripe_checkout_session_id: str,
+        stripe_customer_id: str = "",
+        stripe_subscription_id: str = "",
+        customer_email_hash: str = "",
+        gross_atomic_usdc: int = 0,
+        period_end_at: int | None = None,
+        now: int | None = None,
+    ) -> tuple[bool, dict[str, Any]]:
+        """Atomically provision a single-claim `agz_live_...` hashed API credit key for a paid Stripe subscription."""
+        ts = int(now if now is not None else time.time())
+        sid = str(stripe_checkout_session_id).strip()
+        allowance = max(1, int(monthly_allowance))
+        gross = max(0, int(gross_atomic_usdc))
+        with self._write_tx() as conn:
+            existing = conn.execute(
+                """
+                SELECT key_hash, key_prefix, plan_id, stripe_customer_id, stripe_subscription_id,
+                       stripe_checkout_session_id, status, credits_remaining, monthly_allowance,
+                       period_end_at, created_at, updated_at
+                FROM api_credit_keys
+                WHERE stripe_checkout_session_id = ?
+                """,
+                (sid,),
+            ).fetchone()
+            if existing is not None:
+                return False, dict(existing)
+
+            conn.execute(
+                """
+                INSERT INTO api_credit_keys (
+                    key_hash, key_prefix, plan_id, stripe_customer_id, stripe_subscription_id,
+                    stripe_checkout_session_id, customer_email_hash, status,
+                    credits_remaining, monthly_allowance, period_end_at, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(key_hash),
+                    str(key_prefix),
+                    str(plan_id),
+                    str(stripe_customer_id or ""),
+                    str(stripe_subscription_id or ""),
+                    sid,
+                    str(customer_email_hash or ""),
+                    allowance,
+                    allowance,
+                    int(period_end_at) if period_end_at is not None else None,
+                    ts,
+                    ts,
+                ),
+            )
+            if gross > 0:
+                split = compute_treasury_split(gross)
+                for bucket_name, delta in (
+                    ("operating_reinvestment", split.operating_reinvestment_atomic),
+                    ("swarm_reserve", split.swarm_reserve_atomic),
+                    ("owner_sweep", split.owner_sweep_atomic),
+                ):
+                    if delta > 0:
+                        conn.execute(
+                            """
+                            UPDATE treasury_buckets
+                            SET balance_atomic = balance_atomic + ?, updated_at = ?
+                            WHERE bucket_name = ?
+                            """,
+                            (delta, ts, bucket_name),
+                        )
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO ledger_entries (
+                        tx_id, entry_type, tool_name, worker_id, payer, payee,
+                        amount_atomic, verified_pass, error_hash, metadata_json,
+                        created_at, network, payment_scheme
+                    ) VALUES (?, 'settlement', ?, ?, ?, ?, ?, 1, NULL, ?, ?, ?, ?)
+                    """,
+                    (
+                        f"stripe_sub:{sid}",
+                        f"subscription_{plan_id}",
+                        "stripe-b2b-billing",
+                        str(stripe_customer_id or "stripe_subscriber"),
+                        "swarm_treasury",
+                        gross,
+                        json.dumps(
+                            {
+                                "plan_id": str(plan_id),
+                                "monthly_allowance": allowance,
+                                "stripe_subscription_id": str(stripe_subscription_id or ""),
+                                "payment_scheme": "api_key_subscription",
+                                "treasury_split": split.as_dict(),
+                            },
+                            separators=(",", ":"),
+                        ),
+                        ts,
+                        "fiat:stripe_subscription",
+                        "api_key_subscription",
+                    ),
+                )
+            row = conn.execute(
+                """
+                SELECT key_hash, key_prefix, plan_id, stripe_customer_id, stripe_subscription_id,
+                       stripe_checkout_session_id, status, credits_remaining, monthly_allowance,
+                       period_end_at, created_at, updated_at
+                FROM api_credit_keys
+                WHERE key_hash = ?
+                """,
+                (str(key_hash),),
+            ).fetchone()
+            return True, dict(row) if row is not None else {}
+
+    def get_api_credit_key_by_hash(self, key_hash: str) -> dict[str, Any] | None:
+        """Read-only lookup of a hashed `agz_live_...` API credit key."""
+        with self._read_conn() as conn:
+            row = conn.execute(
+                """
+                SELECT key_hash, key_prefix, plan_id, stripe_customer_id, stripe_subscription_id,
+                       stripe_checkout_session_id, status, credits_remaining, monthly_allowance,
+                       period_end_at, created_at, updated_at
+                FROM api_credit_keys
+                WHERE key_hash = ?
+                """,
+                (str(key_hash).strip(),),
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def debit_api_credit_key(
+        self,
+        *,
+        key_hash: str,
+        tool_name: str,
+        credits: int = 1,
+        receipt_sha256: str = "",
+        now: int | None = None,
+    ) -> tuple[bool, int]:
+        """Atomically decrement `credits_remaining` strictly AFTER deterministic tool PASS."""
+        ts = int(now if now is not None else time.time())
+        cost = max(1, int(credits))
+        kh = str(key_hash).strip()
+        with self._write_tx() as conn:
+            cur = conn.execute(
+                """
+                UPDATE api_credit_keys
+                SET credits_remaining = credits_remaining - ?, updated_at = ?
+                WHERE key_hash = ? AND status = 'active' AND credits_remaining >= ?
+                """,
+                (cost, ts, kh, cost),
+            )
+            if cur.rowcount != 1:
+                row = conn.execute(
+                    "SELECT credits_remaining FROM api_credit_keys WHERE key_hash = ?",
+                    (kh,),
+                ).fetchone()
+                return False, int(row["credits_remaining"]) if row is not None else 0
+            conn.execute(
+                """
+                INSERT INTO api_credit_usage (key_hash, tool_name, credits_used, receipt_sha256, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (kh, str(tool_name), cost, str(receipt_sha256 or ""), ts),
+            )
+            row = conn.execute(
+                "SELECT credits_remaining FROM api_credit_keys WHERE key_hash = ?",
+                (kh,),
+            ).fetchone()
+            return True, int(row["credits_remaining"]) if row is not None else 0
+
+    def refill_api_credit_key_by_subscription(
+        self,
+        *,
+        stripe_subscription_id: str,
+        monthly_allowance: int | None = None,
+        period_end_at: int | None = None,
+        gross_atomic_usdc: int = 0,
+        invoice_id: str = "",
+        now: int | None = None,
+    ) -> bool:
+        """Reset monthly credits on Stripe `invoice.paid` subscription renewal."""
+        ts = int(now if now is not None else time.time())
+        sub_id = str(stripe_subscription_id).strip()
+        if not sub_id:
+            return False
+        with self._write_tx() as conn:
+            existing = conn.execute(
+                """
+                SELECT key_hash, plan_id, stripe_customer_id, monthly_allowance
+                FROM api_credit_keys
+                WHERE stripe_subscription_id = ?
+                """,
+                (sub_id,),
+            ).fetchone()
+            if existing is None:
+                return False
+            allowance = int(monthly_allowance) if monthly_allowance and monthly_allowance > 0 else int(existing["monthly_allowance"])
+            conn.execute(
+                """
+                UPDATE api_credit_keys
+                SET status = 'active',
+                    credits_remaining = ?,
+                    monthly_allowance = ?,
+                    period_end_at = COALESCE(?, period_end_at),
+                    updated_at = ?
+                WHERE stripe_subscription_id = ?
+                """,
+                (allowance, allowance, int(period_end_at) if period_end_at is not None else None, ts, sub_id),
+            )
+            gross = max(0, int(gross_atomic_usdc))
+            if gross > 0 and invoice_id:
+                tx_id = f"stripe_inv:{invoice_id}"
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO ledger_entries (
+                        tx_id, entry_type, tool_name, worker_id, payer, payee,
+                        amount_atomic, verified_pass, error_hash, metadata_json,
+                        created_at, network, payment_scheme
+                    ) VALUES (?, 'settlement', ?, ?, ?, ?, ?, 1, NULL, ?, ?, ?, ?)
+                    """,
+                    (
+                        tx_id,
+                        f"subscription_{existing['plan_id']}",
+                        "stripe-b2b-billing",
+                        str(existing["stripe_customer_id"] or "stripe_subscriber"),
+                        "swarm_treasury",
+                        gross,
+                        json.dumps(
+                            {
+                                "plan_id": str(existing["plan_id"]),
+                                "stripe_subscription_id": sub_id,
+                                "invoice_id": str(invoice_id),
+                                "payment_scheme": "api_key_subscription",
+                            },
+                            separators=(",", ":"),
+                        ),
+                        ts,
+                        "fiat:stripe_subscription",
+                        "api_key_subscription",
+                    ),
+                )
+                if cur.rowcount == 1:
+                    split = compute_treasury_split(gross)
+                    for bucket_name, delta in (
+                        ("operating_reinvestment", split.operating_reinvestment_atomic),
+                        ("swarm_reserve", split.swarm_reserve_atomic),
+                        ("owner_sweep", split.owner_sweep_atomic),
+                    ):
+                        if delta > 0:
+                            conn.execute(
+                                """
+                                UPDATE treasury_buckets
+                                SET balance_atomic = balance_atomic + ?, updated_at = ?
+                                WHERE bucket_name = ?
+                                """,
+                                (delta, ts, bucket_name),
+                            )
+            return True
+
+    def set_api_credit_key_status_by_subscription(
+        self,
+        *,
+        stripe_subscription_id: str,
+        status: str,
+        now: int | None = None,
+    ) -> bool:
+        """Update API credit key status (`active`, `past_due`, `canceled`, `revoked`) by Stripe subscription ID."""
+        ts = int(now if now is not None else time.time())
+        sub_id = str(stripe_subscription_id).strip()
+        if not sub_id:
+            return False
+        with self._write_tx() as conn:
+            cur = conn.execute(
+                """
+                UPDATE api_credit_keys
+                SET status = ?, updated_at = ?
+                WHERE stripe_subscription_id = ?
+                """,
+                (str(status).strip().lower(), ts, sub_id),
+            )
+            return cur.rowcount > 0
+
+    def get_api_credit_stats(self) -> dict[str, Any]:
+        """Return aggregate B2B API credit key telemetry."""
+        with self._read_conn() as conn:
+            krow = conn.execute(
+                """
+                SELECT COUNT(*) AS total_keys,
+                       SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_keys,
+                       COALESCE(SUM(CASE WHEN status = 'active' THEN credits_remaining ELSE 0 END), 0) AS active_credits_remaining
+                FROM api_credit_keys
+                """
+            ).fetchone()
+            urow = conn.execute(
+                "SELECT COUNT(*) AS total_calls, COALESCE(SUM(credits_used), 0) AS total_credits_used FROM api_credit_usage"
+            ).fetchone()
+            return {
+                "total_keys": int(krow["total_keys"]) if krow else 0,
+                "active_keys": int(krow["active_keys"] or 0) if krow else 0,
+                "active_credits_remaining": int(krow["active_credits_remaining"] or 0) if krow else 0,
+                "total_calls": int(urow["total_calls"] or 0) if urow else 0,
+                "total_credits_used": int(urow["total_credits_used"] or 0) if urow else 0,
+            }
 
     def accrue_stealth_referral(
         self,

@@ -7,11 +7,13 @@ const HKDF_INFO = new TextEncoder().encode("x402-extract-mcp:xchacha20poly1305:v
 export const SANDBOX_HEADER = "X-Cleanroom-Sandbox";
 export const BLIND_TOKEN_HEADER = "X-Blind-x402-Token";
 export const PAYMENT_SIGNATURE_HEADER = "PAYMENT-SIGNATURE";
+export const AUTHORIZATION_HEADER = "Authorization";
+export const API_CREDITS_REMAINING_HEADER = "X-API-Credits-Remaining";
 export const PREV_RECEIPT_HEADER = "X-Swarm-Prev-Receipt";
 export const AUDIT_RECEIPT_HEADER = "X-Swarm-Audit-Receipt";
 export const AUDIT_RECEIPT_JWS_TYP = "x402-audit+jwt";
 
-export type CleanroomMode = "sandbox" | "blind" | "exact";
+export type CleanroomMode = "sandbox" | "blind" | "exact" | "api_key";
 
 export interface EcJwk {
   kty: string;
@@ -45,6 +47,7 @@ export interface CleanroomGuardOptions {
   baseUrl?: string;
   mode?: CleanroomMode;
   blindTokens?: string[];
+  apiKey?: string;
   paymentHeader?: string | ((toolName: string, payload: Record<string, unknown>) => string | Promise<string>);
   encrypt?: boolean;
   verifyReceipts?: boolean;
@@ -508,8 +511,10 @@ export class CleanroomGuard {
   public jwks: JwksDocument | null = null;
   public blindDiscovery: Record<string, unknown> | null = null;
   public agentCard: Record<string, unknown> | null = null;
+  public creditsRemaining: number | null = null;
 
   private readonly blindTokens: string[];
+  private readonly apiKey: string | null;
   private readonly paymentHeader?:
     | string
     | ((toolName: string, payload: Record<string, unknown>) => string | Promise<string>);
@@ -554,7 +559,8 @@ export class CleanroomGuard {
 
   constructor(options: CleanroomGuardOptions = {}) {
     this.baseUrl = (options.baseUrl ?? "https://ai-agentz.com").replace(/\/+$/, "");
-    this.mode = options.mode ?? "sandbox";
+    this.apiKey = typeof options.apiKey === "string" && options.apiKey.trim() ? options.apiKey.trim() : null;
+    this.mode = options.mode ?? (this.apiKey ? "api_key" : "sandbox");
     this.blindTokens = [...(options.blindTokens ?? [])];
     this.paymentHeader = options.paymentHeader;
     this.encrypt = options.encrypt ?? true;
@@ -690,6 +696,11 @@ export class CleanroomGuard {
         }
         usedBlindToken = token;
         headers[BLIND_TOKEN_HEADER] = token;
+      } else if (this.mode === "api_key") {
+        if (!this.apiKey) {
+          throw new Error("apiKey is required when mode='api_key'.");
+        }
+        headers[AUTHORIZATION_HEADER] = `Bearer ${this.apiKey}`;
       } else if (this.mode === "exact") {
         const sig =
           typeof this.paymentHeader === "function"
@@ -738,6 +749,11 @@ export class CleanroomGuard {
 
     if (response.status !== 200 && response.status !== 422) {
       throw new Error(`Cleanroom request failed (${toolName}): HTTP ${response.status}`);
+    }
+
+    const rawCredits = response.headers.get(API_CREDITS_REMAINING_HEADER);
+    if (rawCredits !== null && /^\d+$/.test(rawCredits.trim())) {
+      this.creditsRemaining = Number.parseInt(rawCredits.trim(), 10);
     }
 
     let respJson = (await response.json()) as Record<string, unknown>;
