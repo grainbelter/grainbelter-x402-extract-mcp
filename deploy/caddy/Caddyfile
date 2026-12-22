@@ -17,27 +17,30 @@
 		-Server
 	}
 
-	# Strict CSP on HTML endpoints (/ and /dashboard)
-	@html_routes path / /dashboard /dashboard/*
-	header @html_routes Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+	# Strict CSP: / allows strictly same-origin external /playground.js + same-origin fetch; /dashboard forbids scripts
+	@landing_route path /
+	header @landing_route Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'"
+
+	@dashboard_routes path /dashboard /dashboard/*
+	header @dashboard_routes Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
 
 	# Public CORS strictly on public discovery, REST, MCP, and A2A routes (never /dashboard or /api/operator/*)
-	@public_cors path / /health /.well-known/* /openapi.json /llms.txt /agents.json /robots.txt /sitemap.xml /favicon.ico /favicon.svg /favicon.png /mcp/server-card /api/v1 /api/v1/* /mcp /mcp/ /a2a /a2a/*
+	@public_cors path / /playground.js /health /.well-known/* /openapi.json /llms.txt /agents.json /robots.txt /sitemap.xml /favicon.ico /favicon.svg /favicon.png /mcp/server-card /api/v1 /api/v1/* /mcp /mcp/ /a2a /a2a/*
 	header @public_cors {
 		Access-Control-Allow-Origin "*"
-		Access-Control-Expose-Headers "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-Swarm-Audit-Receipt, Mcp-Session-Id"
+		Access-Control-Expose-Headers "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-Swarm-Audit-Receipt, X-Cleanroom-Sandbox, X-Cleanroom-Sandbox-Remaining, Mcp-Session-Id"
 	}
 
 	# Allow CORS preflight strictly on public x402 / MCP / A2A routes
 	@public_options {
 		method OPTIONS
-		path / /health /.well-known/* /openapi.json /llms.txt /agents.json /robots.txt /sitemap.xml /favicon.ico /favicon.svg /favicon.png /mcp/server-card /api/v1 /api/v1/* /mcp /mcp/ /a2a /a2a/*
+		path / /playground.js /health /.well-known/* /openapi.json /llms.txt /agents.json /robots.txt /sitemap.xml /favicon.ico /favicon.svg /favicon.png /mcp/server-card /api/v1 /api/v1/* /mcp /mcp/ /a2a /a2a/*
 	}
 	handle @public_options {
 		header Access-Control-Allow-Origin "*"
 		header Access-Control-Allow-Methods "GET, POST, HEAD, DELETE, OPTIONS"
-		header Access-Control-Allow-Headers "Content-Type, Accept, Authorization, PAYMENT-SIGNATURE, X-PAYMENT, X-Blind-x402-Token, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID, X-X402-Referrer, X-X402-Referrer-Stealth, X-Referrer-Wallet, X-A2A-Caller-Id, X-A2A-Delegation-Depth"
-		header Access-Control-Expose-Headers "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-Swarm-Audit-Receipt, Mcp-Session-Id"
+		header Access-Control-Allow-Headers "Content-Type, Accept, Authorization, PAYMENT-SIGNATURE, X-PAYMENT, X-Blind-x402-Token, X-Cleanroom-Sandbox, X-Swarm-Prev-Receipt, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID, X-X402-Referrer, X-X402-Referrer-Stealth, X-Referrer-Wallet, X-A2A-Caller-Id, X-A2A-Delegation-Depth"
+		header Access-Control-Expose-Headers "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-Swarm-Audit-Receipt, X-Cleanroom-Sandbox, X-Cleanroom-Sandbox-Remaining, Mcp-Session-Id"
 		respond 204
 	}
 
@@ -46,6 +49,10 @@
 		reverse_proxy 127.0.0.1:{$PORT:8000} {
 			header_up X-Real-IP {remote_host}
 		}
+	}
+
+	handle /playground.js {
+		reverse_proxy 127.0.0.1:{$PORT:8000}
 	}
 
 	handle /health {
@@ -69,6 +76,22 @@
 	}
 
 	handle /.well-known/blind-x402.json {
+		reverse_proxy 127.0.0.1:{$PORT:8000}
+	}
+
+	handle /.well-known/ucp {
+		reverse_proxy 127.0.0.1:{$PORT:8000}
+	}
+
+	handle /.well-known/ucp.json {
+		reverse_proxy 127.0.0.1:{$PORT:8000}
+	}
+
+	handle /.well-known/erc-8004.json {
+		reverse_proxy 127.0.0.1:{$PORT:8000}
+	}
+
+	handle /.well-known/agent-registration.json {
 		reverse_proxy 127.0.0.1:{$PORT:8000}
 	}
 
