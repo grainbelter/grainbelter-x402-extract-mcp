@@ -380,7 +380,7 @@ async def test_all_public_discovery_and_crawler_routes_return_200(tmp_path: Path
                 assert r_oa.status_code == 200
                 oa = r_oa.json()
                 assert oa["openapi"] == "3.1.0"
-                assert len(oa["paths"]) == 23
+                assert len(oa["paths"]) == 26
                 assert "/api/v1/extract_structured_json" in oa["paths"]
                 val_200 = oa["paths"]["/api/v1/validate_json_schema"]["post"]["responses"]["200"]
                 assert "valid" in val_200["content"]["application/json"]["schema"]["properties"]["data"]["properties"]

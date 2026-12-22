@@ -292,21 +292,29 @@ def verify_audit_receipt(
         return False, None, "Payload is not RFC 8785 canonical JSON."
 
     kid = header.get("kid")
+    if not isinstance(kid, str) or not kid.strip():
+        return False, None, "JWS header missing non-empty string 'kid'."
     resolved_pub = public_key
     if resolved_pub is None:
-        if public_jwk is not None:
-            resolved_pub = _jwk_to_public_key(public_jwk)
-        elif jwks is not None:
-            keys = jwks.get("keys") if isinstance(jwks, dict) else []
-            matching = [
-                k for k in (keys or [])
-                if isinstance(k, dict) and (not kid or k.get("kid") == kid)
-            ]
-            if not matching:
-                return False, None, f"No matching JWK in JWKS for kid='{kid}'."
-            resolved_pub = _jwk_to_public_key(matching[0])
-        else:
-            return False, None, "A public_key, public_jwk, or jwks must be provided."
+        try:
+            if public_jwk is not None:
+                resolved_pub = _jwk_to_public_key(public_jwk)
+            elif jwks is not None:
+                keys = jwks.get("keys") if isinstance(jwks, dict) else []
+                matching = [
+                    k for k in (keys or [])
+                    if isinstance(k, dict)
+                    and k.get("kty") == "EC"
+                    and k.get("crv") == "P-256"
+                    and k.get("kid") == kid
+                ]
+                if not matching:
+                    return False, None, f"No matching EC P-256 JWK in JWKS for kid='{kid}'."
+                resolved_pub = _jwk_to_public_key(matching[0])
+            else:
+                return False, None, "A public_key, public_jwk, or jwks must be provided."
+        except Exception as exc:
+            return False, None, f"Invalid EC P-256 JWK: {exc}"
 
     signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
     try:
@@ -354,6 +362,37 @@ class CleanroomResult:
 class CleanroomGuard:
     """3-line zero-retention cleanroom client for x402-extract-mcp (https://ai-agentz.com)."""
 
+    @classmethod
+    def from_token_file(
+        cls,
+        path: str | Any,
+        *,
+        base_url: str | None = None,
+        encrypt: bool = True,
+        verify_receipts: bool = True,
+        http_client: httpx.Client | httpx.BaseTransport | None = None,
+    ) -> "CleanroomGuard":
+        """Load Blind-x402 tokens directly from the browser-downloaded `.json` pack file."""
+        from pathlib import Path
+
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        if isinstance(raw, list):
+            tokens = [str(t).strip() for t in raw if isinstance(t, str) and t.strip()]
+            inferred_base = "https://ai-agentz.com"
+        elif isinstance(raw, dict) and isinstance(raw.get("tokens"), list):
+            tokens = [str(t).strip() for t in raw["tokens"] if isinstance(t, str) and t.strip()]
+            inferred_base = str(raw.get("issuer") or "https://ai-agentz.com").strip()
+        else:
+            raise ValueError("Token file must be a JSON list of Blind-x402 tokens or an object with a 'tokens' list.")
+        return cls(
+            base_url=base_url or inferred_base,
+            mode="blind",
+            blind_tokens=tokens,
+            encrypt=encrypt,
+            verify_receipts=verify_receipts,
+            http_client=http_client,
+        )
+
     def __init__(
         self,
         base_url: str = "https://ai-agentz.com",
@@ -394,6 +433,10 @@ class CleanroomGuard:
         # Audit receipt chain
         self.receipt_chain: list[str] = []
         self.last_receipt_jws: str | None = None
+
+    @property
+    def remaining_blind_tokens(self) -> list[str]:
+        return list(self._blind_tokens)
 
     def close(self) -> None:
         if self._owns_client:

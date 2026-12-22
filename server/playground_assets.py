@@ -35,6 +35,24 @@ PLAYGROUND_JS = r"""(function (root) {
       extra: { contract_type: "saas" },
       sample:
         "Vendor reserves the right to train its AI models on Customer Data and assumes unlimited liability does not apply to Customer. This agreement includes automatic renewal with 90-day notice and irrevocable IP assignment."
+    },
+    x402_private_financial_guardrail: {
+      label: "Private Financial Policy Guardrail",
+      isJson: true,
+      sample: JSON.stringify(
+        {
+          transfers: [
+            { counterparty: "vendor_alpha", amount: "250.00", reference_id: "INV-1001" },
+            { counterparty: "vendor_beta", amount: "450.00", reference_id: "INV-1002" }
+          ],
+          currency: "USDC",
+          max_total_spend: "1000.00",
+          max_single_transfer: "500.00",
+          max_counterparty_concentration_pct: 65.0
+        },
+        null,
+        2
+      )
     }
   };
 
@@ -441,12 +459,38 @@ PLAYGROUND_JS = r"""(function (root) {
       });
     }
 
+    const upgradeCta = document.getElementById("pg-upgrade-cta");
+    if (upgradeCta) {
+      upgradeCta.addEventListener("click", () => {
+        const buyBtn = document.querySelector('[data-stripe-bucket="bucket_1"]');
+        if (buyBtn) {
+          buyBtn.scrollIntoView({ behavior: "smooth", block: "center" });
+          buyBtn.click();
+        } else {
+          const buySec = document.getElementById("buy-tokens");
+          if (buySec) buySec.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
+    }
+
     runBtn.addEventListener("click", async () => {
       const spec = SAMPLES[currentTool];
       const text = inputEl.value.trim();
       if (!text) {
         statusEl.textContent = "Enter sample text first.";
         return;
+      }
+      let body;
+      if (spec.isJson) {
+        try {
+          body = JSON.parse(text);
+        } catch (_e) {
+          statusEl.textContent = "Invalid JSON payload for " + spec.label + ".";
+          return;
+        }
+      } else {
+        body = Object.assign({}, spec.extra);
+        body[spec.field] = text;
       }
       runBtn.disabled = true;
       const usingBlind = loadedBlindTokens.length > 0;
@@ -456,8 +500,6 @@ PLAYGROUND_JS = r"""(function (root) {
         : "Running zero-retention cleanroom (free sandbox)...";
       const t0 = performance.now();
       try {
-        const body = Object.assign({}, spec.extra);
-        body[spec.field] = text;
         const headers = { "Content-Type": "application/json" };
         if (usingBlind && candidateTok) {
           headers["X-Blind-x402-Token"] = candidateTok;
@@ -503,7 +545,8 @@ PLAYGROUND_JS = r"""(function (root) {
             }
           } else {
             statusEl.textContent =
-              "Free daily sandbox limit reached (or payload > 2KB) — purchase a $1 Blind-x402 pack below or attach x402 PAYMENT-SIGNATURE.";
+              "Free daily sandbox limit reached (or payload > 2KB) — unlock 40 unlimited production calls for $1 below.";
+            if (upgradeCta) upgradeCta.style.display = "inline-block";
           }
           outputEl.textContent = JSON.stringify(data, null, 2);
           return;
@@ -534,6 +577,9 @@ PLAYGROUND_JS = r"""(function (root) {
           }
           if (receiptJson) {
             receiptJson.textContent = JSON.stringify(ver.payload || {}, null, 2);
+          }
+          if (!usingBlind && ver.ok && upgradeCta) {
+            upgradeCta.style.display = "inline-block";
           }
         }
       } catch (err) {

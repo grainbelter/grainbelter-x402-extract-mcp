@@ -10,6 +10,7 @@ import hmac
 import json
 import os
 import sys
+import time
 from contextlib import asynccontextmanager
 from html import escape as _html_escape
 from typing import Any
@@ -648,8 +649,8 @@ def create_app(
         @mcp.tool(
             name="x402_cleanroom_hipaa_phi_scrubber",
             description=(
-                "Zero-retention HIPAA Safe Harbor (18 PHI identifiers) clinical text de-identifier. "
-                "Supports Blind-x402 (RFC 9578) anonymous tokens and XChaCha20-Poly1305 encrypted envelopes."
+                "Zero-retention HIPAA Safe Harbor (12 deterministic text PHI classes + ages >89) clinical text de-identifier. "
+                "Free keyless preview via X-Cleanroom-Sandbox: true; supports Blind-x402 & XChaCha20-Poly1305."
             ),
             annotations=_ann_local,
         )
@@ -1007,9 +1008,16 @@ def create_app(
                 is_a2a=False,
             )
 
+        fac_payload = mw._enrich_payment_payload_for_facilitator(
+            payment_payload,
+            bucket_spec,
+            requirements,
+            request_path="/api/v1/blind/mint",
+            is_a2a=False,
+        )
         verify_resp = await mw._post_facilitator(
             "/verify",
-            {"x402Version": 2, "paymentPayload": payment_payload, "paymentRequirements": requirements},
+            {"x402Version": 2, "paymentPayload": fac_payload, "paymentRequirements": requirements},
             pinned_url=pinned_fac_url,
         )
         if not verify_resp.get("isValid"):
@@ -1021,16 +1029,37 @@ def create_app(
                 is_a2a=False,
             )
 
+        auth_key = mw._compute_auth_key(payment_payload, requirements)
+        auth_state, _cached_receipt = await anyio.to_thread.run_sync(
+            lambda: active_ledger.begin_settlement_authorization(
+                auth_key=auth_key,
+                tool_name=bucket_spec.tool_name,
+                worker_id="blind-mint",
+                payer=str(verify_resp.get("payer") or "unknown"),
+                amount_atomic=bucket.price_atomic_usdc,
+            )
+        )
+        if auth_state in ("in_progress", "already_settled"):
+            return JSONResponse(
+                {"error": f"Duplicate or in-progress Blind-x402 mint payment authorization ({auth_state})."},
+                status_code=409,
+                headers={"Cache-Control": "no-store, private"},
+            )
+
         settle_resp = await mw._post_facilitator(
             "/settle",
-            {"x402Version": 2, "paymentPayload": payment_payload, "paymentRequirements": requirements},
+            {"x402Version": 2, "paymentPayload": fac_payload, "paymentRequirements": requirements},
             pinned_url=pinned_fac_url,
         )
         if not settle_resp.get("success"):
+            fail_reason = str(settle_resp.get("errorReason") or "settlement_failed")
+            await anyio.to_thread.run_sync(
+                lambda: active_ledger.fail_settlement_authorization(auth_key=auth_key)
+            )
             fail_receipt = {
                 "x402Version": 2,
                 "success": False,
-                "errorReason": str(settle_resp.get("errorReason") or "settlement_failed"),
+                "errorReason": fail_reason,
                 "network": str(requirements.get("network") or active_x402.network),
             }
             resp_402 = mw._payment_required_response(
@@ -1043,7 +1072,27 @@ def create_app(
             resp_402.headers["PAYMENT-RESPONSE"] = encode_x402_header(fail_receipt)
             return resp_402
 
-        # On-chain settlement succeeded -> blind-sign all blinded messages off event loop (never persist blinded_messages!)
+        tx_hash = str(settle_resp.get("transaction") or "")
+        settled_network = str(settle_resp.get("network") or requirements.get("network") or active_x402.network)
+        batch_id = f"bmint-{hashlib.sha256(auth_key.encode('utf-8')).hexdigest()[:24]}"
+        claimed = await anyio.to_thread.run_sync(
+            lambda: active_ledger.record_blind_mint_batch(
+                batch_id=batch_id,
+                bucket_id=bucket.bucket_id,
+                token_count=len(decoded_blinded),
+                gross_atomic_usdc=bucket.price_atomic_usdc,
+                network=settled_network,
+                tx_hash=tx_hash,
+            )
+        )
+        if not claimed:
+            return JSONResponse(
+                {"error": f"Blind-x402 mint batch '{batch_id}' has already been claimed."},
+                status_code=409,
+                headers={"Cache-Control": "no-store, private"},
+            )
+
+        # On-chain settlement & atomic claim succeeded -> blind-sign off event loop (never persist blinded_messages!)
         jwk = blind_public_key_to_jwk(blind_pub)
         try:
             blind_sigs = await anyio.to_thread.run_sync(
@@ -1055,20 +1104,6 @@ def create_app(
         except Exception as exc:
             return JSONResponse({"error": f"Blind signing error: {exc}"}, status_code=400)
 
-        tx_hash = str(settle_resp.get("transaction") or "")
-        settled_network = str(settle_resp.get("network") or requirements.get("network") or active_x402.network)
-        batch_id = f"bmint-{_uuid.uuid4().hex[:16]}"
-        await anyio.to_thread.run_sync(
-            lambda: active_ledger.record_blind_mint_batch(
-                batch_id=batch_id,
-                bucket_id=bucket.bucket_id,
-                token_count=len(blind_sigs),
-                gross_atomic_usdc=bucket.price_atomic_usdc,
-                network=settled_network,
-                tx_hash=tx_hash,
-            )
-        )
-
         receipt_obj = {
             "x402Version": 2,
             "success": True,
@@ -1076,6 +1111,13 @@ def create_app(
             "network": settled_network,
             "payer": str(settle_resp.get("payer") or verify_resp.get("payer") or ""),
         }
+        await anyio.to_thread.run_sync(
+            lambda: active_ledger.complete_settlement_authorization(
+                auth_key=auth_key,
+                tx_hash=tx_hash,
+                receipt_json=json.dumps(receipt_obj, separators=(",", ":")),
+            )
+        )
         return JSONResponse(
             {
                 "batch_id": batch_id,
@@ -1339,15 +1381,15 @@ def create_app(
                 status_code=402,
                 headers={"Cache-Control": "no-store, private"},
             )
-        sess_status = str(sess.get("status") or "").lower()
-        if sess_status and sess_status != "complete":
+        sess_status = str(sess.get("status") or "").strip().lower()
+        if sess_status != "complete":
             return JSONResponse(
-                {"error": f"Stripe session is not complete (status={sess_status})."},
+                {"error": f"Stripe session is not complete (status={sess_status or 'missing'})."},
                 status_code=402,
                 headers={"Cache-Control": "no-store, private"},
             )
-        sess_mode = str(sess.get("mode") or "").lower()
-        if sess_mode and sess_mode != "payment":
+        sess_mode = str(sess.get("mode") or "").strip().lower()
+        if sess_mode != "payment":
             return JSONResponse(
                 {"error": "Stripe session mode must be 'payment'."},
                 status_code=400,
@@ -2121,23 +2163,40 @@ def create_app(
         eip_name, eip_version = resolve_eip712_domain(active_x402.network)
         resources = []
         rest_endpoints = []
-        for spec in active_registry.list_active():
-            accept_entry = {
-                "scheme": "exact",
-                "network": active_x402.network,
-                "amount": str(spec.price_atomic_usdc),
-                "asset": active_x402.asset,
-                "payTo": active_x402.pay_to,
-                "maxTimeoutSeconds": active_x402.max_timeout_seconds,
-                "extra": {"name": eip_name, "version": eip_version},
-            }
+        ordered_specs = sorted(
+            active_registry.list_active(),
+            key=lambda s: (0 if s.category == "privacy-cleanroom" else 1),
+        )
+        for spec in ordered_specs:
+            accepts_list: list[dict[str, Any]] = [
+                {
+                    "scheme": "exact",
+                    "network": active_x402.network,
+                    "amount": str(spec.price_atomic_usdc),
+                    "asset": active_x402.asset,
+                    "payTo": active_x402.pay_to,
+                    "maxTimeoutSeconds": active_x402.max_timeout_seconds,
+                    "extra": {"name": eip_name, "version": eip_version},
+                }
+            ]
+            if active_x402.solana_ready and active_x402.solana_pay_to:
+                accepts_list.append(
+                    {
+                        "scheme": "exact",
+                        "network": active_x402.solana_network,
+                        "amount": str(spec.price_atomic_usdc),
+                        "asset": active_x402.solana_asset,
+                        "payTo": active_x402.solana_pay_to,
+                        "maxTimeoutSeconds": active_x402.max_timeout_seconds,
+                    }
+                )
             resources.append(
                 {
                     "resource": spec.resource_descriptor(
                         public_base_url=base,
                         mcp_path=active_x402.mcp_path,
                     ),
-                    "accepts": [accept_entry],
+                    "accepts": accepts_list,
                     "extensions": {
                         "bazaar": spec.bazaar_extension(public_base_url=base),
                     },
@@ -2149,7 +2208,7 @@ def create_app(
                         public_base_url=base,
                         mcp_path=f"/api/v1/{spec.tool_name}",
                     ),
-                    "accepts": [accept_entry],
+                    "accepts": accepts_list,
                     "extensions": {
                         "bazaar": spec.bazaar_http_extension(public_base_url=base),
                     },
@@ -2178,7 +2237,10 @@ def create_app(
                     "restIndex": f"{base}/api/v1",
                     "openApi": f"{base}/openapi.json",
                     "mcp": f"{base}{active_x402.mcp_path}",
-                    "agentCard": f"{base}/.well-known/agent.json",
+                    "agentCard": f"{base}/.well-known/agent-card.json",
+                    "blindX402": f"{base}/.well-known/blind-x402.json",
+                    "ucp": f"{base}/.well-known/ucp",
+                    "erc8004": f"{base}/.well-known/erc-8004.json",
                     "llmsTxt": f"{base}/llms.txt",
                     "agentsJson": f"{base}/agents.json",
                     "glama": f"{base}/.well-known/glama.json",
@@ -2525,7 +2587,28 @@ def create_app(
                             "name": "PAYMENT-SIGNATURE",
                             "in": "header",
                             "required": False,
-                            "description": "Base64-encoded x402 v2 EIP-3009 payment payload.",
+                            "description": "Base64-encoded x402 v2 Base/Solana USDC payment payload.",
+                            "schema": {"type": "string"},
+                        },
+                        {
+                            "name": "X-Blind-x402-Token",
+                            "in": "header",
+                            "required": False,
+                            "description": "Unlinkable RFC 9474/9578 Blind-x402 token ($0.025 pack) for zero-linkage settlement.",
+                            "schema": {"type": "string"},
+                        },
+                        {
+                            "name": "X-Cleanroom-Sandbox",
+                            "in": "header",
+                            "required": False,
+                            "description": "Set 'true' on deterministic Cleanroom tools for keyless free preview (10 calls/day/IP, <=2KB).",
+                            "schema": {"type": "string", "enum": ["true"]},
+                        },
+                        {
+                            "name": "X-Swarm-Prev-Receipt",
+                            "in": "header",
+                            "required": False,
+                            "description": "Optional prior X-Swarm-Audit-Receipt JWS or SHA-256 hex digest for EU AI Act Art. 12 hash-chaining.",
                             "schema": {"type": "string"},
                         },
                         {
@@ -2547,12 +2630,16 @@ def create_app(
                     },
                     "responses": {
                         "200": {
-                            "description": "Deterministic verification PASSED and x402 payment settled.",
+                            "description": "Deterministic verification PASSED and settlement (or free sandbox) succeeded.",
                             "headers": {
                                 "PAYMENT-RESPONSE": {
                                     "description": "Base64-encoded x402 v2 settlement receipt.",
                                     "schema": {"type": "string"},
-                                }
+                                },
+                                "X-Swarm-Audit-Receipt": {
+                                    "description": "Offline-verifiable ES256 JWS (RFC 8785 JCS) execution & zero-retention audit receipt.",
+                                    "schema": {"type": "string"},
+                                },
                             },
                             "content": {
                                 "application/json": {
@@ -2580,7 +2667,7 @@ def create_app(
                             },
                         },
                         "402": {
-                            "description": "Payment Required. Inspect PAYMENT-REQUIRED header for x402 v2 challenge.",
+                            "description": "Payment Required. Inspect PAYMENT-REQUIRED header (and extensions.cleanroomAccess for free sandbox / Blind-x402).",
                             "headers": {
                                 "PAYMENT-REQUIRED": {
                                     "description": "Base64-encoded x402 v2 payment challenge.",
@@ -2590,24 +2677,57 @@ def create_app(
                             "content": {"application/json": {"schema": {"type": "object"}}},
                         },
                         "422": {
-                            "description": "Deterministic verification FAILED. 0 atomic USDC debited (PAYMENT-RESPONSE omitted).",
+                            "description": "Deterministic verification FAILED. 0 atomic USDC debited (Zero-Debit-on-Failure).",
                             "content": {"application/json": {"schema": error_422_schema}},
                         },
                     },
                 },
             }
+        paths["/api/v1/blind/mint"] = {
+            "get": {
+                "operationId": "blind_x402_mint_info",
+                "summary": "Discover Blind-x402 (RFC 9474) token buckets and pricing",
+                "responses": {"200": {"description": "Blind-x402 bucket discovery JSON."}},
+            },
+            "post": {
+                "operationId": "blind_x402_mint",
+                "summary": "Mint unlinkable Blind-x402 privacy tokens via Base/Solana USDC",
+                "responses": {
+                    "200": {"description": "RFC 9474 blind signatures returned."},
+                    "402": {"description": "x402 v2 payment challenge for selected bucket."},
+                },
+            },
+        }
+        paths["/api/v1/blind/mint/fiat-checkout"] = {
+            "post": {
+                "operationId": "blind_x402_fiat_checkout",
+                "summary": "Create a Stripe Checkout session ($1/$5/$25) for Blind-x402 privacy token packs",
+                "responses": {"200": {"description": "Stripe Checkout session_id and checkout_url."}},
+            }
+        }
+        paths["/api/v1/blind/mint/fiat-redeem"] = {
+            "post": {
+                "operationId": "blind_x402_fiat_redeem",
+                "summary": "Redeem a paid Stripe Checkout session for unlinkable RFC 9474 blind signatures (single-use)",
+                "responses": {
+                    "200": {"description": "RFC 9474 blind signatures returned."},
+                    "409": {"description": "Stripe session already redeemed."},
+                },
+            }
+        }
         return JSONResponse(
             {
                 "openapi": "3.1.0",
                 "info": {
-                    "title": "x402-extract-mcp — Live Base On-Chain, Crypto, Search & Deterministic AI Micro-Services",
-                    "version": "1.1.0",
+                    "title": "ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse",
+                    "version": "2.1.1",
                     "description": (
-                        "Pay-per-verified-call Base Mainnet on-chain wallet/USDC/bytecode intelligence, "
-                        "cross-source crypto & DeFi TVL market briefs, x402 endpoint security auditing, "
-                        "multi-source web/GitHub/HN/arXiv research search, structured HTML/table extraction, "
-                        "Draft 2020-12 JSON Schema validation, checkout guardrails, and prompt-injection firewall "
-                        f"on {net_label} via x402 v2. Zero-Debit-on-Failure: /settle runs ONLY when verification PASSES."
+                        "Deterministic zero-retention Privacy Cleanroom (PII & Prompt Firewall, HIPAA Safe Harbor, "
+                        "DevSecOps Secret Scanner, Financial Policy Guardrail, Legal Contract Risk Audit, and "
+                        "EU AI Act Art. 12 Evidence Packs) plus Five-Attack x402 security auditing, Base/Solana "
+                        "on-chain intel, and structured JSON guardrails. Supports keyless sandbox preview "
+                        "(X-Cleanroom-Sandbox: true), unlinkable Blind-x402 (RFC 9474/9578) packs via Stripe Card "
+                        f"or Base/Solana USDC, XChaCha20-Poly1305 E2E encryption, and hash-chained ES256 audit receipts on {net_label}."
                     ),
                 },
                 "servers": [{"url": base, "description": f"{net_label} Server"}],
@@ -2624,6 +2744,9 @@ def create_app(
                     "facilitatorUrl": active_x402.facilitator_url,
                     "mcpEndpoint": f"{base}{active_x402.mcp_path}",
                     "a2aEndpoint": f"{base}/a2a",
+                    "blindX402Discovery": f"{base}/.well-known/blind-x402.json",
+                    "ucpManifest": f"{base}/.well-known/ucp",
+                    "erc8004Manifest": f"{base}/.well-known/erc-8004.json",
                     "auditReceipt": _build_audit_receipt_metadata(base),
                 },
                 "paths": paths,
@@ -2633,45 +2756,57 @@ def create_app(
     async def llms_txt(_request: Request) -> PlainTextResponse:
         base = active_x402.public_base_url
         net_label = _network_display_label(active_x402.network)
-        active_specs = active_registry.list_active()
+        ordered_specs = sorted(
+            active_registry.list_active(),
+            key=lambda s: (0 if s.category == "privacy-cleanroom" else 1),
+        )
         lines = [
-            "# x402-extract-mcp (ai-agentz.com)",
+            "# ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse",
             "",
-            f"> Deterministic Draft 2020-12 JSON extraction, validation, checkout guardrails, prompt-injection firewall, consensus reconciliation, and fact-preserving compression API & MCP server paid per verified call via x402 v2 USDC on {net_label}.",
+            f"> Deterministic zero-retention PII/HIPAA/Secrets/Finance/Contract Privacy Cleanroom, EU AI Act Art. 12 hash-chained ES256 audit receipts, Five-Attack x402 security auditing, and live Base/Solana/web intelligence across {len(ordered_specs)} MCP & REST tools on {net_label}.",
             "",
-            "## Payment & Settlement Guarantee",
-            f"- Protocol: x402 v2 (exact EIP-3009 USDC) on `{active_x402.network}`"
-            + (f" + Solana USDC (`{active_x402.solana_network}`)" if active_x402.solana_ready else ""),
-            f"- Asset Contract: `{active_x402.asset}`",
-            f"- Pay-To Address: `{active_x402.pay_to}`",
-            f"- Facilitator: `{active_x402.facilitator_url}`",
-            "- Settlement Policy: **Zero-Debit-on-Failure** — `/verify` runs before compute; `/settle` runs strictly AFTER deterministic verification passes (`verified: true`). Failed calls return HTTP 422 (REST) or `isError: true` (MCP) with `0` atomic USDC debited.",
-            f"- Cryptographic Audit Receipt: Every paid PASS response attaches `X-Swarm-Audit-Receipt` (compact ES256 JWS over RFC 8785 canonical JSON with `schema_sha256`, `input_sha256`, `output_sha256`, `policy_verdict`, `zero_retention`, and `tx_hash`), verifiable offline via {base}/.well-known/agent-card.json",
-            f"- Programmatic Referral Rebate: `{active_x402.referrer_bps / 100:.1f}%` USDC rebate via `X-X402-Referrer` header or `referrer_wallet` body field.",
+            "## Instant Keyless Free Sandbox (No Wallet or API Key Required)",
+            "- Send `X-Cleanroom-Sandbox: true` on any of the 5 core Cleanroom tools (10 free calls/day/IP, <=2KB) and receive a real signed ES256 `X-Swarm-Audit-Receipt`.",
+            f"- Interactive Browser Playground + 1-Click Card Checkout ($1 / $5 / $25 packs): {base}/",
             "",
-            "## Machine-Readable Discovery",
-            f"- x402 Domain Discovery: {base}/.well-known/x402",
-            f"- x402 Full Manifest (MCP+REST): {base}/.well-known/x402.json",
-            f"- OpenAPI 3.1 Spec: {base}/openapi.json",
-            f"- REST Catalog: {base}/api/v1",
-            f"- Stateless MCP Endpoint: {base}{active_x402.mcp_path}",
-            f"- A2A Signed Agent Card: {base}/.well-known/agent.json",
-            f"- Agents Manifest: {base}/agents.json",
-            f"- Health & Status: {base}/health",
-            "",
-            "## Quickstart (@x402/fetch)",
+            "## 3-Line Python & TypeScript SDKs (Zero-Retention + XChaCha20-Poly1305 E2E + ES256 Receipt Chaining)",
+            "```python",
+            "from ai_agentz_cleanroom import CleanroomGuard",
+            f'guard = CleanroomGuard(base_url="{base}", mode="sandbox")  # or CleanroomGuard.from_token_file("ai-agentz-blind-tokens-bucket_1.json")',
+            'res = guard.scrub_pii("Contact alice@acme.io, SSN 123-45-6789")',
+            'assert res.receipt_verified and "[REDACTED:SSN]" in res.data["redacted_text"]',
+            "```",
+            "```bash",
+            f'curl -i -X POST {base}/api/v1/x402_cleanroom_pii_firewall -H "Content-Type: application/json" -H "X-Cleanroom-Sandbox: true" -d \'{{"text":"Contact alice@acme.io, SSN 123-45-6789"}}\'',
+            "```",
             "```ts",
             'import { wrapFetchWithPayment } from "@x402/fetch";',
             "const fetchWithPay = wrapFetchWithPayment(fetch, signer);",
-            f'const res = await fetchWithPay("{base}/api/v1/validate_json_schema", {{',
-            '  method: "POST", headers: { "Content-Type": "application/json" },',
-            '  body: JSON.stringify({ payload: { order_id: "ORD-1", amount: 25 }, json_schema: { type: "object", required: ["order_id", "amount"] } }),',
-            "});",
+            f'const res = await fetchWithPay("{base}/api/v1/x402_cleanroom_pii_firewall", {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ text: "Contact alice@acme.io" }}) }});',
             "```",
             "",
-            f"## Endpoints ({len(active_specs)} Active Tools — REST POST & MCP)",
+            "## Payment Rails & Zero-Debit Guarantee",
+            f"- x402 v2 Exact USDC: `{active_x402.network}`"
+            + (f" + Solana Mainnet USDC (`{active_x402.solana_network}`)" if active_x402.solana_ready else ""),
+            f"- Unlinkable Blind-x402 (RFC 9474/9578): `$1` (40 tokens), `$5` (200 tokens), `$25` (1,000 tokens) via Stripe Card (`POST {base}/api/v1/blind/mint/fiat-checkout`) or Base/Solana USDC (`POST {base}/api/v1/blind/mint`).",
+            f"- Pay-To Address (Base): `{active_x402.pay_to}`",
+            "- Settlement Policy: **Zero-Debit-on-Failure** — `/verify` runs before compute; `/settle` runs strictly AFTER deterministic verification passes (`verified: true`).",
+            f"- Hash-Chained Audit Receipts: Every PASS attaches `X-Swarm-Audit-Receipt` (ES256 JWS over RFC 8785 JCS); pass `X-Swarm-Prev-Receipt` to chain calls into Tool #23 `x402_compliance_evidence_pack`. Offline JWKS: {base}/.well-known/agent-card.json",
+            "",
+            "## Machine-Readable Discovery",
+            f"- Interactive Playground & Card Packs: {base}/",
+            f"- Universal Commerce Protocol (UCP + AP2): {base}/.well-known/ucp",
+            f"- ERC-8004 On-Chain Identity: {base}/.well-known/erc-8004.json",
+            f"- Blind-x402 + XChaCha20 Discovery: {base}/.well-known/blind-x402.json",
+            f"- x402 Domain Discovery: {base}/.well-known/x402",
+            f"- x402 Full Manifest (MCP+REST): {base}/.well-known/x402.json",
+            f"- OpenAPI 3.1 Spec: {base}/openapi.json",
+            f"- Stateless MCP Endpoint: {base}{active_x402.mcp_path}",
+            f"- A2A Signed Agent Card: {base}/.well-known/agent-card.json",
+            "",
+            f"## Endpoints ({len(ordered_specs)} Active Tools — Privacy Cleanroom First, REST POST & MCP)",
         ]
-        for spec in active_specs:
+        for spec in ordered_specs:
             lines.append(
                 f"- POST {base}/api/v1/{spec.tool_name} (MCP: `{spec.tool_name}`) — "
                 f"${spec.price_atomic_usdc / 1_000_000:.4f} USDC ({spec.price_atomic_usdc} atomic): {spec.description}"
@@ -2838,6 +2973,31 @@ def create_app(
                 {"path": "$.verified", "equals": True},
                 {"path": "$.data.query", "equals": "JSON Schema specification"},
             ],
+            "x402_cleanroom_pii_firewall": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.zero_retention", "equals": True},
+                {"path": "$.data.redacted_count", "equals": 2},
+            ],
+            "x402_private_financial_guardrail": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.zero_retention", "equals": True},
+                {"path": "$.data.approved", "equals": True},
+            ],
+            "x402_cleanroom_hipaa_phi_scrubber": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.zero_retention", "equals": True},
+                {"path": "$.data.hipaa_safe_harbor_ready", "equals": True},
+            ],
+            "x402_cleanroom_secret_scanner": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.zero_retention", "equals": True},
+                {"path": "$.data.safe_to_commit", "equals": False},
+            ],
+            "x402_cleanroom_contract_risk_audit": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.zero_retention", "equals": True},
+                {"path": "$.data.risk_level", "equals": "CRITICAL"},
+            ],
         }
 
         tests_map: dict[str, list[dict[str, Any]]] = {}
@@ -2865,16 +3025,20 @@ def create_app(
     async def mcp_server_card(_request: Request) -> JSONResponse:
         """Standard MCP Server Card (`/.well-known/mcp.json` & `/.well-known/mcp/server-card.json`)."""
         base = active_x402.public_base_url
-        active_specs = active_registry.list_active()
+        active_specs = sorted(
+            active_registry.list_active(),
+            key=lambda s: (0 if s.category == "privacy-cleanroom" else 1),
+        )
         return JSONResponse(
             {
                 "name": "com.ai-agentz/x402-extract-mcp",
-                "title": "x402-extract-mcp — Base On-Chain, Crypto, Search & Deterministic Guardrails",
-                "version": "1.1.0",
+                "title": "ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse",
+                "version": "2.1.1",
                 "description": (
-                    "16 x402 v2 Base Mainnet USDC MCP & REST micro-services: Base on-chain intel, "
-                    "crypto & DeFi TVL briefs, x402 endpoint security audit, multi-source web/code/academic search, "
-                    "structured HTML/table extraction, JSON Schema validation, checkout guardrails, and prompt-injection firewall."
+                    f"{len(active_specs)} x402 v2 Base & Solana Mainnet USDC MCP & REST tools: zero-retention "
+                    "PII/HIPAA/Secrets/Finance/Contract Privacy Cleanroom, EU AI Act Art. 12 hash-chained ES256 "
+                    "audit receipts, Blind-x402 (RFC 9474) + Stripe card packs, Five-Attack x402 security audit, "
+                    "and keyless free sandbox preview (X-Cleanroom-Sandbox: true)."
                 ),
                 "homepage": base,
                 "repository": "https://github.com/grainbelter/grainbelter-x402-extract-mcp",
@@ -2969,7 +3133,10 @@ def create_app(
     async def landing_page(_request: Request) -> HTMLResponse:
         base = active_x402.public_base_url
         net_label = _network_display_label(active_x402.network)
-        active_specs = active_registry.list_active()
+        active_specs = sorted(
+            active_registry.list_active(),
+            key=lambda s: (0 if s.category == "privacy-cleanroom" else 1),
+        )
         rows = "".join(
             "<tr>"
             f"<td><code>POST /api/v1/{_html_escape(spec.tool_name)}</code></td>"
@@ -2981,7 +3148,7 @@ def create_app(
         )
         sdk_example = (
             "from ai_agentz_cleanroom import CleanroomGuard\n"
-            f'guard = CleanroomGuard(base_url="{base}", mode="sandbox")  # or mode="blind", blind_tokens=[...]\n'
+            f'guard = CleanroomGuard(base_url="{base}", mode="sandbox")  # or CleanroomGuard.from_token_file("ai-agentz-blind-tokens-bucket_1.json")\n'
             'res = guard.scrub_pii("Contact alice@acme.io, SSN 123-45-6789")\n'
             'assert res.receipt_verified and "[REDACTED:SSN]" in res.data["redacted_text"]'
         )
@@ -2994,12 +3161,12 @@ def create_app(
         ts_example = (
             'import { wrapFetchWithPayment } from "@x402/fetch";\n'
             "const fetchWithPay = wrapFetchWithPayment(fetch, walletSigner);\n"
-            f'const res = await fetchWithPay("{base}/api/v1/firewall_payload", {{\n'
+            f'const res = await fetchWithPay("{base}/api/v1/x402_cleanroom_pii_firewall", {{\n'
             '  method: "POST",\n'
             '  headers: { "Content-Type": "application/json" },\n'
-            '  body: JSON.stringify({ payload: { title: "Q4 Report" }, json_schema: { type: "object", required: ["title"] } }),\n'
+            '  body: JSON.stringify({ text: "Contact alice@acme.io or 415-555-0199", redact_mode: "mask" }),\n'
             "});\n"
-            "console.log(await res.json()); // HTTP 200 + PAYMENT-RESPONSE, or HTTP 422 (0 USDC debited)"
+            "console.log(await res.json()); // HTTP 200 + PAYMENT-RESPONSE + X-Swarm-Audit-Receipt (0 USDC on 422)"
         )
         mcp_example = json.dumps(
             {
@@ -3119,9 +3286,10 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
   <p class="muted" style="margin-top:0">Test our live zero-retention cleanroom tools right in your browser (up to 10 free calls/day/IP, no wallet required). Each run returns a live ES256 <code>X-Swarm-Audit-Receipt</code> that your browser cryptographically verifies offline via WebCrypto and hash-chains via <code>X-Swarm-Prev-Receipt</code>.</p>
   <div class="pg-tabs">
     <button type="button" class="pg-tab active" data-cleanroom-tool="x402_cleanroom_pii_firewall">PII &amp; Prompt Firewall</button>
-    <button type="button" class="pg-tab" data-cleanroom-tool="x402_cleanroom_hipaa_phi_scrubber">HIPAA Safe Harbor (12 Classes)</button>
+    <button type="button" class="pg-tab" data-cleanroom-tool="x402_cleanroom_hipaa_phi_scrubber">HIPAA Safe Harbor (12 Classes + 90+)</button>
     <button type="button" class="pg-tab" data-cleanroom-tool="x402_cleanroom_secret_scanner">DevSecOps Secret Scanner</button>
     <button type="button" class="pg-tab" data-cleanroom-tool="x402_cleanroom_contract_risk_audit">Legal Contract Risk Audit</button>
+    <button type="button" class="pg-tab" data-cleanroom-tool="x402_private_financial_guardrail">Financial Policy Guardrail</button>
   </div>
   <div class="pg-grid">
     <div>
@@ -3139,6 +3307,7 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
         <span id="pg-receipt-badge" class="badge ok"></span>
         <pre id="pg-receipt-json" style="max-height:185px"></pre>
       </div>
+      <button type="button" id="pg-upgrade-cta" class="btn violet" style="display:none;margin-top:10px">Unlock 40 Unlimited Production Calls ($1 Card Pack) &rarr;</button>
     </div>
   </div>
 </section>

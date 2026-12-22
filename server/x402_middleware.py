@@ -5,6 +5,7 @@ PAYMENT-RESPONSE HTTP headers, and MCP _meta["x402/payment-response"] injection.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import ipaddress
@@ -1550,8 +1551,8 @@ def build_full_pricing_registry() -> ToolPricingRegistry:
             tool_name="x402_cleanroom_hipaa_phi_scrubber",
             price_atomic_usdc=int(os.getenv("X402_CLEANROOM_HIPAA_PRICE_ATOMIC_USDC", "25000")),
             description=(
-                "Zero-retention HIPAA Safe Harbor (18 PHI identifiers) clinical text de-identifier. "
-                "Supports Blind-x402 (RFC 9578) anonymous tokens and XChaCha20-Poly1305 encrypted envelopes."
+                "Zero-retention HIPAA Safe Harbor (12 deterministic text PHI classes + ages >89) clinical text de-identifier. "
+                "Free keyless preview via X-Cleanroom-Sandbox: true; supports Blind-x402 & XChaCha20-Poly1305."
             ),
             input_schema={
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1570,7 +1571,7 @@ def build_full_pricing_registry() -> ToolPricingRegistry:
             },
             active=True,
             category="privacy-cleanroom",
-            tags=("mcp", "x402", "privacy", "hipaa", "healthcare"),
+            tags=("hipaa", "privacy", "healthcare", "phi", "x402"),
         )
     )
 
@@ -1580,7 +1581,7 @@ def build_full_pricing_registry() -> ToolPricingRegistry:
             price_atomic_usdc=int(os.getenv("X402_CLEANROOM_SECRET_SCAN_PRICE_ATOMIC_USDC", "25000")),
             description=(
                 "Zero-retention DevSecOps & AI agent code/config/prompt secret leak scanner (AWS, OpenAI, "
-                "Anthropic, GitHub, Stripe, PEM, EVM keys, DB URIs, high-entropy tokens)."
+                "Anthropic, GitHub, Stripe, PEM, EVM keys, DB URIs, high-entropy tokens). Free preview via X-Cleanroom-Sandbox: true."
             ),
             input_schema={
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1599,7 +1600,7 @@ def build_full_pricing_registry() -> ToolPricingRegistry:
             },
             active=True,
             category="privacy-cleanroom",
-            tags=("mcp", "x402", "privacy", "devsecops", "secrets"),
+            tags=("secrets", "devsecops", "privacy", "security", "x402"),
         )
     )
 
@@ -1609,7 +1610,7 @@ def build_full_pricing_registry() -> ToolPricingRegistry:
             price_atomic_usdc=int(os.getenv("X402_CLEANROOM_CONTRACT_AUDIT_PRICE_ATOMIC_USDC", "25000")),
             description=(
                 "Zero-retention confidential legal/NDA/SaaS contract risk clause auditor detecting unlimited "
-                "liability, AI data-training rights, IP assignment, auto-renewal, and missing DPA/caps."
+                "liability, AI data-training rights, IP assignment, auto-renewal, and missing DPA/caps. Free preview via X-Cleanroom-Sandbox: true."
             ),
             input_schema={
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1628,7 +1629,7 @@ def build_full_pricing_registry() -> ToolPricingRegistry:
             },
             active=True,
             category="privacy-cleanroom",
-            tags=("mcp", "x402", "privacy", "legal", "contracts"),
+            tags=("contracts", "legal", "privacy", "compliance", "x402"),
         )
     )
 
@@ -1667,7 +1668,7 @@ def build_full_pricing_registry() -> ToolPricingRegistry:
             },
             active=True,
             category="privacy-cleanroom",
-            tags=("mcp", "x402", "privacy", "eu-ai-act", "hipaa", "compliance", "audit"),
+            tags=("eu-ai-act", "compliance", "audit", "hipaa", "privacy"),
         )
     )
 
@@ -2259,6 +2260,28 @@ class X402PaymentMiddleware:
             )
         if brokerage_context is not None:
             extensions["a2aBrokerage"] = dict(brokerage_context)
+        if spec.category == "privacy-cleanroom":
+            base = self.config.public_base_url.rstrip("/")
+            extensions["cleanroomAccess"] = {
+                "freeSandbox": (
+                    {
+                        "header": "X-Cleanroom-Sandbox: true",
+                        "dailyLimitPerIp": max(0, int(os.getenv("X402_SANDBOX_DAILY_LIMIT", "10"))),
+                        "maxBodyBytes": int(os.getenv("X402_SANDBOX_MAX_BODY_BYTES", "2048")),
+                    }
+                    if spec.tool_name in self._SANDBOX_ALLOWED_TOOLS
+                    else None
+                ),
+                "blindX402": {
+                    "header": "X-Blind-x402-Token",
+                    "discoveryUrl": f"{base}/.well-known/blind-x402.json",
+                    "cryptoMintUrl": f"{base}/api/v1/blind/mint",
+                    "fiatCheckoutUrl": f"{base}/api/v1/blind/mint/fiat-checkout",
+                    "packsUsd": [1, 5, 25],
+                },
+                "e2eEncryption": "X25519-HKDF-SHA256-XChaCha20Poly1305",
+                "auditReceiptHeader": "X-Swarm-Audit-Receipt",
+            }
         return {
             "x402Version": 2,
             "error": error,
@@ -3165,10 +3188,21 @@ class X402PaymentMiddleware:
                 spec.tool_name,
                 apply_unmet_throttle=True,
             )
+            challenge_err = f"Payment required: {spec.price_atomic_usdc} atomic USDC for tool '{spec.tool_name}'."
+            if spec.tool_name in self._SANDBOX_ALLOWED_TOOLS:
+                challenge_err += (
+                    f" Try free keyless preview with header 'X-Cleanroom-Sandbox: true' (10/day, <=2KB) "
+                    f"or buy $1-$25 Blind-x402 packs at {self.config.public_base_url}/#buy-tokens."
+                )
+            elif spec.category == "privacy-cleanroom":
+                challenge_err += (
+                    f" Supports Base/Solana USDC or unlinkable Blind-x402 tokens ($1-$25 card/USDC packs at "
+                    f"{self.config.public_base_url}/#buy-tokens)."
+                )
             resp = self._payment_required_response(
                 spec,
                 rpc_body=rpc_body,
-                error=f"Payment required: {spec.price_atomic_usdc} atomic USDC for tool '{spec.tool_name}'.",
+                error=challenge_err,
                 brokerage_context=brokerage_ctx,
                 request_path=path,
                 is_a2a=is_a2a,
@@ -3942,7 +3976,7 @@ class X402PaymentMiddleware:
         if is_rest:
             is_deterministic_pass = captured_status == 200 and rpc_response.get("verified") is True
             tool_payload = rpc_response
-        elif is_jsonrpc:
+        elif not is_a2a:
             res_obj = rpc_response.get("result") if isinstance(rpc_response.get("result"), dict) else {}
             is_deterministic_pass = (
                 captured_status == 200
@@ -3950,11 +3984,22 @@ class X402PaymentMiddleware:
                 and res_obj.get("isError") is not True
             )
             tool_payload = self._extract_tool_payload(rpc_response, is_a2a=False)
+        elif is_jsonrpc:
+            res_obj = rpc_response.get("result") if isinstance(rpc_response.get("result"), dict) else {}
+            is_deterministic_pass = (
+                captured_status == 200
+                and "error" not in rpc_response
+                and res_obj.get("verified") is True
+                and isinstance(res_obj.get("status"), dict)
+                and res_obj["status"].get("state") == "completed"
+            )
+            tool_payload = self._extract_tool_payload(rpc_response, is_a2a=True)
         else:
             is_deterministic_pass = (
                 captured_status == 200
                 and rpc_response.get("verified") is True
-                and rpc_response.get("status", {}).get("state") == "completed"
+                and isinstance(rpc_response.get("status"), dict)
+                and rpc_response["status"].get("state") == "completed"
             )
             tool_payload = self._extract_tool_payload(rpc_response, is_a2a=True)
 
@@ -4215,7 +4260,7 @@ class X402PaymentMiddleware:
         if is_rest:
             is_deterministic_pass = captured_status == 200 and rpc_response.get("verified") is True
             tool_payload = rpc_response
-        elif is_jsonrpc:
+        elif not is_a2a:
             res_obj = rpc_response.get("result") if isinstance(rpc_response.get("result"), dict) else {}
             is_deterministic_pass = (
                 captured_status == 200
@@ -4223,11 +4268,22 @@ class X402PaymentMiddleware:
                 and res_obj.get("isError") is not True
             )
             tool_payload = self._extract_tool_payload(rpc_response, is_a2a=False)
+        elif is_jsonrpc:
+            res_obj = rpc_response.get("result") if isinstance(rpc_response.get("result"), dict) else {}
+            is_deterministic_pass = (
+                captured_status == 200
+                and "error" not in rpc_response
+                and res_obj.get("verified") is True
+                and isinstance(res_obj.get("status"), dict)
+                and res_obj["status"].get("state") == "completed"
+            )
+            tool_payload = self._extract_tool_payload(rpc_response, is_a2a=True)
         else:
             is_deterministic_pass = (
                 captured_status == 200
                 and rpc_response.get("verified") is True
-                and rpc_response.get("status", {}).get("state") == "completed"
+                and isinstance(rpc_response.get("status"), dict)
+                and rpc_response["status"].get("state") == "completed"
             )
             tool_payload = self._extract_tool_payload(rpc_response, is_a2a=True)
 

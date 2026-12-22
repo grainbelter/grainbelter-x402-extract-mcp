@@ -510,6 +510,34 @@ export class CleanroomGuard {
     | ((toolName: string, payload: Record<string, unknown>) => string | Promise<string>);
   private readonly fetchImpl: typeof globalThis.fetch;
 
+  static async fromTokenFile(
+    filePath: string,
+    options: Omit<CleanroomGuardOptions, "mode" | "blindTokens"> = {},
+  ): Promise<CleanroomGuard> {
+    const { readFileSync } = await import("node:fs");
+    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as
+      | string[]
+      | { issuer?: string; tokens?: string[] };
+    let tokens: string[];
+    let inferredBase = "https://ai-agentz.com";
+    if (Array.isArray(parsed)) {
+      tokens = parsed.filter((t): t is string => typeof t === "string" && t.trim().length > 0);
+    } else if (parsed && typeof parsed === "object" && Array.isArray(parsed.tokens)) {
+      tokens = parsed.tokens.filter((t): t is string => typeof t === "string" && t.trim().length > 0);
+      if (typeof parsed.issuer === "string" && parsed.issuer.trim()) {
+        inferredBase = parsed.issuer.trim();
+      }
+    } else {
+      throw new Error("Token file must be a JSON array of Blind-x402 tokens or an object with a 'tokens' array.");
+    }
+    return new CleanroomGuard({
+      ...options,
+      baseUrl: options.baseUrl ?? inferredBase,
+      mode: "blind",
+      blindTokens: tokens,
+    });
+  }
+
   constructor(options: CleanroomGuardOptions = {}) {
     this.baseUrl = (options.baseUrl ?? "https://ai-agentz.com").replace(/\/+$/, "");
     this.mode = options.mode ?? "sandbox";
@@ -518,6 +546,10 @@ export class CleanroomGuard {
     this.encrypt = options.encrypt ?? true;
     this.verifyReceipts = options.verifyReceipts ?? true;
     this.fetchImpl = options.fetch ?? globalThis.fetch;
+  }
+
+  get remainingBlindTokens(): string[] {
+    return [...this.blindTokens];
   }
 
   async discover(force = false): Promise<DiscoveryResult> {

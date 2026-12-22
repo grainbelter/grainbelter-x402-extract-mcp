@@ -1175,6 +1175,26 @@ class SwarmLedger:
                 (now, auth_key.strip()),
             )
 
+    def complete_settlement_authorization(
+        self,
+        *,
+        auth_key: str,
+        tx_hash: str,
+        receipt_json: str,
+        timestamp: int | None = None,
+    ) -> None:
+        """Mark a pending settlement authorization as settled with its final tx_hash & receipt JSON."""
+        now = timestamp if timestamp is not None else int(time.time())
+        with self._write_tx() as conn:
+            conn.execute(
+                """
+                UPDATE settlement_authorizations
+                SET status = 'settled', tx_hash = ?, receipt_json = ?, updated_at = ?
+                WHERE auth_key = ?
+                """,
+                (tx_hash, receipt_json, now, auth_key.strip()),
+            )
+
     def get_settlement_authorization(self, auth_key: str) -> dict[str, Any] | None:
         with self._read_conn() as conn:
             row = conn.execute(

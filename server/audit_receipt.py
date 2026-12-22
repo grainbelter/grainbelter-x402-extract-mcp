@@ -147,21 +147,29 @@ def verify_audit_receipt(
         return False, None, "Payload is not RFC 8785 canonical JSON."
 
     kid = header.get("kid")
+    if not isinstance(kid, str) or not kid.strip():
+        return False, None, "JWS header missing non-empty string 'kid'."
     resolved_pub = public_key
     if resolved_pub is None:
-        if public_jwk is not None:
-            resolved_pub = jwk_to_public_key(public_jwk)
-        elif jwks is not None:
-            keys = jwks.get("keys") if isinstance(jwks, dict) else []
-            matching = [
-                k for k in (keys or [])
-                if isinstance(k, dict) and (not kid or k.get("kid") == kid)
-            ]
-            if not matching:
-                return False, None, f"No matching JWK in JWKS for kid='{kid}'."
-            resolved_pub = jwk_to_public_key(matching[0])
-        else:
-            return False, None, "A public_key, public_jwk, or jwks must be provided."
+        try:
+            if public_jwk is not None:
+                resolved_pub = jwk_to_public_key(public_jwk)
+            elif jwks is not None:
+                keys = jwks.get("keys") if isinstance(jwks, dict) else []
+                matching = [
+                    k for k in (keys or [])
+                    if isinstance(k, dict)
+                    and k.get("kty") == "EC"
+                    and k.get("crv") == "P-256"
+                    and k.get("kid") == kid
+                ]
+                if not matching:
+                    return False, None, f"No matching EC P-256 JWK in JWKS for kid='{kid}'."
+                resolved_pub = jwk_to_public_key(matching[0])
+            else:
+                return False, None, "A public_key, public_jwk, or jwks must be provided."
+        except Exception as exc:
+            return False, None, f"Invalid EC P-256 JWK: {exc}"
 
     signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
     try:

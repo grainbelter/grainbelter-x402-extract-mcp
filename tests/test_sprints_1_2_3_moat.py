@@ -558,3 +558,152 @@ def test_triad_v21_adversarial_security_regressions(
         assert "92" not in hipaa.data["deidentified_text"]
         assert "90+" in hipaa.data["deidentified_text"]
 
+
+def test_triad_v211_reliability_security_and_conversion_upgrades(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Patches #1-#5 from Triad v2.1.1 Turbo critique (NameError fixes, crypto, 402 hints, discovery, SDK)."""
+    import asyncio
+    import sys
+
+    sdk_py_dir = str(Path(__file__).resolve().parents[1] / "sdk" / "python")
+    if sdk_py_dir not in sys.path:
+        sys.path.insert(0, sdk_py_dir)
+    from ai_agentz_cleanroom import CleanroomGuard
+    from server.audit_receipt import verify_audit_receipt
+    from swarm.sentinel_24x7 import Sentinel24x7
+
+    def _stripe_missing_status(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/cs_missing_status_123"):
+            return httpx.Response(
+                200,
+                json={
+                    "id": "cs_missing_status_123",
+                    "currency": "usd",
+                    "payment_status": "paid",
+                    "amount_total": 100,
+                    "metadata": {"bucket_id": "bucket_1"},
+                },
+            )
+        return httpx.Response(404, json={"error": "not found"})
+
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_mock_key")
+    monkeypatch.setenv("COLAB_SENTINEL_TOKEN", "colab_test_secret_token_1234567890")
+    monkeypatch.setattr(Sentinel24x7, "_try_send_alert_email", lambda self, urgent, scan_summary=None: {"sent": True})
+
+    stripe_mock = httpx.AsyncClient(transport=httpx.MockTransport(_stripe_missing_status))
+    app, ledger = _make_app(tmp_path, monkeypatch, fetch_client=stripe_mock)
+
+    with TestClient(app) as client:
+        # 1a. Patch #1 (missing import time): Urgent Colab CRITICAL alert with send_email=True succeeds (201, no 500)
+        r_colab = client.post(
+            "/api/operator/sentinel/ingest",
+            headers={"Authorization": "Bearer colab_test_secret_token_1234567890"},
+            json={
+                "send_email": True,
+                "heartbeat": {"runtime_tier": "colab-cpu", "external_latency_ms": "not_a_float", "checks_completed": 1},
+                "events": [
+                    {
+                        "fingerprint": "colab_test_urgent_1",
+                        "kind": "PROBLEM",
+                        "severity": "CRITICAL",
+                        "title": "Test Urgent Alert",
+                        "evidence": "Testing time.monotonic import & email throttle",
+                    }
+                ],
+            },
+        )
+        assert r_colab.status_code == 201, r_colab.text
+        assert r_colab.json()["accepted"] is True
+
+        # 1b. Patch #1 (missing import asyncio): demand signal persists in non-pytest async branch
+        mw = app
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+
+        async def _run_prod_branch() -> None:
+            await mw._record_demand_signal_safe(
+                {"headers": [(b"user-agent", b"real-agent/1.0")], "client": ("203.0.113.55", 12345)},
+                "rest_402_challenge",
+                "x402_cleanroom_pii_firewall",
+            )
+            if mw._bg_tasks:
+                await asyncio.gather(*list(mw._bg_tasks))
+
+        asyncio.run(_run_prod_branch())
+        sigs = ledger.list_demand_signals(limit=10)
+        assert any(s.channel == "rest_402_challenge" and s.target_name == "x402_cleanroom_pii_firewall" for s in sigs)
+
+        # 2. Patch #2: Stripe fiat-redeem fails closed on missing status/mode; malformed JWK never throws ValueError
+        disc = client.get("/.well-known/blind-x402.json").json()
+        pub_n, pub_e, _kid = jwk_to_blind_public_numbers(disc["jwks"]["keys"][0])
+        bm, _inv = client_blind_message(secrets.token_bytes(32), pub_n=pub_n, pub_e=pub_e)
+        bm_b64 = base64.urlsafe_b64encode(bm).rstrip(b"=").decode("ascii")
+        r_miss = client.post(
+            "/api/v1/blind/mint/fiat-redeem",
+            json={"session_id": "cs_missing_status_123", "bucket_id": "bucket_1", "blinded_messages": [bm_b64]},
+        )
+        assert r_miss.status_code == 402
+        assert "not complete" in r_miss.json()["error"].lower()
+
+        bad_hdr = base64.urlsafe_b64encode(json.dumps({"alg": "ES256", "typ": "x402-audit+jwt", "jcs": "RFC8785"}).encode()).rstrip(b"=").decode()
+        bad_pay = base64.urlsafe_b64encode(json.dumps({"a": 1}, separators=(",", ":")).encode()).rstrip(b"=").decode()
+        ok_nokid, _, msg_nokid = verify_audit_receipt(f"{bad_hdr}.{bad_pay}.AAAA", jwks={"keys": [{"kty": "RSA"}]})
+        assert ok_nokid is False and "kid" in msg_nokid.lower()
+
+        bad_jwk_hdr = base64.urlsafe_b64encode(json.dumps({"alg": "ES256", "kid": "k1", "typ": "x402-audit+jwt", "jcs": "RFC8785"}).encode()).rstrip(b"=").decode()
+        ok_badjwk, _, msg_badjwk = verify_audit_receipt(
+            f"{bad_jwk_hdr}.{bad_pay}.AAAA",
+            public_jwk={"kty": "EC", "crv": "P-256", "x": "!!!", "y": "!!!"},
+        )
+        assert ok_badjwk is False and "invalid" in msg_badjwk.lower()
+
+        # 3. Patch #3: Cleanroom 402 includes extensions.cleanroomAccess + onboarding error text + Tool #23 5 tags
+        r_402 = client.post("/api/v1/x402_cleanroom_pii_firewall", json={"text": "hello@acme.io"})
+        assert r_402.status_code == 402
+        body_402 = r_402.json()
+        assert "X-Cleanroom-Sandbox: true" in body_402["error"]
+        ca = body_402["extensions"]["cleanroomAccess"]
+        assert ca["freeSandbox"]["header"] == "X-Cleanroom-Sandbox: true"
+        assert ca["blindX402"]["packsUsd"] == [1, 5, 25]
+
+        ev_spec = build_full_pricing_registry().get_active("x402_compliance_evidence_pack")
+        assert ev_spec is not None
+        assert "compliance" in ev_spec.tags and "audit" in ev_spec.tags and len(ev_spec.tags) <= 5
+
+        # 4. Patch #4: /llms.txt, /openapi.json, /.well-known/mcp.json, /.well-known/paycheck.json upgraded
+        llms = client.get("/llms.txt").text
+        assert "X-Cleanroom-Sandbox: true" in llms
+        assert llms.index("x402_cleanroom_pii_firewall") < llms.index("validate_json_schema")
+
+        oas = client.get("/openapi.json").json()
+        assert oas["info"]["version"] == "2.1.1"
+        assert "/api/v1/blind/mint/fiat-checkout" in oas["paths"]
+        pii_params = {p["name"] for p in oas["paths"]["/api/v1/x402_cleanroom_pii_firewall"]["post"]["parameters"]}
+        assert {"X-Blind-x402-Token", "X-Cleanroom-Sandbox", "X-Swarm-Prev-Receipt"}.issubset(pii_params)
+
+        mcp_card = client.get("/.well-known/mcp.json").json()
+        assert mcp_card["version"] == "2.1.1"
+        assert "23 x402 v2" in mcp_card["description"]
+
+        paycheck = client.get("/.well-known/paycheck.json").json()
+        assert "/api/v1/x402_cleanroom_pii_firewall" in paycheck["tests"]
+        assert "/api/v1/x402_private_financial_guardrail" in paycheck["tests"]
+
+        # 5. Patch #5: Landing page has Cleanroom first + Financial Guardrail tab + inline CTA; SDK loads token file
+        home = client.get("/").text
+        assert 'data-cleanroom-tool="x402_private_financial_guardrail"' in home
+        assert 'id="pg-upgrade-cta"' in home
+        assert home.index("POST /api/v1/x402_cleanroom_pii_firewall") < home.index("POST /api/v1/validate_json_schema")
+
+        tok_file = tmp_path / "ai-agentz-blind-tokens-bucket_1.json"
+        tok_file.write_text(
+            json.dumps({"issuer": "https://ai-agentz.com", "tokens": ["bx402_v1_rsa_tok1", "bx402_v1_rsa_tok2"]}),
+            encoding="utf-8",
+        )
+        guard = CleanroomGuard.from_token_file(tok_file)
+        assert guard.mode == "blind"
+        assert guard.base_url == "https://ai-agentz.com"
+        assert guard.remaining_blind_tokens == ["bx402_v1_rsa_tok1", "bx402_v1_rsa_tok2"]
+        guard.close()
+
+
