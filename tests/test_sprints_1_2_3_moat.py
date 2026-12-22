@@ -315,3 +315,66 @@ def test_sprint3_stripe_fiat_to_blind_token_mint_and_replay_protection(
         assert r_spend.status_code == 200, r_spend.text
         assert "[REDACTED:EMAIL]" in r_spend.json()["data"]["redacted_text"]
         assert ledger.get_treasury_balances()["operating_reinvestment"] == 600_000
+
+
+def test_browser_js_rfc9474_blind_unblind_interop_with_python(tmp_path: Path) -> None:
+    """Verify pure-JS RFC 9474 blind/unblind in /playground.js matches Python issuer & verifier byte-for-byte."""
+    import subprocess
+    from server.blind_x402 import (
+        blind_public_key_to_jwk,
+        issuer_blind_sign,
+        load_or_create_blind_rsa_key,
+        verify_blind_token,
+    )
+    from server.playground_assets import PLAYGROUND_JS
+
+    priv, pub = load_or_create_blind_rsa_key(tmp_path / "js_interop_rsa.pem")
+    jwk = blind_public_key_to_jwk(pub)
+    js_path = tmp_path / "playground.cjs"
+    js_path.write_text(PLAYGROUND_JS, encoding="utf-8")
+
+    # Step 1: Blind 32-byte nonce in Node 22 using PLAYGROUND_JS
+    blind_script = f"""
+    const pg = require({json.dumps(str(js_path))});
+    const jwk = {json.dumps(jwk)};
+    (async () => {{
+      const pubN = pg.bytesToBigInt(pg.b64urlToBytes(jwk.n));
+      const pubE = pg.bytesToBigInt(pg.b64urlToBytes(jwk.e));
+      const nonce = new Uint8Array(32);
+      globalThis.crypto.getRandomValues(nonce);
+      const {{ blindedBytes, invR }} = await pg.blindMessage(nonce, pubN, pubE);
+      console.log(JSON.stringify({{
+        nonce_b64: pg.bytesToB64url(nonce),
+        blinded_b64: pg.bytesToB64url(blindedBytes),
+        inv_r: invR.toString(10),
+      }}));
+    }})();
+    """
+    out1 = subprocess.check_output(["node", "-e", blind_script], text=True).strip()
+    step1 = json.loads(out1)
+
+    # Step 2: Blind-sign in Python issuer
+    bm_s = step1["blinded_b64"]
+    bm_bytes = base64.urlsafe_b64decode(bm_s + "=" * ((4 - len(bm_s) % 4) % 4))
+    bsig_bytes = issuer_blind_sign(bm_bytes, priv)
+    bsig_b64 = base64.urlsafe_b64encode(bsig_bytes).rstrip(b"=").decode("ascii")
+
+    # Step 3: Unblind & finalize token in Node 22 using PLAYGROUND_JS
+    unblind_script = f"""
+    const pg = require({json.dumps(str(js_path))});
+    const jwk = {json.dumps(jwk)};
+    const pubN = pg.bytesToBigInt(pg.b64urlToBytes(jwk.n));
+    const nonce = pg.b64urlToBytes({json.dumps(step1["nonce_b64"])});
+    const bsig = pg.b64urlToBytes({json.dumps(bsig_b64)});
+    const invR = BigInt({json.dumps(step1["inv_r"])});
+    const tok = pg.finalizeToken(nonce, bsig, invR, pubN, jwk.kid);
+    console.log(tok);
+    """
+    token = subprocess.check_output(["node", "-e", unblind_script], text=True).strip()
+
+    # Step 4: Verify browser-minted token in Python server verifier!
+    ok, kid, nullifier_hash, err = verify_blind_token(token, pub)
+    assert ok, err
+    assert kid == jwk["kid"]
+    assert len(nullifier_hash) == 64
+

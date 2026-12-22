@@ -1,8 +1,10 @@
-"""CSP-safe external JavaScript for the interactive ai-agentz.com Privacy Cleanroom Playground."""
+"""CSP-safe external JavaScript for the interactive ai-agentz.com Privacy Cleanroom Playground
+and 1-click in-browser RFC 9474 (RSABSSA-SHA384-PSSZERO-Deterministic) Blind-x402 token minting.
+"""
 
 from __future__ import annotations
 
-PLAYGROUND_JS = r"""(function () {
+PLAYGROUND_JS = r"""(function (root) {
   "use strict";
 
   const SAMPLES = {
@@ -36,18 +38,225 @@ PLAYGROUND_JS = r"""(function () {
     }
   };
 
-  let currentTool = "x402_cleanroom_pii_firewall";
-  let lastReceiptJws = null;
-  let chainCount = 0;
-  let cachedJwks = null;
+  const BUCKET_COUNTS = { bucket_1: 40, bucket_5: 200, bucket_25: 1000 };
+  const BLIND_TOKEN_PREFIX = "bx402_v1_rsa_";
+  const SHA384_LEN = 48;
+
+  // -------------------------------------------------------------------------
+  // Pure-JS RFC 9474 (RSABSSA-SHA384-PSSZERO-Deterministic) Blind/Unblind
+  // -------------------------------------------------------------------------
+
+  function bytesToB64url(bytes) {
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    const b64 = typeof btoa === "function" ? btoa(bin) : Buffer.from(bytes).toString("base64");
+    return b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
 
   function b64urlToBytes(s) {
     const pad = "=".repeat((4 - (s.length % 4)) % 4);
     const b64 = (s + pad).replace(/-/g, "+").replace(/_/g, "/");
-    const bin = atob(b64);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    if (typeof atob === "function") {
+      const bin = atob(b64);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+    return new Uint8Array(Buffer.from(b64, "base64"));
+  }
+
+  function bytesToBigInt(bytes) {
+    let hex = "0x";
+    for (let i = 0; i < bytes.length; i++) {
+      hex += bytes[i].toString(16).padStart(2, "0");
+    }
+    return BigInt(hex);
+  }
+
+  function bigIntToBytes(val, length) {
+    let hex = val.toString(16);
+    if (hex.length > length * 2) throw new Error("BigInt exceeds target byte length");
+    hex = hex.padStart(length * 2, "0");
+    const out = new Uint8Array(length);
+    for (let i = 0; i < length; i++) {
+      out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    }
     return out;
+  }
+
+  function bitLength(n) {
+    return n === 0n ? 0 : n.toString(2).length;
+  }
+
+  function gcdBigInt(a, b) {
+    while (b !== 0n) {
+      const t = a % b;
+      a = b;
+      b = t;
+    }
+    return a;
+  }
+
+  function modPow(base, exp, mod) {
+    let result = 1n;
+    base = ((base % mod) + mod) % mod;
+    while (exp > 0n) {
+      if ((exp & 1n) === 1n) result = (result * base) % mod;
+      exp >>= 1n;
+      base = (base * base) % mod;
+    }
+    return result;
+  }
+
+  function modInv(a, m) {
+    let [oldR, r] = [((a % m) + m) % m, m];
+    let [oldS, s] = [1n, 0n];
+    while (r !== 0n) {
+      const q = oldR / r;
+      [oldR, r] = [r, oldR - q * r];
+      [oldS, s] = [s, oldS - q * s];
+    }
+    if (oldR !== 1n) throw new Error("Modular inverse does not exist");
+    return ((oldS % m) + m) % m;
+  }
+
+  function getCryptoObj() {
+    if (typeof globalThis !== "undefined" && globalThis.crypto) return globalThis.crypto;
+    throw new Error("WebCrypto unavailable");
+  }
+
+  async function sha384(bytes) {
+    const c = getCryptoObj();
+    const buf = await c.subtle.digest("SHA-384", bytes);
+    return new Uint8Array(buf);
+  }
+
+  async function mgf1Sha384(seed, maskLen) {
+    const out = new Uint8Array(maskLen);
+    let offset = 0;
+    let counter = 0;
+    while (offset < maskLen) {
+      const block = new Uint8Array(seed.length + 4);
+      block.set(seed, 0);
+      block[seed.length] = (counter >>> 24) & 0xff;
+      block[seed.length + 1] = (counter >>> 16) & 0xff;
+      block[seed.length + 2] = (counter >>> 8) & 0xff;
+      block[seed.length + 3] = counter & 0xff;
+      const digest = await sha384(block);
+      const take = Math.min(digest.length, maskLen - offset);
+      out.set(digest.subarray(0, take), offset);
+      offset += take;
+      counter += 1;
+    }
+    return out;
+  }
+
+  async function emsaPssEncodeDeterministic(msgBytes, emBits) {
+    const mHash = await sha384(msgBytes);
+    const emLen = Math.floor((emBits + 7) / 8);
+    if (emLen < SHA384_LEN + 2) throw new Error("emLen too short");
+    const mPrime = new Uint8Array(8 + SHA384_LEN);
+    mPrime.set(mHash, 8);
+    const h = await sha384(mPrime);
+    const dbLen = emLen - SHA384_LEN - 1;
+    const db = new Uint8Array(dbLen);
+    db[dbLen - 1] = 0x01;
+    const dbMask = await mgf1Sha384(h, dbLen);
+    const maskedDb = new Uint8Array(dbLen);
+    for (let i = 0; i < dbLen; i++) maskedDb[i] = db[i] ^ dbMask[i];
+    const unusedBits = 8 * emLen - emBits;
+    if (unusedBits > 0) {
+      maskedDb[0] &= 0xff >>> unusedBits;
+    }
+    const em = new Uint8Array(emLen);
+    em.set(maskedDb, 0);
+    em.set(h, dbLen);
+    em[emLen - 1] = 0xbc;
+    return em;
+  }
+
+  async function blindMessage(msgBytes, pubN, pubE) {
+    const c = getCryptoObj();
+    const nBits = bitLength(pubN);
+    const emBits = nBits - 1;
+    const kBytes = Math.floor((nBits + 7) / 8);
+    const em = await emsaPssEncodeDeterministic(msgBytes, emBits);
+    const m = bytesToBigInt(em);
+    if (gcdBigInt(m, pubN) !== 1n) throw new Error("Encoded message not coprime to RSA modulus");
+
+    let r = 0n;
+    let invR = 0n;
+    const rBuf = new Uint8Array(kBytes);
+    while (true) {
+      c.getRandomValues(rBuf);
+      rBuf[0] &= 0x7f;
+      r = bytesToBigInt(rBuf);
+      if (r > 1n && r < pubN && gcdBigInt(r, pubN) === 1n) {
+        invR = modInv(r, pubN);
+        break;
+      }
+    }
+    const blindedInt = (m * modPow(r, pubE, pubN)) % pubN;
+    return {
+      blindedBytes: bigIntToBytes(blindedInt, kBytes),
+      invR
+    };
+  }
+
+  function finalizeToken(msgBytes, blindSigBytes, invR, pubN, kid) {
+    const kBytes = Math.floor((bitLength(pubN) + 7) / 8);
+    if (blindSigBytes.length !== kBytes) throw new Error("Invalid blind signature length");
+    const z = bytesToBigInt(blindSigBytes);
+    const s = (z * invR) % pubN;
+    const sigBytes = bigIntToBytes(s, kBytes);
+    const kidBytes = new TextEncoder().encode(kid);
+    return (
+      BLIND_TOKEN_PREFIX +
+      bytesToB64url(kidBytes) +
+      "." +
+      bytesToB64url(msgBytes) +
+      "." +
+      bytesToB64url(sigBytes)
+    );
+  }
+
+  // Export crypto helpers when loaded in Node for automated cross-SDK testing
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = {
+      bytesToB64url,
+      b64urlToBytes,
+      bytesToBigInt,
+      bigIntToBytes,
+      blindMessage,
+      finalizeToken
+    };
+    return;
+  }
+
+  // -------------------------------------------------------------------------
+  // Interactive Browser Playground, ES256 Verifier & 1-Click Stripe Mint UI
+  // -------------------------------------------------------------------------
+
+  let currentTool = "x402_cleanroom_pii_firewall";
+  let lastReceiptJws = null;
+  let chainCount = 0;
+  let cachedJwks = null;
+  let loadedBlindTokens = [];
+
+  try {
+    const saved = sessionStorage.getItem("ai_agentz_blind_tokens");
+    if (saved) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed)) loadedBlindTokens = parsed.filter((t) => typeof t === "string" && t.startsWith(BLIND_TOKEN_PREFIX));
+    }
+  } catch (_e) {
+    loadedBlindTokens = [];
+  }
+
+  function persistBlindTokens() {
+    try {
+      sessionStorage.setItem("ai_agentz_blind_tokens", JSON.stringify(loadedBlindTokens));
+    } catch (_e) {}
   }
 
   async function verifyEs256Receipt(jws) {
@@ -96,13 +305,35 @@ PLAYGROUND_JS = r"""(function () {
     const receiptBadge = document.getElementById("pg-receipt-badge");
     const receiptJson = document.getElementById("pg-receipt-json");
     const chainBadge = document.getElementById("pg-chain-badge");
+    const modeBadge = document.getElementById("pg-mode-badge");
 
     if (!inputEl || !runBtn) return;
 
+    function updateModeUi() {
+      if (loadedBlindTokens.length > 0) {
+        if (modeBadge) {
+          modeBadge.textContent = "Blind-x402 Wallet: " + loadedBlindTokens.length + " tokens ready";
+          modeBadge.className = "badge ok";
+        }
+        runBtn.textContent = "Run Cleanroom (Spend 1 Blind Token)";
+      } else {
+        if (modeBadge) {
+          modeBadge.textContent = "Mode: Free Keyless Sandbox";
+          modeBadge.className = "badge";
+        }
+        runBtn.textContent = "Run Cleanroom (Free Sandbox)";
+      }
+    }
+
     function updateByteCount() {
       const n = new TextEncoder().encode(inputEl.value).length;
-      bytesEl.textContent = n + " / 1800 B sandbox limit";
-      bytesEl.style.color = n > 1800 ? "#f87171" : "#94a3b8";
+      if (loadedBlindTokens.length > 0) {
+        bytesEl.textContent = n + " B (unlimited Blind-x402 mode)";
+        bytesEl.style.color = "#4ade80";
+      } else {
+        bytesEl.textContent = n + " / 1800 B sandbox limit";
+        bytesEl.style.color = n > 1800 ? "#f87171" : "#94a3b8";
+      }
     }
 
     function selectTool(toolName) {
@@ -120,6 +351,7 @@ PLAYGROUND_JS = r"""(function () {
     });
     inputEl.addEventListener("input", updateByteCount);
     selectTool(currentTool);
+    updateModeUi();
 
     if (resetBtn) {
       resetBtn.addEventListener("click", () => {
@@ -139,15 +371,21 @@ PLAYGROUND_JS = r"""(function () {
         return;
       }
       runBtn.disabled = true;
-      statusEl.textContent = "Running zero-retention cleanroom...";
+      const usingBlind = loadedBlindTokens.length > 0;
+      const candidateTok = usingBlind ? loadedBlindTokens[0] : null;
+      statusEl.textContent = usingBlind
+        ? "Running zero-retention cleanroom with unlinkable Blind-x402 token..."
+        : "Running zero-retention cleanroom (free sandbox)...";
       const t0 = performance.now();
       try {
         const body = Object.assign({}, spec.extra);
         body[spec.field] = text;
-        const headers = {
-          "Content-Type": "application/json",
-          "X-Cleanroom-Sandbox": "true"
-        };
+        const headers = { "Content-Type": "application/json" };
+        if (usingBlind && candidateTok) {
+          headers["X-Blind-x402-Token"] = candidateTok;
+        } else {
+          headers["X-Cleanroom-Sandbox"] = "true";
+        }
         if (lastReceiptJws) {
           headers["X-Swarm-Prev-Receipt"] = lastReceiptJws;
         }
@@ -158,6 +396,13 @@ PLAYGROUND_JS = r"""(function () {
         });
         const elapsed = (performance.now() - t0).toFixed(1);
         const data = await resp.json();
+
+        if (resp.status === 200 && usingBlind) {
+          loadedBlindTokens.shift();
+          persistBlindTokens();
+          updateModeUi();
+          updateByteCount();
+        }
 
         if (resp.status === 402) {
           statusEl.textContent =
@@ -170,7 +415,11 @@ PLAYGROUND_JS = r"""(function () {
         const receipt = resp.headers.get("X-Swarm-Audit-Receipt");
         statusEl.textContent =
           "HTTP " + resp.status + " in " + elapsed + " ms" +
-          (remaining !== null ? " • " + remaining + " free sandbox calls left today" : "");
+          (usingBlind
+            ? " • Paid via Blind-x402 (" + loadedBlindTokens.length + " tokens left)"
+            : remaining !== null
+            ? " • " + remaining + " free sandbox calls left today"
+            : "");
         outputEl.textContent = JSON.stringify(data.data || data, null, 2);
 
         if (receipt) {
@@ -226,21 +475,139 @@ PLAYGROUND_JS = r"""(function () {
       });
     });
 
-    // Show redemption banner when returning from Stripe Checkout
+    // 1-Click In-Browser RFC 9474 Blind-x402 Minting after Stripe Checkout Return
     const params = new URLSearchParams(window.location.search);
     const returnedSession = params.get("fiat_mint_session");
+    const returnedBucket = params.get("fiat_mint_bucket") || "bucket_1";
     const redeemBanner = document.getElementById("fiat-redeem-banner");
     const redeemSessionEl = document.getElementById("fiat-redeem-session");
+    const redeemBucketSel = document.getElementById("fiat-redeem-bucket");
+    const redeemBtn = document.getElementById("fiat-redeem-btn");
+    const redeemCopyBtn = document.getElementById("fiat-redeem-copy");
+    const redeemStatus = document.getElementById("fiat-redeem-status");
+    let lastMintedTokens = [];
+
     if (returnedSession && redeemBanner && redeemSessionEl) {
       redeemSessionEl.textContent = returnedSession;
+      if (redeemBucketSel && BUCKET_COUNTS[returnedBucket]) {
+        redeemBucketSel.value = returnedBucket;
+      }
       redeemBanner.style.display = "block";
+    }
+
+    function downloadTokensJson(tokens, bucketId) {
+      const payload = {
+        issuer: window.location.origin,
+        protocol: "blind-x402",
+        rfc: "RFC 9474 / RFC 9578 (RSABSSA-SHA384-PSSZERO-Deterministic)",
+        bucket_id: bucketId,
+        denomination_usd: "0.0250",
+        minted_at_utc: new Date().toISOString(),
+        token_count: tokens.length,
+        usage: "Pass any token in header 'X-Blind-x402-Token: <token>' or CleanroomGuard(mode='blind', blind_tokens=tokens)",
+        tokens
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "ai-agentz-blind-tokens-" + bucketId + ".json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }
+
+    if (redeemBtn && returnedSession) {
+      redeemBtn.addEventListener("click", async () => {
+        const bucketId = (redeemBucketSel && redeemBucketSel.value) || returnedBucket;
+        const count = BUCKET_COUNTS[bucketId] || 40;
+        redeemBtn.disabled = true;
+        if (redeemStatus) redeemStatus.textContent = "Fetching issuer RSA-2048 public key...";
+        try {
+          const discResp = await fetch("/.well-known/blind-x402.json");
+          if (!discResp.ok) throw new Error("Failed to fetch /.well-known/blind-x402.json");
+          const disc = await discResp.json();
+          const jwk = disc.jwks.keys[0];
+          const pubN = bytesToBigInt(b64urlToBytes(jwk.n));
+          const pubE = bytesToBigInt(b64urlToBytes(jwk.e));
+          const kid = jwk.kid;
+
+          const blindedB64List = [];
+          const states = [];
+          for (let i = 0; i < count; i++) {
+            const nonce = new Uint8Array(32);
+            crypto.getRandomValues(nonce);
+            const { blindedBytes, invR } = await blindMessage(nonce, pubN, pubE);
+            blindedB64List.push(bytesToB64url(blindedBytes));
+            states.push({ nonce, invR });
+            if ((i + 1) % 20 === 0 || i + 1 === count) {
+              if (redeemStatus) {
+                redeemStatus.textContent = "Blinding " + (i + 1) + " / " + count + " unlinkable tokens locally in your browser...";
+              }
+              await new Promise((r) => setTimeout(r, 0));
+            }
+          }
+
+          if (redeemStatus) redeemStatus.textContent = "Verifying Stripe payment & requesting blind signatures...";
+          const mintResp = await fetch("/api/v1/blind/mint/fiat-redeem", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              session_id: returnedSession,
+              bucket_id: bucketId,
+              blinded_messages: blindedB64List
+            })
+          });
+          const mintData = await mintResp.json();
+          if (!mintResp.ok) {
+            throw new Error(mintData.error || ("HTTP " + mintResp.status));
+          }
+
+          const minted = [];
+          for (let i = 0; i < mintData.blind_signatures.length; i++) {
+            const sigBytes = b64urlToBytes(mintData.blind_signatures[i]);
+            minted.push(finalizeToken(states[i].nonce, sigBytes, states[i].invR, pubN, kid));
+          }
+          lastMintedTokens = minted;
+          loadedBlindTokens = loadedBlindTokens.concat(minted);
+          persistBlindTokens();
+          updateModeUi();
+          updateByteCount();
+          downloadTokensJson(minted, bucketId);
+
+          if (redeemCopyBtn) redeemCopyBtn.style.display = "inline-block";
+          if (redeemStatus) {
+            redeemStatus.textContent =
+              "Minted & downloaded " + minted.length + " unlinkable Blind-x402 tokens! Also loaded into Playground above (zero card-to-call linkage).";
+          }
+        } catch (err) {
+          if (redeemStatus) redeemStatus.textContent = "Mint error: " + String(err.message || err);
+        } finally {
+          redeemBtn.disabled = false;
+        }
+      });
+    }
+
+    if (redeemCopyBtn) {
+      redeemCopyBtn.addEventListener("click", async () => {
+        if (!lastMintedTokens.length) return;
+        try {
+          await navigator.clipboard.writeText(JSON.stringify(lastMintedTokens, null, 2));
+          if (redeemStatus) redeemStatus.textContent = "Copied " + lastMintedTokens.length + " Blind-x402 tokens to clipboard!";
+        } catch (_e) {
+          if (redeemStatus) redeemStatus.textContent = "Clipboard unavailable — use the downloaded .json file.";
+        }
+      });
     }
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", initPlayground);
-  } else {
-    initPlayground();
+  if (typeof document !== "undefined") {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", initPlayground);
+    } else {
+      initPlayground();
+    }
   }
-})();
+})(typeof globalThis !== "undefined" ? globalThis : this);
 """

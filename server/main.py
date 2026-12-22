@@ -1140,7 +1140,10 @@ def create_app(
             )
 
         amount_cents = max(100, int(bucket.price_atomic_usdc // 10_000))
-        success_url = str(body.get("success_url") or f"{base}/?fiat_mint_session={{CHECKOUT_SESSION_ID}}").strip()
+        success_url = str(
+            body.get("success_url")
+            or f"{base}/?fiat_mint_session={{CHECKOUT_SESSION_ID}}&fiat_mint_bucket={bucket.bucket_id}"
+        ).strip()
         cancel_url = str(body.get("cancel_url") or f"{base}/").strip()
         stripe_base = os.getenv("STRIPE_API_BASE_URL", "https://api.stripe.com").rstrip("/")
 
@@ -3022,14 +3025,24 @@ a{{color:var(--accent);text-decoration:none}} a:hover{{text-decoration:underline
 </header>
 
 <div id="fiat-redeem-banner" class="banner">
-  <strong>Stripe Checkout Complete!</strong> Session ID: <code id="fiat-redeem-session"></code><br>
-  <span class="muted">Exchange this paid session once for unlinkable <code>bx402_v1_rsa_</code> tokens via <code>POST /api/v1/blind/mint/fiat-redeem</code> (zero linkage between your card and agent calls).</span>
+  <strong>Stripe Checkout Complete!</strong> Session ID: <code id="fiat-redeem-session"></code>
+  <p class="muted" style="margin:6px 0 10px">Click below to blind &amp; unblind your RFC 9474 privacy tokens directly in your browser (zero linkage between your card and API calls). Your tokens download as JSON and load into the Playground automatically.</p>
+  <div class="pg-actions" style="margin-top:0">
+    <select id="fiat-redeem-bucket" aria-label="Purchased bucket" style="background:#060b16;color:#e2e8f0;border:1px solid #233252;border-radius:8px;padding:8px 10px;font-size:13px">
+      <option value="bucket_1">$1 Pack (40 tokens)</option>
+      <option value="bucket_5">$5 Pack (200 tokens)</option>
+      <option value="bucket_25">$25 Pack (1,000 tokens)</option>
+    </select>
+    <button type="button" id="fiat-redeem-btn" class="btn violet">Mint &amp; Download Privacy Tokens (.json)</button>
+    <button type="button" id="fiat-redeem-copy" class="btn sec" style="display:none">Copy All Tokens</button>
+  </div>
+  <p id="fiat-redeem-status" class="muted" style="margin:8px 0 0"></p>
 </div>
 
 <section class="panel" id="playground">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
     <h2 style="margin:0">Live Interactive Cleanroom Playground (Free Keyless Sandbox)</h2>
-    <span id="pg-chain-badge" class="badge violet">Chain depth: 0</span>
+    <div><span id="pg-mode-badge" class="badge">Mode: Free Keyless Sandbox</span><span id="pg-chain-badge" class="badge violet">Chain depth: 0</span></div>
   </div>
   <p class="muted" style="margin-top:0">Test our live zero-retention cleanroom tools right in your browser (up to 10 free calls/day/IP, no wallet required). Each run returns a live ES256 <code>X-Swarm-Audit-Receipt</code> that your browser cryptographically verifies offline via WebCrypto and hash-chains via <code>X-Swarm-Prev-Receipt</code>.</p>
   <div class="pg-tabs">
