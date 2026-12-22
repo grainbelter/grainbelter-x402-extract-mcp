@@ -110,6 +110,7 @@ _SYNTHETIC_UA_TOKENS = (
     "agent402-probe",
     "toolvetprobe",
     "x402-service-finder-probe",
+    "frames-ag-catalog-bot",
 )
 
 

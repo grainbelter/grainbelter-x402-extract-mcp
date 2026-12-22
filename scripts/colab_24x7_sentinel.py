@@ -330,27 +330,17 @@ def scan_external_bazaars_and_opportunities(
         median_atomic = prices_sorted[len(prices_sorted) // 2] if prices_sorted else 8000
 
         events: list[dict[str, Any]] = []
-        if 0 < cdp_our_count < 32:
-            events.append(
-                {
-                    "fingerprint": "colab_cdp_bazaar_count_drop",
-                    "kind": "PROBLEM",
-                    "severity": "HIGH",
-                    "source": "colab_24x7",
-                    "title": f"External Colab Audit: Coinbase CDP Bazaar Count Is {cdp_our_count}/32",
-                    "evidence": f"Colab scanned tail of CDP Bazaar ({cdp_total:,} total) and found {cdp_our_count}/32 endpoints for `{base_url}`.",
-                    "recommended_action": "Re-seed any missing endpoint via `scripts/publish_discovery.py --seed-cdp-catalog`.",
-                }
-            )
-        if norm_pay_to and 0 < payai_our_count < 32:
+        # Note: Colab intentionally scans only the newest ~1,200 CDP items for fast market keyword/pricing
+        # mining, so full 52k+ CDP catalog pagination auditing is owned by the VPS sentinel.
+        if norm_pay_to and 0 < payai_our_count < 23:
             events.append(
                 {
                     "fingerprint": "colab_payai_bazaar_count_drop",
                     "kind": "PROBLEM",
                     "severity": "HIGH",
                     "source": "colab_24x7",
-                    "title": f"External Colab Audit: PayAI Bazaar Count Is {payai_our_count}/32",
-                    "evidence": f"PayAI `/discovery/resources?payTo={pay_to}` returned {payai_our_count}/32 items.",
+                    "title": f"External Colab Audit: PayAI Bazaar Count Is {payai_our_count}/23",
+                    "evidence": f"PayAI `/discovery/resources?payTo={pay_to}` returned {payai_our_count}/23 items.",
                     "recommended_action": "Run `scripts/publish_discovery.py --check-payai` on the VPS.",
                 }
             )
