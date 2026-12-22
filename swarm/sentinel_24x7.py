@@ -103,6 +103,11 @@ _SYNTHETIC_UA_TOKENS = (
     "carbonmonitor",
     "agora402-sondeo",
     "alalanet-prober",
+    "settledprobe",
+    "lapwingresearch",
+    "blockchainiq",
+    "x402watch",
+    "agent402-probe",
 )
 
 

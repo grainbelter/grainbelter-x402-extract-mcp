@@ -1906,6 +1906,11 @@ class X402PaymentMiddleware:
         "carbonmonitor",
         "agora402-sondeo",
         "alalanet-prober",
+        "settledprobe",
+        "lapwingresearch",
+        "blockchainiq",
+        "x402watch",
+        "agent402-probe",
     )
 
     def _extract_subnet_key(self, scope: Scope) -> str:
