@@ -2754,6 +2754,11 @@ class X402PaymentMiddleware:
                         err_body.get("success") is False or "errorReason" in err_body
                     ):
                         err_body.setdefault("success", False)
+                        err_reason = str(err_body.get("errorReason") or "").strip().lower()
+                        if err_reason == "self_send_not_allowed" and has_next:
+                            last_failed_body = err_body
+                            self.metrics.record_facilitator_failover(endpoint=endpoint)
+                            continue
                         return err_body
 
                 resp.raise_for_status()
@@ -2764,6 +2769,13 @@ class X402PaymentMiddleware:
                         body["_extension_responses"] = decode_x402_header(ext_resp_hdr)
                     except Exception:
                         pass
+
+                # On /verify, fail over to next facilitator if primary rejects self-send (EVM only)
+                if endpoint == "/verify" and isinstance(body, dict) and body.get("isValid") is False:
+                    inv_reason = str(body.get("invalidReason") or "").strip().lower()
+                    if inv_reason == "self_send_not_allowed" and has_next:
+                        self.metrics.record_facilitator_failover(endpoint=endpoint)
+                        continue
 
                 # On /settle, fail over to next facilitator if the primary relayer failed (EVM only)
                 if endpoint == "/settle" and not body.get("success", False):
