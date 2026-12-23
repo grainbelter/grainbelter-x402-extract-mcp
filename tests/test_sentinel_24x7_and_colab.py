@@ -368,7 +368,7 @@ async def test_coinbase_bazaar_discovery_2026_protocol_and_trailing_backtick_res
             )
             assert r_disc.status_code == 200
             disc_tools = r_disc.json()["result"]["tools"]
-            assert len(disc_tools) == 23
+            assert len(disc_tools) == 26
 
             # 2. Future Mcp-Protocol-Version on tools/list also succeeds (no HTTP 400)
             r_list = await client.post(
@@ -381,7 +381,7 @@ async def test_coinbase_bazaar_discovery_2026_protocol_and_trailing_backtick_res
                 json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
             )
             assert r_list.status_code == 200
-            assert len(r_list.json()["result"]["tools"]) == 23
+            assert len(r_list.json()["result"]["tools"]) == 26
 
             # 3. Trailing backtick (%60) on GET /api/v1/<tool> returns 200 OK instead of 404
             r_tick = await client.get("/api/v1/extract_structured_json%60")

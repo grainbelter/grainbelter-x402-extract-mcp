@@ -263,6 +263,43 @@ _CURATED_TOOL_EXAMPLES: dict[str, dict[str, Any]] = {
         "framework": "eu_ai_act_art12",
         "organization_id": "acme-ai-ops",
     },
+    "audit_re_exposure": {
+        "artifact_content": "const cfg = { endpoint: '/api/admin/keys' };\n//# sourceMappingURL=app.js.map",
+        "artifact_type": "js_bundle",
+        "filename": "dist/app.js",
+        "authorized_owner": True,
+    },
+    "har_clone_surface_audit": {
+        "har_payload": {
+            "log": {
+                "version": "1.2",
+                "entries": [
+                    {
+                        "time": 12.0,
+                        "request": {
+                            "method": "POST",
+                            "url": "https://app.example.com/api/v1/checkout",
+                            "headers": [{"name": "Authorization", "value": "Bearer demo_tok"}],
+                        },
+                        "response": {
+                            "status": 500,
+                            "headers": [{"name": "Server", "value": "uvicorn"}],
+                            "content": {"text": 'Traceback (most recent call last):\n  File "/opt/app/main.py", line 42'},
+                        },
+                    }
+                ],
+            }
+        },
+        "authorized_owner": True,
+    },
+    "inject_clone_canaries": {
+        "payload": "export function computeLicense(id) {\n  return id.trim().toUpperCase();\n}\n",
+        "payload_format": "js",
+        "owner_id": "acme-software-inc",
+        "build_id": "v2.4.0-prod",
+        "canary_count": 3,
+        "authorized_owner": True,
+    },
 }
 
 
@@ -275,6 +312,7 @@ def _strip_nested_schema_dialect(schema: dict[str, Any]) -> dict[str, Any]:
 
 def _load_authoritative_output_data_schemas() -> dict[str, dict[str, Any]]:
     from swarm.tools import (
+        AUDIT_RE_EXPOSURE_OUTPUT_SCHEMA,
         AUDIT_X402_OUTPUT_SCHEMA,
         BASE_ONCHAIN_OUTPUT_SCHEMA,
         CHECKOUT_GUARDRAIL_OUTPUT_SCHEMA,
@@ -286,7 +324,9 @@ def _load_authoritative_output_data_schemas() -> dict[str, dict[str, Any]]:
         CRYPTO_MARKET_BRIEF_OUTPUT_SCHEMA,
         DIFF_OUTPUT_SCHEMA,
         FIREWALL_OUTPUT_SCHEMA,
+        HAR_CLONE_SURFACE_AUDIT_OUTPUT_SCHEMA,
         HIPAA_PHI_SCRUBBER_SCHEMA,
+        INJECT_CLONE_CANARIES_OUTPUT_SCHEMA,
         PRIVATE_FINANCIAL_GUARDRAIL_SCHEMA,
         RECONCILE_OUTPUT_SCHEMA,
         SECRET_SCANNER_SCHEMA,
@@ -346,6 +386,9 @@ def _load_authoritative_output_data_schemas() -> dict[str, dict[str, Any]]:
         "x402_cleanroom_secret_scanner": _strip_nested_schema_dialect(SECRET_SCANNER_SCHEMA),
         "x402_cleanroom_contract_risk_audit": _strip_nested_schema_dialect(CONTRACT_RISK_AUDIT_SCHEMA),
         "x402_compliance_evidence_pack": _strip_nested_schema_dialect(COMPLIANCE_EVIDENCE_PACK_SCHEMA),
+        "audit_re_exposure": _strip_nested_schema_dialect(AUDIT_RE_EXPOSURE_OUTPUT_SCHEMA),
+        "har_clone_surface_audit": _strip_nested_schema_dialect(HAR_CLONE_SURFACE_AUDIT_OUTPUT_SCHEMA),
+        "inject_clone_canaries": _strip_nested_schema_dialect(INJECT_CLONE_CANARIES_OUTPUT_SCHEMA),
     }
 
 
@@ -676,6 +719,93 @@ _CURATED_OUTPUT_EXAMPLES: dict[str, dict[str, Any]] = {
         ],
         "verification_errors": [],
         "evidence_bundle_sha256": "0" * 64,
+    },
+    "audit_re_exposure": {
+        "cloneability_score": 34,
+        "risk_grade": "B",
+        "detected_artifact_type": "js_bundle",
+        "leaked_source_maps": [
+            {"kind": "external_sourcemap_comment", "reference": "app.js.map", "severity": "HIGH"}
+        ],
+        "hardcoded_secrets": [],
+        "unguarded_routes": [
+            {"surface": "/api/admin/keys", "category": "exposed_route", "severity": "HIGH"}
+        ],
+        "remediation_patches": [
+            {
+                "id": "strip_or_poison_sourcemaps",
+                "priority": "P0",
+                "action": "Disable public .map emission in production builds or replace with VLQ v3 honey maps via blaVitePlugin.",
+                "snippet": 'import { blaVitePlugin } from "bla-agents/bundler";',
+            }
+        ],
+        "zero_retention": True,
+        "audit_sha256": "0" * 64,
+    },
+    "har_clone_surface_audit": {
+        "clone_surface_score": 65,
+        "risk_grade": "D",
+        "entries_analyzed": 1,
+        "exposed_endpoints": [
+            {
+                "method": "POST",
+                "path": "/api/v1/checkout",
+                "statuses": [500],
+                "hit_count": 1,
+                "auth_header_seen": True,
+                "leakage_flags": [
+                    "banner:server",
+                    "credentials_captured_in_har",
+                    "internal_traceback_or_model_leak",
+                    "missing_cache_control_no_store",
+                ],
+            }
+        ],
+        "oracle_leaks": [
+            {
+                "leak_type": "verbose_error_traceback",
+                "endpoint": "POST /api/v1/checkout",
+                "detail": "HTTP 4xx/5xx body exposes internal file paths, tracebacks, or model/worker identifiers.",
+                "severity": "CRITICAL",
+            }
+        ],
+        "rea_reconstruction_vectors": [
+            {
+                "vector": "error_stack_pipeline_reconstruction",
+                "severity": "CRITICAL",
+                "impact": "REA inspect_web_network_capture can reconstruct internal architecture directly from error bodies.",
+            }
+        ],
+        "caddy_header_fixes": ["header -Server\nheader -X-Powered-By", 'header /api/* Cache-Control "no-store, private"'],
+        "zero_retention": True,
+        "audit_sha256": "0" * 64,
+    },
+    "inject_clone_canaries": {
+        "watermarked_payload": 'export function computeLicense(id) {\nif (false && 0x1a2b3c === 0x4d5e6f) { void "cny_0000000000000000"; }\n  return id.trim().toUpperCase();\n}\n',
+        "detected_format": "js",
+        "canary_fingerprints": [
+            {
+                "canary_id": "agz_000000000000",
+                "location_hint": "line_2",
+                "fingerprint_sha256": "0" * 64,
+                "detection_pattern": "cny_0000000000000000",
+            }
+        ],
+        "ed25519_ownership_receipt": {
+            "alg": "Ed25519",
+            "kid": "ed25519-000000000000",
+            "owner_id": "acme-software-inc",
+            "build_id": "v2.4.0-prod",
+            "payload_format": "js",
+            "input_sha256": "0" * 64,
+            "watermarked_sha256": "0" * 64,
+            "canary_root_sha256": "0" * 64,
+            "canary_count": 3,
+            "issued_at": 1798034000,
+            "public_key_b64url": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "signature_b64url": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        },
+        "zero_retention": True,
     },
 }
 
@@ -1672,6 +1802,105 @@ def build_full_pricing_registry() -> ToolPricingRegistry:
         )
     )
 
+    registry.register(
+        ToolPricingSpec(
+            tool_name="audit_re_exposure",
+            price_atomic_usdc=int(os.getenv("X402_AUDIT_RE_EXPOSURE_PRICE_ATOMIC_USDC", "15000")),
+            description=(
+                "Audit JS/TS bundles, package.json, or manifests (up to 1.5 MB) for AI reverse-engineering "
+                "(REA) exposure: leaked source maps, hardcoded secrets, unguarded routes/IPC handlers, "
+                "cloneability score (0-100), and remediation patches. Zero-debit-on-failure; authorized defensive use only."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "artifact_content": {"type": "string", "minLength": 1, "maxLength": 1572864},
+                    "artifact_type": {"type": "string", "enum": ["auto", "js_bundle", "ts_source", "package_json", "manifest"]},
+                    "filename": {"type": "string", "maxLength": 260},
+                    "authorized_owner": {"type": "boolean", "const": True},
+                },
+                "required": ["artifact_content", "authorized_owner"],
+                "additionalProperties": False,
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="anti-re-shield",
+            tags=("anti-re", "security", "audit", "source-maps", "devsecops"),
+        )
+    )
+
+    registry.register(
+        ToolPricingSpec(
+            tool_name="har_clone_surface_audit",
+            price_atomic_usdc=int(os.getenv("X402_HAR_CLONE_AUDIT_PRICE_ATOMIC_USDC", "25000")),
+            description=(
+                "Audit HAR network captures (up to 1.5 MB) against REA inspect_web_network_capture "
+                "API reconstruction: exposed endpoints, verbose error/timing/banner oracle leaks, "
+                "and copy-ready Caddy/middleware header fixes. Zero-debit-on-failure; authorized defensive use only."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "har_payload": {"oneOf": [{"type": "object"}, {"type": "string", "minLength": 2, "maxLength": 1572864}]},
+                    "authorized_owner": {"type": "boolean", "const": True},
+                },
+                "required": ["har_payload", "authorized_owner"],
+                "additionalProperties": False,
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="anti-re-shield",
+            tags=("anti-re", "har", "security", "api-hardening", "caddy"),
+        )
+    )
+
+    registry.register(
+        ToolPricingSpec(
+            tool_name="inject_clone_canaries",
+            price_atomic_usdc=int(os.getenv("X402_INJECT_CLONE_CANARIES_PRICE_ATOMIC_USDC", "50000")),
+            description=(
+                "Inject runtime-inert, syntax-preserving deterministic clone canaries into JS/TS or "
+                "JSON/OpenAPI payloads (up to 1.5 MB) with an offline-verifiable Ed25519 ownership "
+                "receipt defeating fake clean-room clone defenses. Zero-debit-on-failure; authorized defensive use only."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "payload": {"type": "string", "minLength": 1, "maxLength": 1572864},
+                    "owner_id": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "payload_format": {"type": "string", "enum": ["auto", "js", "ts", "json", "openapi"]},
+                    "build_id": {"type": "string", "maxLength": 64},
+                    "canary_count": {"type": "integer", "minimum": 1, "maximum": 8},
+                    "authorized_owner": {"type": "boolean", "const": True},
+                },
+                "required": ["payload", "owner_id", "authorized_owner"],
+                "additionalProperties": False,
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="anti-re-shield",
+            tags=("anti-re", "watermark", "ed25519", "ip-protection", "security"),
+        )
+    )
+
     return registry
 
 
@@ -1736,7 +1965,7 @@ class X402Config:
         default_factory=lambda: max(0, min(5000, int(os.getenv("X402_REFERRER_BPS", "1000"))))
     )
     max_body_bytes: int = field(
-        default_factory=lambda: max(1024, int(os.getenv("X402_MAX_BODY_BYTES", "1048576")))
+        default_factory=lambda: max(1024, int(os.getenv("X402_MAX_BODY_BYTES", "1600000")))
     )
     local_llm_compute_cost_atomic: int = field(
         default_factory=lambda: max(0, int(os.getenv("SWARM_LOCAL_LLM_COST_ATOMIC", "100")))

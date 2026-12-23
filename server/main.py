@@ -727,6 +727,87 @@ def create_app(
                 },
             )
 
+    if active_registry.get_active("audit_re_exposure") is not None:
+
+        @mcp.tool(
+            name="audit_re_exposure",
+            description=(
+                "Audit JS/TS bundles, package.json, or manifests (<= 1.5 MB) for AI reverse-engineering (REA) "
+                "exposure: leaked source maps, hardcoded secrets, unguarded routes/IPC, cloneability score (0-100), "
+                "and remediation patches. Requires authorized_owner=true; zero-debit-on-failure."
+            ),
+            annotations=_ann_local,
+        )
+        async def audit_re_exposure(
+            artifact_content: str,
+            authorized_owner: bool = False,
+            artifact_type: str = "auto",
+            filename: str = "",
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "audit_re_exposure",
+                {
+                    "artifact_content": artifact_content,
+                    "authorized_owner": authorized_owner,
+                    "artifact_type": artifact_type,
+                    "filename": filename,
+                },
+            )
+
+    if active_registry.get_active("har_clone_surface_audit") is not None:
+
+        @mcp.tool(
+            name="har_clone_surface_audit",
+            description=(
+                "Audit HAR network captures (<= 1.5 MB) against REA inspect_web_network_capture API "
+                "reconstruction: exposed endpoints, verbose error/timing/banner oracle leaks, and copy-ready "
+                "Caddy/middleware header fixes. Requires authorized_owner=true; zero-debit-on-failure."
+            ),
+            annotations=_ann_local,
+        )
+        async def har_clone_surface_audit(
+            har_payload: dict[str, Any] | str,
+            authorized_owner: bool = False,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "har_clone_surface_audit",
+                {
+                    "har_payload": har_payload,
+                    "authorized_owner": authorized_owner,
+                },
+            )
+
+    if active_registry.get_active("inject_clone_canaries") is not None:
+
+        @mcp.tool(
+            name="inject_clone_canaries",
+            description=(
+                "Inject runtime-inert deterministic clone canaries into JS/TS or JSON/OpenAPI payloads (<= 1.5 MB) "
+                "and return an offline-verifiable Ed25519 ownership receipt defeating fake clean-room clone defenses. "
+                "Requires authorized_owner=true; zero-debit-on-failure."
+            ),
+            annotations=_ann_local,
+        )
+        async def inject_clone_canaries(
+            payload: str,
+            owner_id: str,
+            authorized_owner: bool = False,
+            payload_format: str = "auto",
+            build_id: str | None = None,
+            canary_count: int = 3,
+        ) -> types.CallToolResult:
+            return await _run_routed_tool(
+                "inject_clone_canaries",
+                {
+                    "payload": payload,
+                    "owner_id": owner_id,
+                    "authorized_owner": authorized_owner,
+                    "payload_format": payload_format,
+                    "build_id": build_id,
+                    "canary_count": canary_count,
+                },
+            )
+
     if active_registry.get_active("crypto_market_brief") is not None:
 
         @mcp.tool(
@@ -3618,6 +3699,7 @@ def create_app(
             "",
             "## Machine-Readable Discovery",
             f"- Interactive Playground & Card Packs: {base}/",
+            f"- Anti-RE Shield (Bundle/HAR Audits, Clone Canaries & GitHub Action): {base}/shield",
             f"- Universal Commerce Protocol (UCP + AP2): {base}/.well-known/ucp",
             f"- ERC-8004 On-Chain Identity: {base}/.well-known/erc-8004.json",
             f"- Blind-x402 + XChaCha20 Discovery: {base}/.well-known/blind-x402.json",
@@ -3821,6 +3903,19 @@ def create_app(
                 {"path": "$.data.zero_retention", "equals": True},
                 {"path": "$.data.risk_level", "equals": "CRITICAL"},
             ],
+            "audit_re_exposure": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.zero_retention", "equals": True},
+            ],
+            "har_clone_surface_audit": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.zero_retention", "equals": True},
+            ],
+            "inject_clone_canaries": [
+                {"path": "$.verified", "equals": True},
+                {"path": "$.data.zero_retention", "equals": True},
+                {"path": "$.data.ed25519_ownership_receipt.alg", "equals": "Ed25519"},
+            ],
         }
 
         tests_map: dict[str, list[dict[str, Any]]] = {}
@@ -3965,7 +4060,7 @@ def create_app(
             c = (cat or "").lower()
             if c == "privacy-cleanroom":
                 return "cleanroom"
-            if any(k in c for k in ("security", "trust", "audit", "verification", "firewall", "compliance")):
+            if any(k in c for k in ("anti-re", "shield", "security", "trust", "audit", "verification", "firewall", "compliance")):
                 return "security"
             if any(k in c for k in ("onchain", "chain", "crypto", "market", "search", "research")):
                 return "intel"
@@ -4571,11 +4666,11 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
     <div class="nav-links">
       <a href="#overview">Overview</a>
       <a href="#playground">Playground</a>
+      <a href="/shield">Anti-RE Shield</a>
       <a href="#b2b-subscriptions">Pricing</a>
       <a href="#tools">Tools ({len(active_specs)})</a>
       <a href="#quickstart">Quickstart</a>
       <a href="/openapi.json">OpenAPI</a>
-      <a href="/llms.txt">llms.txt</a>
     </div>
     <div class="nav-cta">
       <a href="#playground" class="btn btn-sec btn-sm">Free Sandbox</a>
@@ -5000,6 +5095,170 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
 <script src="/playground.js" defer></script>
 </body></html>"""
         return HTMLResponse(html)
+
+    async def shield_page(_request: Request) -> HTMLResponse:
+        base = active_x402.public_base_url.rstrip("/")
+        gha_snippet = (
+            "name: Anti-RE Release Gate\n"
+            "on: [push]\n"
+            "jobs:\n"
+            "  shield:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@v4\n"
+            "      - name: Audit bundle exposure via ai-agentz Shield\n"
+            "        run: |\n"
+            '          jq -Rs \'{artifact_content: ., filename: "dist/app.js", authorized_owner: true}\' dist/app.js \\\n'
+            f'            | curl -fsSL -X POST {base}/api/v1/audit_re_exposure \\\n'
+            '              -H "Content-Type: application/json" \\\n'
+            '              -H "Authorization: Bearer ${{ secrets.AI_AGENTZ_API_KEY }}" \\\n'
+            '              -H "X-X402-Referrer: ${{ vars.REFERRER_WALLET }}" -d @-'
+        )
+        mcp_snippet = json.dumps(
+            {
+                "mcpServers": {
+                    "ai-agentz-shield": {
+                        "type": "streamable-http",
+                        "url": f"{base}{active_x402.mcp_path}",
+                    }
+                }
+            },
+            indent=2,
+        )
+        shield_html = f"""<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ai-agentz Anti-RE Shield — Counter-REA Surface Audits &amp; Clone Canaries</title>
+<meta name="description" content="Zero-retention Anti-RE Shield API for indie founders, SMBs, and autonomous coding agents: bundle exposure audits ($0.015), HAR clone surface audits ($0.025), and Ed25519 clone canaries ($0.050).">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+:root{{
+  --canvas:#f8f8f5;--surface:#ffffff;--surface-alt:#f2f2ec;--ink:#0b101b;--ink-2:#334155;--muted:#64748b;
+  --line:rgba(15,23,42,0.09);--line-strong:rgba(15,23,42,0.16);--emerald:#047857;--emerald-bg:#ecfdf5;
+  --emerald-line:#a7f3d0;--cobalt:#0f4c81;--console:#0c111b;--console-2:#131b2b;--console-ink:#e2e8f0;
+  --radius:14px;--shadow-sm:0 1px 2px rgba(11,16,27,0.05);--shadow-md:0 18px 44px -22px rgba(11,16,27,0.12);
+  --font-sans:"Inter","SF Pro Display",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  --font-mono:"JetBrains Mono","SFMono-Regular",ui-monospace,Menlo,Consolas,monospace;
+}}
+*{{box-sizing:border-box}}
+body{{margin:0;font-family:var(--font-sans);color:var(--ink);background:radial-gradient(ellipse 90% 42% at 50% -8%,#ffffff 0%,var(--canvas) 72%);line-height:1.6;overflow-x:clip}}
+a{{color:var(--cobalt);text-decoration:none}}a:hover{{color:var(--ink)}}
+code,pre{{font-family:var(--font-mono)}}
+.topbar{{position:sticky;top:0;z-index:50;background:rgba(248,248,245,0.88);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}}
+.topbar-in,.wrap{{max-width:1120px;margin:0 auto;padding:0 24px}}
+.topbar-in{{height:64px;display:flex;align-items:center;justify-content:space-between;gap:16px}}
+.brand{{display:flex;align-items:center;gap:9px;color:var(--ink);font-weight:750;font-size:16px;letter-spacing:-0.03em;white-space:nowrap}}
+.nav-links{{display:flex;gap:20px;font-size:13.5px;font-weight:500}}
+.nav-links a{{color:var(--ink-2)}}
+@media (max-width:760px){{.nav-links{{display:none}}.topbar-in,.wrap{{padding:0 16px}}}}
+.btn{{display:inline-flex;align-items:center;justify-content:center;padding:9px 16px;border-radius:9px;font-size:13px;font-weight:600;border:1px solid transparent;white-space:nowrap}}
+.btn-primary{{background:var(--ink);color:#fff}}.btn-primary:hover{{background:#192235;color:#fff}}
+.btn-sec{{background:var(--surface);color:var(--ink);border-color:var(--line-strong)}}
+.hero{{padding:54px 0 38px;border-bottom:1px solid var(--line)}}
+.eyebrow{{font-family:var(--font-mono);font-size:11.5px;font-weight:650;letter-spacing:0.08em;text-transform:uppercase;color:var(--emerald);margin:0 0 12px}}
+h1{{font-size:clamp(2rem,3.8vw,3rem);line-height:1.08;letter-spacing:-0.034em;font-weight:800;margin:0 0 16px;max-width:22ch}}
+.sub{{font-size:16px;color:var(--ink-2);max-width:64ch;margin:0 0 24px}}
+section.block{{padding:44px 0;border-bottom:1px solid var(--line)}}
+section.block:last-of-type{{border-bottom:none}}
+h2{{font-size:1.55rem;letter-spacing:-0.025em;margin:0 0 10px}}
+.grid-3{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-top:20px}}
+.grid-2{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin-top:18px}}
+@media (max-width:860px){{.grid-3,.grid-2{{grid-template-columns:minmax(0,1fr)}}}}
+.card{{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:22px;box-shadow:var(--shadow-sm);min-width:0}}
+.price{{font-family:var(--font-mono);font-size:22px;font-weight:750;color:var(--emerald);margin:8px 0 4px}}
+.tag{{display:inline-block;font-family:var(--font-mono);font-size:11px;font-weight:650;padding:2px 8px;border-radius:6px;background:var(--emerald-bg);color:var(--emerald);border:1px solid var(--emerald-line)}}
+.card h3{{margin:10px 0 6px;font-size:16px}}
+.card p{{margin:0;font-size:13.5px;color:var(--ink-2);line-height:1.56}}
+.card code{{font-size:12px;background:var(--surface-alt);padding:1px 5px;border-radius:4px;color:var(--ink)}}
+.console{{background:var(--console);border-radius:12px;overflow:hidden;border:1px solid rgba(11,16,27,0.85);min-width:0}}
+.console-head{{padding:10px 14px;background:var(--console-2);color:#94a3b8;font-family:var(--font-mono);font-size:11.5px;border-bottom:1px solid rgba(255,255,255,0.08)}}
+.console pre{{margin:0;padding:16px;color:var(--console-ink);font-size:12.4px;line-height:1.58;overflow-x:auto;scrollbar-color:#334155 #0c111b;scrollbar-width:thin}}
+.rebate-bar{{background:var(--emerald-bg);border:1px solid var(--emerald-line);border-radius:var(--radius);padding:18px 20px;font-size:14px;color:#064e3b}}
+footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}}
+</style></head><body>
+<nav class="topbar">
+  <div class="topbar-in">
+    <a href="/" class="brand">
+      <svg width="24" height="24" viewBox="0 0 64 64" aria-hidden="true">
+        <rect width="64" height="64" rx="14" fill="#0b101b"/>
+        <path d="M32 12L49 20V33C49 43.2 41.7 50.8 32 54C22.3 50.8 15 43.2 15 33V20L32 12Z" fill="none" stroke="#10b981" stroke-width="4" stroke-linejoin="round"/>
+        <path d="M25 32.5L30 37.5L40 27" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span>ai-agentz / shield</span>
+    </a>
+    <div class="nav-links">
+      <a href="/">Cleanroom Home</a>
+      <a href="#tools">Phase 1 Tools</a>
+      <a href="#integrate">GitHub Action &amp; MCP</a>
+      <a href="/openapi.json">OpenAPI</a>
+    </div>
+    <a href="/#b2b-subscriptions" class="btn btn-primary">Get API Key</a>
+  </div>
+</nav>
+
+<main class="wrap">
+  <header class="hero">
+    <p class="eyebrow">Counter-REA Defense &middot; Zero-Retention &middot; Zero-Debit-on-Failure</p>
+    <h1>Anti-RE Shield for shipped apps, APIs, and AI agents.</h1>
+    <p class="sub">Defend JS/TS bundles, desktop apps, and web APIs against AI reverse-engineering MCP bridges (REA, Ghidra/HAR reconstruction, and unauthorized clones) without $50k enterprise contracts. Pay per call in Base/Solana USDC or with a monthly <code>agz_live_...</code> API key. Authorized defensive use only (<code>authorized_owner: true</code>).</p>
+    <div style="display:flex;flex-wrap:wrap;gap:12px">
+      <a href="#tools" class="btn btn-primary">Inspect Live Phase 1 Tools</a>
+      <a href="/" class="btn btn-sec">Back to Live Playground</a>
+    </div>
+  </header>
+
+  <section class="block" id="tools">
+    <p class="eyebrow">Phase 1 &middot; Live Now (100% RAM-Only, Up to 1.5 MB)</p>
+    <h2>Deterministic Anti-RE Micro-Tools</h2>
+    <div class="grid-3">
+      <div class="card">
+        <span class="tag">POST /api/v1/audit_re_exposure</span>
+        <div class="price">$0.015 <small style="font-size:12px;color:var(--muted)">(15,000 atomic)</small></div>
+        <h3>Bundle &amp; Manifest Exposure Audit</h3>
+        <p>Scans JS/TS bundles, <code>package.json</code>, or manifests for leaked source maps, hardcoded secrets, Electron/Tauri IPC risks, and unguarded routes. Returns a 0&ndash;100 <code>cloneability_score</code> and actionable remediation patches.</p>
+      </div>
+      <div class="card">
+        <span class="tag">POST /api/v1/har_clone_surface_audit</span>
+        <div class="price">$0.025 <small style="font-size:12px;color:var(--muted)">(25,000 atomic)</small></div>
+        <h3>HAR Clone Surface Audit</h3>
+        <p>Audits HAR captures against REA <code>inspect_web_network_capture</code> reconstruction: maps exposed endpoints, verbose stack/model/banner leaks, timing oracles, and outputs copy-ready Caddy hardening fixes.</p>
+      </div>
+      <div class="card">
+        <span class="tag">POST /api/v1/inject_clone_canaries</span>
+        <div class="price">$0.050 <small style="font-size:12px;color:var(--muted)">(50,000 atomic)</small></div>
+        <h3>Deterministic Clone Canaries + Ed25519</h3>
+        <p>Injects runtime-inert deterministic canaries into JS/TS or JSON/OpenAPI payloads and returns an offline-verifiable <strong>Ed25519 ownership receipt</strong> to defeat fake &ldquo;clean-room&rdquo; clone defenses.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" id="integrate">
+    <p class="eyebrow">Drop-In CI &amp; Coding Agent Integration</p>
+    <h2>10-Line GitHub Action &amp; MCP Config</h2>
+    <div class="grid-2">
+      <div class="console">
+        <div class="console-head">.github/workflows/anti-re-shield.yml</div>
+        <pre>{_html_escape(gha_snippet)}</pre>
+      </div>
+      <div class="console">
+        <div class="console-head">Claude Code / Cursor / Windsurf MCP Config</div>
+        <pre>{_html_escape(mcp_snippet)}</pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="block">
+    <div class="rebate-bar">
+      <strong>10% A2A &amp; Partner Referral Rebate:</strong> Pass <code>X-X402-Referrer: &lt;your_evm_wallet&gt;</code> (or <code>referrer_wallet</code>) on any paid x402 Anti-RE Shield call to accrue an automatic <strong>{active_x402.referrer_bps / 100:.1f}%</strong> atomic USDC rebate on settled calls. Every response also emits a hash-chained ES256 <code>X-Swarm-Audit-Receipt</code>.
+    </div>
+  </section>
+</main>
+
+<footer class="wrap">
+  ai-agentz.com Anti-RE Shield &middot; Defensive Use Only (<code>authorized_owner: true</code>) &middot; <a href="/">Home</a> &middot; <a href="/.well-known/x402.json">x402 Manifest</a> &middot; <a href="/openapi.json">OpenAPI 3.1</a>
+</footer>
+</body></html>"""
+        return HTMLResponse(shield_html)
 
     async def mcp_registry_auth_proof(_request: Request) -> PlainTextResponse:
         proof = os.getenv("MCP_REGISTRY_AUTH_PROOF", "").strip()
@@ -5478,6 +5737,7 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
         debug=False,
         routes=[
             Route("/", endpoint=landing_page, methods=["GET"]),
+            Route("/shield", endpoint=shield_page, methods=["GET"]),
             Route("/playground.js", endpoint=playground_js, methods=["GET"]),
             Route("/health", endpoint=health, methods=["GET"]),
             Route("/.well-known/agent.json", endpoint=agent_card, methods=["GET"]),
@@ -5552,7 +5812,11 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
     inner_app.state.broker = broker
     inner_app.state.metrics = metrics_collector
     inner_app.state.mcp = mcp
-    return wrapped  # type: ignore[return-value]
+
+    from server.anti_re_middleware import AntiREHardeningMiddleware
+
+    hardened = AntiREHardeningMiddleware(wrapped)
+    return hardened  # type: ignore[return-value]
 
 
 class _LazyASGIApp:

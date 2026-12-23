@@ -71,7 +71,7 @@ def test_sprint1_ucp_erc8004_server_json_and_sandbox_trial(
         r_ucp = client.get("/.well-known/ucp")
         assert r_ucp.status_code == 200
         ucp = r_ucp.json()["ucp"]
-        assert ucp["catalogCount"] == 23
+        assert ucp["catalogCount"] == 26
         assert any(s["sku"] == "x402_compliance_evidence_pack" for s in ucp["catalog"])
         assert any(h["id"] == "ap2_stripe_fiat_blind_mint" for h in ucp["paymentHandlers"])
 
@@ -80,7 +80,7 @@ def test_sprint1_ucp_erc8004_server_json_and_sandbox_trial(
         assert r_erc.status_code == 200
         erc_doc = r_erc.json()
         assert validate_erc8004_manifest(erc_doc) == []
-        assert erc_doc["activeToolCount"] == 23
+        assert erc_doc["activeToolCount"] == 26
 
         # 3. 402 response includes Cache-Control: no-store, private (Five-Attack defense)
         r_402 = client.post("/api/v1/x402_cleanroom_pii_firewall", json={"text": "hello@acme.io"})
@@ -683,7 +683,7 @@ def test_triad_v211_reliability_security_and_conversion_upgrades(
 
         mcp_card = client.get("/.well-known/mcp.json").json()
         assert mcp_card["version"] == "2.2.0"
-        assert "23 x402 v2" in mcp_card["description"]
+        assert "26 x402 v2" in mcp_card["description"]
 
         paycheck = client.get("/.well-known/paycheck.json").json()
         assert "/api/v1/x402_cleanroom_pii_firewall" in paycheck["tests"]

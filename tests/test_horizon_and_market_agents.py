@@ -382,7 +382,7 @@ def test_market_strategist_paginates_multi_page_bazaar_and_renders_dashboard_ops
         )
 
     assert offsets_seen == [0, 200]
-    assert rep["base_mainnet_mcp_landscape"]["our_indexed_tools_count"] == 23
+    assert rep["base_mainnet_mcp_landscape"]["our_indexed_tools_count"] == 26
     assert rep["competitive_position_score"] == 100.0
     # Outlier $999,999 filtered out -> median is 4000 atomic
     assert rep["base_mainnet_mcp_landscape"]["pricing_benchmark"]["competitor_median_atomic"] == 4000
@@ -397,5 +397,5 @@ def test_market_strategist_paginates_multi_page_bazaar_and_renders_dashboard_ops
         r_dash = tc.get("/dashboard", headers={"Authorization": "Bearer ops-secret-token"})
         assert r_dash.status_code == 200
         assert "5. Autonomous Ops: Watchdog, HorizonScout &amp; Market Intel" in r_dash.text
-        assert "23/23 tools in PayAI Bazaar" in r_dash.text
+        assert "26/26 tools in PayAI Bazaar" in r_dash.text
 

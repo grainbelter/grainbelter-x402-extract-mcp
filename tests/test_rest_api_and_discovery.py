@@ -77,7 +77,7 @@ async def test_all_12_rest_endpoints_emit_valid_http_bazaar_402_challenges(tmp_p
     app, _ledger, _state, fac_client = _build_test_app(tmp_path)
     reg = build_full_pricing_registry()
     specs = reg.list_active()
-    assert len(specs) == 23
+    assert len(specs) == 26
 
     async with fac_client:
         async with app.app.router.lifespan_context(app.app):  # type: ignore[attr-defined]
@@ -317,7 +317,7 @@ async def test_mcp_accept_header_normalization_prevents_406(tmp_path: Path) -> N
                     json=rpc,
                 )
                 assert r_star.status_code == 200
-                assert len(r_star.json()["result"]["tools"]) == 23
+                assert len(r_star.json()["result"]["tools"]) == 26
 
                 # Omitted Accept header
                 req_no_accept = client.build_request(
@@ -329,7 +329,7 @@ async def test_mcp_accept_header_normalization_prevents_406(tmp_path: Path) -> N
                 req_no_accept.headers.pop("accept", None)
                 r_none = await client.send(req_no_accept)
                 assert r_none.status_code == 200
-                assert len(r_none.json()["result"]["tools"]) == 23
+                assert len(r_none.json()["result"]["tools"]) == 26
 
 
 @pytest.mark.asyncio
@@ -353,7 +353,7 @@ async def test_all_public_discovery_and_crawler_routes_return_200(tmp_path: Path
                 # REST index and single-tool descriptor
                 r_idx = await client.get("/api/v1")
                 assert r_idx.status_code == 200
-                assert r_idx.json()["toolCount"] == 23
+                assert r_idx.json()["toolCount"] == 26
 
                 r_desc = await client.get("/api/v1/firewall_payload")
                 assert r_desc.status_code == 200
@@ -368,19 +368,19 @@ async def test_all_public_discovery_and_crawler_routes_return_200(tmp_path: Path
                 disc = r_x402_disc.json()
                 assert disc["version"] == 1
                 assert disc["x402Version"] == 2
-                assert len(disc["resources"]) == 23
+                assert len(disc["resources"]) == 26
                 assert "POST https://ai-agentz.com/api/v1/validate_json_schema" in disc["resources"]
                 assert disc["manifestUrl"] == "https://ai-agentz.com/.well-known/x402.json"
                 assert r_x402_json.status_code == 200
-                assert r_x402_json.json()["resourceCount"] == 23
-                assert r_x402_json.json()["restResourceCount"] == 23
+                assert r_x402_json.json()["resourceCount"] == 26
+                assert r_x402_json.json()["restResourceCount"] == 26
 
                 # OpenAPI 3.1.0 spec with concrete data & 422 schemas
                 r_oa = await client.get("/openapi.json")
                 assert r_oa.status_code == 200
                 oa = r_oa.json()
                 assert oa["openapi"] == "3.1.0"
-                assert len(oa["paths"]) == 31
+                assert len(oa["paths"]) == 34
                 assert "/api/v1/billing/subscribe" in oa["paths"]
                 assert "/api/v1/extract_structured_json" in oa["paths"]
                 val_200 = oa["paths"]["/api/v1/validate_json_schema"]["post"]["responses"]["200"]
@@ -401,7 +401,7 @@ async def test_all_public_discovery_and_crawler_routes_return_200(tmp_path: Path
                 # agents.json
                 r_agents = await client.get("/agents.json")
                 assert r_agents.status_code == 200
-                assert len(r_agents.json()["tools"]) == 23
+                assert len(r_agents.json()["tools"]) == 26
 
                 # /.well-known/glama.json
                 r_glama = await client.get("/.well-known/glama.json")
@@ -700,7 +700,7 @@ async def test_f05_f06_f10_f11_rate_limit_accept_ops_probes_and_rest_demo_client
                     json=rpc,
                 )
                 assert r_app_star.status_code == 200
-                assert len(r_app_star.json()["result"]["tools"]) == 23
+                assert len(r_app_star.json()["result"]["tools"]) == 26
 
                 # Malformed JSON floods on POST /api/v1/* MUST hit 429 rate limit before parsing (F-10)
                 statuses = []

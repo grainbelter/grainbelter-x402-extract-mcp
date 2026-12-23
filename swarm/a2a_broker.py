@@ -44,6 +44,7 @@ from swarm.extractor import (
 )
 from swarm.tools import (
     ToolExecutionResult,
+    run_audit_re_exposure,
     run_audit_x402_endpoint,
     run_base_onchain_intel,
     run_cleanroom_compliance_evidence_pack,
@@ -51,6 +52,8 @@ from swarm.tools import (
     run_cleanroom_hipaa_phi_scrubber,
     run_cleanroom_pii_firewall,
     run_cleanroom_secret_scanner,
+    run_har_clone_surface_audit,
+    run_inject_clone_canaries,
     run_private_financial_guardrail,
     run_solana_onchain_intel,
     run_classify_content_json,
@@ -547,6 +550,30 @@ class A2ABroker:
                 framework=str(arguments.get("framework", "eu_ai_act_art12")),
                 jwks=arguments.get("jwks") if isinstance(arguments.get("jwks"), dict) else None,
                 organization_id=arguments.get("organization_id"),
+            )
+
+        if tool_name == "audit_re_exposure":
+            return run_audit_re_exposure(
+                artifact_content=str(arguments.get("artifact_content", "")),
+                artifact_type=str(arguments.get("artifact_type", "auto")),
+                filename=str(arguments.get("filename", "")),
+                authorized_owner=bool(arguments.get("authorized_owner", False)),
+            )
+
+        if tool_name == "har_clone_surface_audit":
+            return run_har_clone_surface_audit(
+                har_payload=arguments.get("har_payload", ""),
+                authorized_owner=bool(arguments.get("authorized_owner", False)),
+            )
+
+        if tool_name == "inject_clone_canaries":
+            return run_inject_clone_canaries(
+                payload=str(arguments.get("payload", "")),
+                owner_id=str(arguments.get("owner_id", "")),
+                payload_format=str(arguments.get("payload_format", "auto")),
+                build_id=arguments.get("build_id"),
+                canary_count=int(arguments.get("canary_count", 3)),
+                authorized_owner=bool(arguments.get("authorized_owner", False)),
             )
 
         if tool_name == "crypto_market_brief":

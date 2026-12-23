@@ -2205,3 +2205,19 @@ from swarm.cleanroom_tools import (  # noqa: E402, F401
     run_private_financial_guardrail,
 )
 
+# ---------------------------------------------------------------------------
+# Re-exports: Phase 1 Anti-RE Shield Micro-Services (Tools #24-#26)
+# ---------------------------------------------------------------------------
+
+from swarm.tools_anti_re import (  # noqa: E402, F41
+    ANTI_RE_TOOL_NAMES,
+    AUDIT_RE_EXPOSURE_OUTPUT_SCHEMA,
+    HAR_CLONE_SURFACE_AUDIT_OUTPUT_SCHEMA,
+    INJECT_CLONE_CANARIES_OUTPUT_SCHEMA,
+    run_audit_re_exposure,
+    run_har_clone_surface_audit,
+    run_inject_clone_canaries,
+    verify_ed25519_ownership_receipt,
+)
+
+
