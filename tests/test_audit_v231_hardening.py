@@ -474,3 +474,44 @@ def test_repair_agent_wal_checkpoint_respects_budget_cooldown(tmp_path: Path) ->
     assert "frequently" in decision.resolution_note.lower()
 
 
+def test_cleanroom_access_extension_x402_v2_compliance_and_facilitator_strip(tmp_path: Path) -> None:
+    """v2.3.2: 402 extensions.cleanroomAccess must include x402 v2 'info' and be stripped before posting to facilitators (PayAI 403 fix)."""
+    from server.x402_middleware import X402PaymentMiddleware
+
+    ledger = SwarmLedger(tmp_path / "ledger.db")
+    cfg = X402Config(
+        public_base_url="https://ai-agentz.com",
+        pay_to="0x1111111111111111111111111111111111111111",
+    )
+    reg = build_full_pricing_registry()
+    mw = X402PaymentMiddleware(app=None, ledger=ledger, registry=reg, config=cfg)  # type: ignore[arg-type]
+    spec = reg.get_active("audit_re_exposure")
+    assert spec is not None
+
+    env = mw._build_402_envelope(spec, error="Payment required", request_path="/mcp")
+    ca = env["extensions"]["cleanroomAccess"]
+    assert isinstance(ca.get("info"), dict)
+    assert ca["monthlyApiKey"]["creditsPerCall"] == 2
+    assert ca["info"]["monthlyApiKey"]["creditsPerCall"] == 2
+
+    echoed_payload = {
+        "x402Version": 2,
+        "extensions": {
+            "cleanroomAccess": ca,
+            "bogusWithoutInfo": {"foo": "bar"},
+            "validCustom": {"info": {"ok": True}},
+        },
+        "payload": {"signature": "0x11", "authorization": {}},
+    }
+    reqs = env["accepts"][0]
+    fac_payload = mw._enrich_payment_payload_for_facilitator(
+        echoed_payload, spec, reqs, request_path="/mcp"
+    )
+    fac_ext = fac_payload.get("extensions") or {}
+    assert "bazaar" in fac_ext
+    assert "cleanroomAccess" not in fac_ext
+    assert "bogusWithoutInfo" not in fac_ext
+    assert fac_ext.get("validCustom") == {"info": {"ok": True}}
+
+
+

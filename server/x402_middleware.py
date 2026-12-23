@@ -2527,7 +2527,10 @@ class X402PaymentMiddleware:
                     if spec.tool_name in self._SANDBOX_ALLOWED_TOOLS
                     else None
                 )
-            extensions["cleanroomAccess"] = access_ext
+            extensions["cleanroomAccess"] = {
+                "info": dict(access_ext),
+                **access_ext,
+            }
         return {
             "x402Version": 2,
             "error": error,
@@ -2578,7 +2581,9 @@ class X402PaymentMiddleware:
             {
                 k: v
                 for k, v in raw_ext.items()
-                if k not in ("bazaar", "a2aBrokerage")
+                if k not in ("bazaar", "a2aBrokerage", "cleanroomAccess")
+                and isinstance(v, dict)
+                and "info" in v
             }
             if isinstance(raw_ext, dict)
             else {}
@@ -2592,7 +2597,7 @@ class X402PaymentMiddleware:
                 public_base_url=self.config.public_base_url
             )
         if brokerage_context is not None:
-            merged_ext["a2aBrokerage"] = dict(brokerage_context)
+            merged_ext["a2aBrokerage"] = {"info": dict(brokerage_context), **dict(brokerage_context)}
 
         if merged_ext:
             enriched["extensions"] = merged_ext
