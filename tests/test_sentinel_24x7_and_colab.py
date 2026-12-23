@@ -102,6 +102,11 @@ def test_sentinel_24x7_detects_caddy_errors_slow_latency_auto_warms_ollama_and_d
             # Expected unauthenticated 401 probes on API-key-gated billing endpoints -> must be ignored
             json.dumps({"status": 401, "duration": 0.005, "request": {"method": "GET", "uri": "/api/v1/billing/usage", "headers": {"User-Agent": ["Python-urllib/3.12"]}}}),
             json.dumps({"status": 401, "duration": 0.005, "request": {"method": "POST", "uri": "/api/v1/billing/portal", "headers": {"User-Agent": ["curl/8.5"]}}}),
+            # Unknown self-declared unpaid directory crawler hitting 402 5x -> must be auto-ignored!
+            *[
+                json.dumps({"status": 402, "duration": 0.003, "request": {"method": "POST", "uri": "/api/v1/x402_cleanroom_pii_firewall", "headers": {"User-Agent": ["BrandNewDirectory/1.0 (unpaid crawler; never pays)"]}}})
+                for _ in range(5)
+            ],
             # Real MCP client 403 error -> PROBLEM (HIGH)
             json.dumps({"status": 403, "duration": 0.012, "request": {"method": "POST", "uri": "/mcp", "headers": {"User-Agent": ["CustomAgent/1.0"]}}}),
             # Slow 28.5s LLM call -> PROBLEM (HIGH)
@@ -121,6 +126,7 @@ def test_sentinel_24x7_detects_caddy_errors_slow_latency_auto_warms_ollama_and_d
 
         assert "caddy_http_error:GET /api/v1/*:401" not in problem_fps
         assert "caddy_http_error:POST /api/v1/*:401" not in problem_fps
+        assert "funnel_unconverted_quotes:/api/v1/x402_cleanroom_pii_firewall" not in opp_fps
         assert "caddy_http_error:POST /mcp:403" in problem_fps
         assert "caddy_slow_latency:/api/v1/summarize_structured_json" in problem_fps
         assert "new_organic_revenue_milestone:1" in opp_fps

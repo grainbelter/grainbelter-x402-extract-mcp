@@ -122,6 +122,39 @@ _SYNTHETIC_UA_TOKENS = (
     "api-hub-observer",
 )
 
+# Self-declared unpaid bots, uptime monitors, crawlers, and directory indexers.
+# Intentionally excludes normal buyer SDK UAs (httpx, curl, node, @x402/fetch, CustomAgent).
+_SELF_DECLARED_UNPAID_UA_PHRASES = (
+    "never pays",
+    "never-pays",
+    "unpaid",
+    "list-only",
+    "never calls tools",
+    "uptime",
+    "observatory",
+    "crawler",
+    "spider",
+    "trust-scan",
+    "trust-probe",
+    "monitor",
+    "scanner",
+    "prober",
+    "catalog-bot",
+    "directory-bot",
+    "status/",
+    "check/",
+)
+
+
+def _is_synthetic_or_unpaid_scanner_ua(ua: str) -> bool:
+    """Return True for internal probes and self-declared unpaid x402 directory/uptime monitors."""
+    ua_lower = (ua or "").lower()
+    if any(tok in ua_lower for tok in _SYNTHETIC_UA_TOKENS):
+        return True
+    if any(phrase in ua_lower for phrase in _SELF_DECLARED_UNPAID_UA_PHRASES):
+        return True
+    return False
+
 
 def _chown_x402swarm_if_root(path: Path) -> None:
     if os.geteuid() != 0:
@@ -492,8 +525,7 @@ def analyze_caddy_json_logs(
         hdrs = req.get("headers") if isinstance(req.get("headers"), dict) else {}
         ua_list = hdrs.get("User-Agent") or hdrs.get("user-agent") or []
         ua = str(ua_list[0] if isinstance(ua_list, list) and ua_list else (ua_list or "unknown"))[:120]
-        ua_lower = ua.lower()
-        is_synthetic = any(tok in ua_lower for tok in _SYNTHETIC_UA_TOKENS)
+        is_synthetic = _is_synthetic_or_unpaid_scanner_ua(ua)
 
         has_payment_sig = bool(
             hdrs.get("Payment-Signature")

@@ -1,0 +1,49 @@
+name: 24x7 External Black-Box Sentinel
+
+on:
+  schedule:
+    # Runs every 20 minutes from GitHub's external cloud (free on public repos, never recycles like Colab)
+    - cron: "*/20 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: external-sentinel
+  cancel-in-progress: false
+
+jobs:
+  external-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install lightweight probe dependency
+        run: pip install --quiet httpx
+
+      - name: Run external black-box E2E probe & heartbeat ingest
+        env:
+          X402_OPERATOR_TOKEN: ${{ secrets.X402_OPERATOR_TOKEN }}
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          ALERT_NTFY_TOPIC: ${{ secrets.ALERT_NTFY_TOPIC }}
+        run: |
+          EXTRA_FLAGS=""
+          MINUTE="$(date -u '+%M')"
+          # Run full Bazaar market scan once per hour (minutes 00-19) and fast E2E heartbeat every 20m
+          if [ "${MINUTE#0}" -ge 20 ]; then
+            EXTRA_FLAGS="--skip-market-scan"
+          fi
+          python scripts/colab_24x7_sentinel.py \
+            --once \
+            --base-url "https://ai-agentz.com" \
+            --runtime-tier "github-actions" \
+            --checks-completed "${GITHUB_RUN_NUMBER:-1}" \
+            $EXTRA_FLAGS

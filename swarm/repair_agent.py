@@ -414,6 +414,30 @@ class AutonomousRepairAgent:
                     repair_log=[f"Matched benign external scanner signature on `{fingerprint}`; suppressed noise."],
                 )
 
+        # 2b. Low-volume (<5x) unpaid HTTP 404 probes while /health is 200 OK -> L1 auto-triage
+        #     (Paid 404s, >=5x spikes, 403/429, or degraded /health still escalate to L3_ANTIGRAVITY.)
+        if status_code == 404 and "paid_attempt=false" in ev_lower:
+            m_cnt = re.search(r"recorded\s+(\d+)\s+response", ev_lower)
+            err_count = int(m_cnt.group(1)) if m_cnt else 1
+            if err_count < 5:
+                health_ok, _ = self._probe_local_health(client)
+                if health_ok:
+                    return RepairDecision(
+                        playbook_id="kb_benign_external_scanner_4xx",
+                        tier="L1_AUTO",
+                        outcome="suppressed_benign",
+                        auto_fixed=True,
+                        escalation_level="NONE",
+                        resolution_note=(
+                            f"Auto-triaged low-volume unpaid HTTP 404 probe ({err_count}x in 12m); "
+                            "local `/health` verified 200 OK."
+                        ),
+                        repair_log=[
+                            f"Verified paid_attempt=False, count={err_count}<5, and `/health` 200 OK on `{fingerprint}`.",
+                            "Auto-resolved without L3 escalation (paid errors, 500s, and >=5x spikes still escalate).",
+                        ],
+                    )
+
         # 3. Upstream 502/503/504 -> check if transient restart blip or genuinely down
         if status_code in (502, 503, 504):
             log: list[str] = []

@@ -522,7 +522,7 @@ def run_sentinel_cycle(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="24/7 Google Colab External Sentinel for x402-extract-mcp")
+    parser = argparse.ArgumentParser(description="24/7 External Sentinel (GitHub Actions / Google Colab) for x402-extract-mcp")
     parser.add_argument("--base-url", default=os.getenv("PUBLIC_BASE_URL", "https://ai-agentz.com"))
     parser.add_argument("--token", default=os.getenv("X402_OPERATOR_TOKEN", os.getenv("METRICS_AUTH_TOKEN", "")))
     parser.add_argument("--interval-seconds", type=int, default=300, help="E2E probe interval (default: 300s = 5m)")
@@ -534,16 +534,30 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--webhook-url", default=os.getenv("ALERT_WEBHOOK_URL", ""))
     parser.add_argument("--ntfy-topic", default=os.getenv("ALERT_NTFY_TOPIC", ""))
-    parser.add_argument("--once", action="store_true", help="Run a single E2E + market scan cycle and exit")
+    parser.add_argument(
+        "--runtime-tier",
+        default=("github-actions" if os.getenv("GITHUB_ACTIONS", "").lower() == "true" else ""),
+        help="Optional runtime label reported in heartbeat (e.g. github-actions, colab-cpu)",
+    )
+    parser.add_argument("--checks-completed", type=int, default=1, help="Check counter for --once runs")
+    parser.add_argument("--skip-market-scan", action="store_true", help="Skip CDP/PayAI market scan in --once mode")
+    parser.add_argument("--once", action="store_true", help="Run a single E2E + optional market scan cycle and exit")
     args = parser.parse_args(argv)
 
     if args.once:
         out = run_sentinel_cycle(
             base_url=args.base_url,
             operator_token=args.token,
-            run_market_scan=True,
-            checks_completed=1,
+            run_market_scan=not args.skip_market_scan,
+            checks_completed=max(1, int(args.checks_completed)),
+            runtime_tier=(args.runtime_tier or None),
         )
+        if not out["probe"]["ok"]:
+            msg = (
+                f"[x402 CRITICAL] {args.base_url} failed external probe "
+                f"({out['heartbeat']['runtime_tier']}): {out['probe']['failures']}"
+            )
+            send_out_of_band_alert(msg, webhook_url=args.webhook_url, ntfy_topic=args.ntfy_topic)
         print(json.dumps(out, indent=2, sort_keys=True))
         return 0 if out["probe"]["ok"] else 1
 

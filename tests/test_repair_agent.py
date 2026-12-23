@@ -223,3 +223,61 @@ def test_repair_agent_suppresses_benign_scanner_4xx_and_escalates_http_500_in_se
     assert l3_list[0]["diagnostic_bundle"]["recent_error_lines"] == ["Traceback: ValueError in extractor"]
     assert res["scan_summary"]["auto_repaired_count"] == 1
     assert res["scan_summary"]["l3_escalated_count"] == 1
+
+
+def test_repair_agent_auto_triages_low_volume_unpaid_404_but_escalates_paid_or_spike_404(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "repair_404.db"
+    SwarmLedger(db_path)
+
+    def ok_http(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok", "solana_enabled": True, "audit_receipt_enabled": True})
+        return httpx.Response(200, json={})
+
+    with httpx.Client(transport=httpx.MockTransport(ok_http)) as client:
+        agent = AutonomousRepairAgent(
+            db_path=db_path,
+            cmd_runner=lambda *a, **kw: (0, "active\n", ""),
+            http_client=client,
+        )
+        history: dict[str, list[int]] = {}
+
+        # Low-volume (2x) unpaid 404 while /health is 200 OK -> L1 auto-suppressed
+        d_benign = agent.evaluate_and_repair(
+            fingerprint="caddy_http_error:GET /api/v1/*:404",
+            kind="PROBLEM",
+            severity="HIGH",
+            evidence="Caddy access log recorded 2 response(s) with HTTP 404 on `GET /api/v1/*` (paid_attempt=False, sample User-Agent='Mozilla/5.0').",
+            repair_history=history,
+            now=1_900_000_000,
+        )
+        assert d_benign.outcome == "suppressed_benign"
+        assert d_benign.auto_fixed is True
+        assert d_benign.escalation_level == "NONE"
+
+        # Paid 404 -> MUST escalate L3_ANTIGRAVITY!
+        d_paid = agent.evaluate_and_repair(
+            fingerprint="caddy_http_error:POST /api/v1/*:404",
+            kind="PROBLEM",
+            severity="CRITICAL",
+            evidence="Caddy access log recorded 1 response(s) with HTTP 404 on `POST /api/v1/*` (paid_attempt=True, sample User-Agent='BuyerSDK/1.0').",
+            repair_history=history,
+            now=1_900_000_010,
+        )
+        assert d_paid.outcome == "escalated_l3"
+        assert d_paid.escalation_level == "L3_ANTIGRAVITY"
+
+        # High-volume (>=5x) unpaid 404 spike -> MUST escalate L3_ANTIGRAVITY!
+        d_spike = agent.evaluate_and_repair(
+            fingerprint="caddy_http_error:GET /api/v1/*:404",
+            kind="PROBLEM",
+            severity="HIGH",
+            evidence="Caddy access log recorded 6 response(s) with HTTP 404 on `GET /api/v1/*` (paid_attempt=False, sample User-Agent='BuyerSDK/1.0').",
+            repair_history=history,
+            now=1_900_000_020,
+        )
+        assert d_spike.outcome == "escalated_l3"
+        assert d_spike.escalation_level == "L3_ANTIGRAVITY"
+
