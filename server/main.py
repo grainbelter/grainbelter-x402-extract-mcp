@@ -1837,6 +1837,20 @@ def create_app(
 
         from server.billing import SUBSCRIPTION_PLANS, generate_api_key
 
+        if request.method == "GET":
+            base = active_x402.public_base_url.rstrip("/")
+            return JSONResponse(
+                {
+                    "endpoint": f"{base}/api/v1/billing/claim-key",
+                    "method": "POST",
+                    "description": "Verify a completed Stripe subscription Checkout session (cs_live_...) and issue a one-time agz_live_... Bearer API key.",
+                    "example_request": {"session_id": "cs_live_..."},
+                    "subscribe_endpoint": f"{base}/api/v1/billing/subscribe",
+                    "plans_endpoint": f"{base}/api/v1/billing/plans",
+                },
+                headers={"Cache-Control": "no-store, private"},
+            )
+
         mw = getattr(request.app.state, "x402_middleware", None)
         if mw is not None:
             allowed, retry_after = mw.rate_limiter.allow(mw._extract_client_key(request.scope))
@@ -2000,6 +2014,20 @@ def create_app(
         from urllib.parse import urlparse as _urlparse
 
         from server.billing import extract_bearer_api_key, hash_api_key
+
+        if request.method == "GET":
+            base = active_x402.public_base_url.rstrip("/")
+            return JSONResponse(
+                {
+                    "endpoint": f"{base}/api/v1/billing/portal",
+                    "method": "POST",
+                    "auth": "Authorization: Bearer agz_live_...",
+                    "description": "Create a self-service Stripe Billing Portal session to manage invoices, payment methods, or subscription cancellation.",
+                    "example_request": {"return_url": f"{base}/"},
+                    "plans_endpoint": f"{base}/api/v1/billing/plans",
+                },
+                headers={"Cache-Control": "no-store, private"},
+            )
 
         raw_key = extract_bearer_api_key(dict(request.headers))
         if not raw_key:
@@ -5485,9 +5513,9 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
             Route("/api/v1/stripe/webhook", endpoint=stripe_webhook, methods=["POST"]),
             Route("/api/v1/billing/plans", endpoint=billing_plans, methods=["GET"]),
             Route("/api/v1/billing/subscribe", endpoint=billing_subscribe, methods=["GET", "POST"]),
-            Route("/api/v1/billing/claim-key", endpoint=billing_claim_key, methods=["POST"]),
+            Route("/api/v1/billing/claim-key", endpoint=billing_claim_key, methods=["GET", "POST"]),
             Route("/api/v1/billing/usage", endpoint=billing_usage, methods=["GET"]),
-            Route("/api/v1/billing/portal", endpoint=billing_portal, methods=["POST"]),
+            Route("/api/v1/billing/portal", endpoint=billing_portal, methods=["GET", "POST"]),
             Route("/api/v1/{tool_name:str}", endpoint=rest_tool_endpoint, methods=["GET", "POST"]),
             Route("/api/v1/{tool_name:str}/", endpoint=rest_tool_endpoint, methods=["GET", "POST"]),
             Route("/metrics", endpoint=metrics_endpoint, methods=["GET"]),

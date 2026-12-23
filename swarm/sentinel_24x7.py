@@ -111,6 +111,15 @@ _SYNTHETIC_UA_TOKENS = (
     "toolvetprobe",
     "x402-service-finder-probe",
     "frames-ag-catalog-bot",
+    "x402-doctor-trust-scan",
+    "kertivostatus",
+    "bxzxxr-archive",
+    "vet402-observatory",
+    "x402trust/",
+    "apistrust/",
+    "agents-trust-probe",
+    "toolassay",
+    "api-hub-observer",
 )
 
 
