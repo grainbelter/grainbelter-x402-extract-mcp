@@ -22,5 +22,29 @@
   "engines": {
     "node": ">=20.0.0"
   },
+  "keywords": [
+    "mcp",
+    "x402",
+    "privacy",
+    "pii",
+    "hipaa",
+    "eu-ai-act",
+    "anti-re",
+    "security",
+    "cleanroom"
+  ],
+  "homepage": "https://ai-agentz.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/grainbelter/grainbelter-x402-extract-mcp.git",
+    "directory": "sdk/ts"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  },
   "license": "MIT"
 }

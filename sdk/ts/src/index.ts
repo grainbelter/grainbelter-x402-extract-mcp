@@ -176,7 +176,7 @@ export function xchacha20Poly1305Encrypt(
     authTagLength: 16,
   });
   if (aad.length > 0) {
-    cipher.setAAD(aad);
+    cipher.setAAD(aad, { plaintextLength: plaintext.length });
   }
   const ct = cipher.update(plaintext);
   const final = cipher.final();
@@ -204,10 +204,17 @@ export function xchacha20Poly1305Decrypt(
     authTagLength: 16,
   });
   if (aad.length > 0) {
-    decipher.setAAD(aad);
+    decipher.setAAD(aad, { plaintextLength: ct.length });
   }
   decipher.setAuthTag(tag);
   return new Uint8Array(Buffer.concat([decipher.update(ct), decipher.final()]));
+}
+
+function toBufferSource(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (bytes.buffer instanceof ArrayBuffer) {
+    return bytes as Uint8Array<ArrayBuffer>;
+  }
+  return new Uint8Array(bytes);
 }
 
 async function deriveSymmetricKey(
@@ -216,8 +223,8 @@ async function deriveSymmetricKey(
   saltPubB: Uint8Array,
 ): Promise<Uint8Array> {
   const subtle = globalThis.crypto.subtle;
-  const saltBuf = await subtle.digest("SHA-256", concatBytes(saltPubA, saltPubB));
-  const hkdfKey = await subtle.importKey("raw", sharedSecret, "HKDF", false, ["deriveBits"]);
+  const saltBuf = await subtle.digest("SHA-256", toBufferSource(concatBytes(saltPubA, saltPubB)));
+  const hkdfKey = await subtle.importKey("raw", toBufferSource(sharedSecret), "HKDF", false, ["deriveBits"]);
   const bits = await subtle.deriveBits(
     {
       name: "HKDF",
@@ -252,7 +259,7 @@ export async function sealEncryptedEnvelope(
   const ephPubBytes = new Uint8Array(await subtle.exportKey("raw", ephPair.publicKey));
   const recipientPubKey = await subtle.importKey(
     "raw",
-    options.recipientPubBytes,
+    toBufferSource(options.recipientPubBytes),
     { name: "X25519" },
     false,
     [],
@@ -321,7 +328,7 @@ export async function openEncryptedEnvelope(
     myPubBytes = b64urlDecode(jwk.x);
   }
 
-  const ephPubKey = await subtle.importKey("raw", ephPubBytes, { name: "X25519" }, false, []);
+  const ephPubKey = await subtle.importKey("raw", toBufferSource(ephPubBytes), { name: "X25519" }, false, []);
   const sharedBits = await subtle.deriveBits(
     { name: "X25519", public: ephPubKey },
     options.recipientPrivateKey,
@@ -465,8 +472,8 @@ export async function verifyAuditReceipt(
     const ok = await subtle.verify(
       { name: "ECDSA", hash: "SHA-256" },
       pubKey,
-      rawSig,
-      signingInput,
+      toBufferSource(rawSig),
+      toBufferSource(signingInput),
     );
     if (!ok) {
       return { valid: false, claims: null, reason: "Invalid ES256 signature." };
@@ -498,7 +505,7 @@ export async function verifyEd25519OwnershipReceipt(
       return false;
     }
     const subtle = globalThis.crypto.subtle;
-    const digestBuf = await subtle.digest("SHA-256", pubBytes);
+    const digestBuf = await subtle.digest("SHA-256", toBufferSource(pubBytes));
     const digestHex = Array.from(new Uint8Array(digestBuf))
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
@@ -552,8 +559,8 @@ export async function verifyEd25519OwnershipReceipt(
       signedObj[k] = receipt[k];
     }
     const canonical = new TextEncoder().encode(jcsSerialize(signedObj));
-    const pubKey = await subtle.importKey("raw", pubBytes, { name: "Ed25519" }, false, ["verify"]);
-    return await subtle.verify({ name: "Ed25519" }, pubKey, sigBytes, canonical);
+    const pubKey = await subtle.importKey("raw", toBufferSource(pubBytes), { name: "Ed25519" }, false, ["verify"]);
+    return await subtle.verify({ name: "Ed25519" }, pubKey, toBufferSource(sigBytes), toBufferSource(canonical));
   } catch {
     return false;
   }
