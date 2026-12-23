@@ -15,7 +15,15 @@
 
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+INIT_KEYS=false
+for arg in "$@"; do
+  case "${arg}" in
+    --init-keys) INIT_KEYS=true ;;
+  esac
+done
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="${AURANODE_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
 DIST_DIR="${AURANODE_DIST_DIR:-${ROOT_DIR}/dist}"
 MANIFEST_PATH="${DIST_DIR}/.bla-manifest.json"
 PRIV_KEY="${AURANODE_ED25519_PRIV_KEY:-${HOME}/.config/auranode/bla-ed25519-priv.pem}"
@@ -23,16 +31,25 @@ PUB_KEY="${AURANODE_ED25519_PUB_KEY:-${HOME}/.config/auranode/bla-ed25519-pub.pe
 BLA_VERSION="${BLA_AGENTS_VERSION:-3.10.19}"
 BUILD_ID="auranode-$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 4)"
 
-echo "[Track 1B] Starting polymorphic hardened build: ${BUILD_ID}"
+echo "[Track 1B] Starting polymorphic hardened build: ${BUILD_ID} (root=${ROOT_DIR})"
 
-# 1. Verify Ed25519 signing keypair exists (never auto-ship unsigned manifests)
+# 1. Verify (or initialize with --init-keys) Ed25519 signing keypair outside repo
 if [[ ! -f "${PRIV_KEY}" || ! -f "${PUB_KEY}" ]]; then
-  echo "[Track 1B] Ed25519 manifest keypair not found at ${PRIV_KEY} / ${PUB_KEY}."
-  echo "Generate once (outside repo) via:"
-  echo "  mkdir -p \"\$(dirname '${PRIV_KEY}')\""
-  echo "  openssl genpkey -algorithm ED25519 -out '${PRIV_KEY}' && chmod 600 '${PRIV_KEY}'"
-  echo "  openssl pkey -in '${PRIV_KEY}' -pubout -out '${PUB_KEY}'"
-  exit 1
+  if [[ "${INIT_KEYS}" == "true" ]]; then
+    mkdir -p "$(dirname "${PRIV_KEY}")"
+    openssl genpkey -algorithm ED25519 -out "${PRIV_KEY}"
+    chmod 600 "${PRIV_KEY}"
+    openssl pkey -in "${PRIV_KEY}" -pubout -out "${PUB_KEY}"
+    chmod 644 "${PUB_KEY}"
+    echo "[Track 1B] Generated new Ed25519 manifest keypair at ${PRIV_KEY} / ${PUB_KEY}"
+  else
+    echo "[Track 1B] Ed25519 manifest keypair not found at ${PRIV_KEY} / ${PUB_KEY}."
+    echo "Re-run with --init-keys to create them automatically outside the repo, or run:"
+    echo "  mkdir -p \"\$(dirname '${PRIV_KEY}')\""
+    echo "  openssl genpkey -algorithm ED25519 -out '${PRIV_KEY}' && chmod 600 '${PRIV_KEY}'"
+    echo "  openssl pkey -in '${PRIV_KEY}' -pubout -out '${PUB_KEY}'"
+    exit 1
+  fi
 fi
 
 # 2. Rotate fresh cryptographically random `.blarc` seed per build (prevents static seed folding)
@@ -106,6 +123,25 @@ PY
 
 echo "[Track 1B] Verifying Ed25519 signed manifest..."
 npx -y "bla-agents@${BLA_VERSION}" verify-manifest "${MANIFEST_PATH}" --public-key "${PUB_KEY}"
+
+# 6. Optional Symbiotic Release Gate via https://ai-agentz.com/api/v1/audit_re_exposure
+if [[ -n "${AI_AGENTZ_API_KEY:-}" ]] && command -v jq >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
+  MAIN_JS="$(find "${DIST_DIR}" -maxdepth 3 -type f \( -name '*.js' -o -name '*.mjs' \) -size -1500k | head -n 1 || true)"
+  if [[ -n "${MAIN_JS}" ]]; then
+    echo "[Track 1B] Running ai-agentz Anti-RE Shield gate on ${MAIN_JS}..."
+    SHIELD_URL="${AI_AGENTZ_BASE_URL:-https://ai-agentz.com}/api/v1/audit_re_exposure"
+    SHIELD_MAX_SCORE="${AI_AGENTZ_MAX_CLONEABILITY_SCORE:-50}"
+    jq -Rs --arg fn "$(basename "${MAIN_JS}")" \
+      '{artifact_content: ., filename: $fn, authorized_owner: true}' "${MAIN_JS}" \
+      | curl -fsSL -X POST "${SHIELD_URL}" \
+          -H "Content-Type: application/json" \
+          -H "Authorization: Bearer ${AI_AGENTZ_API_KEY}" \
+          -d @- \
+      | tee "${DIST_DIR}/.ai-agentz-shield-report.json" \
+      | jq -e --argjson max "${SHIELD_MAX_SCORE}" '.verified == true and .data.cloneability_score < $max' >/dev/null
+    echo "[Track 1B] PASS: ai-agentz Anti-RE Shield verified cloneability_score < ${SHIELD_MAX_SCORE}."
+  fi
+fi
 
 if [[ -d "${ROOT_DIR}/tests" ]] && command -v pytest >/dev/null 2>&1; then
   echo "[Track 1B] Running pytest regression suite..."
