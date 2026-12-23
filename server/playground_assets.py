@@ -356,6 +356,21 @@ PLAYGROUND_JS = r"""(function (root) {
     const walletDlBtn = document.getElementById("pg-wallet-download");
     const walletClearBtn = document.getElementById("pg-wallet-clear");
 
+    // Generic CSP-safe copy buttons (used on /shield and secondary pages)
+    Array.from(document.querySelectorAll("[data-copy-target]")).forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const sel = btn.getAttribute("data-copy-target");
+        const target = sel ? document.querySelector(sel) : null;
+        if (!target) return;
+        try {
+          await navigator.clipboard.writeText(target.textContent || "");
+          const orig = btn.textContent;
+          btn.textContent = "Copied!";
+          setTimeout(() => { btn.textContent = orig || "Copy"; }, 1600);
+        } catch (_e) {}
+      });
+    });
+
     if (!inputEl || !runBtn) return;
 
     function downloadTokensJson(tokens, bucketId) {
@@ -436,7 +451,9 @@ PLAYGROUND_JS = r"""(function (root) {
       if (!SAMPLES[toolName]) return;
       currentTool = toolName;
       tabs.forEach((btn) => {
-        btn.classList.toggle("active", btn.getAttribute("data-cleanroom-tool") === toolName);
+        const isSel = btn.getAttribute("data-cleanroom-tool") === toolName;
+        btn.classList.toggle("active", isSel);
+        btn.setAttribute("aria-selected", isSel ? "true" : "false");
       });
       inputEl.value = SAMPLES[toolName].sample;
       updateByteCount();
@@ -954,7 +971,11 @@ PLAYGROUND_JS = r"""(function (root) {
       codeTabs.forEach((tab) => {
         tab.addEventListener("click", () => {
           const target = tab.getAttribute("data-code-tab");
-          codeTabs.forEach((t) => t.classList.toggle("active", t === tab));
+          codeTabs.forEach((t) => {
+            const isSel = t === tab;
+            t.classList.toggle("active", isSel);
+            t.setAttribute("aria-selected", isSel ? "true" : "false");
+          });
           codePanes.forEach((pane) => {
             pane.classList.toggle("active", pane.getAttribute("data-code-pane") === target);
           });

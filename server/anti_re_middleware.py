@@ -31,12 +31,19 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 
 _STRICT_OPERATOR_CSP = (
+    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+)
+_LANDING_CSP = (
     "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; "
     "connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'"
 )
 
 _SENSITIVE_HEADER_PREFIXES = ("/api/", "/dashboard", "/mcp", "/a2a")
 _STRICT_CSP_PREFIXES = ("/dashboard", "/api/operator/")
+_LANDING_CSP_PATHS = frozenset({"/", "/shield"})
+_MAX_SCRUB_BODY_BYTES = 262_144  # 256 KiB cap on buffered error bodies
+_MAX_JSON_SCRUB_DEPTH = 32
+_DEFAULT_TRUSTED_PROXIES = frozenset({"127.0.0.1", "::1"})
 
 _SCRUB_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Multi-line Python traceback blocks
@@ -47,13 +54,13 @@ _SCRUB_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         "[internal error redacted]",
     ),
-    # File path & line references
+    # File path & line references (bounded to prevent ReDoS)
     (
-        re.compile(r'File\s+"[^"]+",\s+line\s+\d+(?:,\s+in\s+\S+)?'),
+        re.compile(r'File\s+"[^"]{1,260}",\s+line\s+\d+(?:,\s+in\s+\S{1,120})?'),
         "[stack frame redacted]",
     ),
     (
-        re.compile(r"(?:/opt/x402-extract-mcp|/home/[A-Za-z0-9_.-]+|/etc/x402[A-Za-z0-9_.-]*|/var/lib/[A-Za-z0-9_.-]+)/[^\s\"'<>]*"),
+        re.compile(r"(?:/opt/x402-extract-mcp|/home/[A-Za-z0-9_.-]+|/etc/x402[A-Za-z0-9_.-]*|/var/lib/[A-Za-z0-9_.-]+)/[^\s\"'<>]{0,240}"),
         "[path redacted]",
     ),
     # Internal model identifiers & worker IDs
@@ -86,18 +93,20 @@ def scrub_anti_re_text(text: str) -> str:
     return cleaned
 
 
-def _scrub_json_value(value: Any) -> Any:
+def _scrub_json_value(value: Any, _depth: int = 0) -> Any:
+    if _depth >= _MAX_JSON_SCRUB_DEPTH:
+        return "[nested content redacted]"
     if isinstance(value, str):
         return scrub_anti_re_text(value)
     if isinstance(value, list):
-        return [_scrub_json_value(item) for item in value]
+        return [_scrub_json_value(item, _depth + 1) for item in value]
     if isinstance(value, dict):
         out: dict[str, Any] = {}
         for k, v in value.items():
             # Strip raw traceback/debug keys completely if ever leaked into error payloads
             if str(k).lower() in ("traceback", "stack", "stacktrace", "system_prompt", "raw_prompt"):
                 continue
-            out[k] = _scrub_json_value(v)
+            out[k] = _scrub_json_value(v, _depth + 1)
         return out
     return value
 
@@ -139,12 +148,18 @@ class FailedProbeThrottle:
         self._buckets: dict[str, deque[float]] = {}
 
     def _prune(self, now: float) -> None:
-        if len(self._buckets) <= self.max_keys:
+        if len(self._buckets) < self.max_keys:
             return
         cutoff = now - self.window_seconds
         stale = [k for k, dq in self._buckets.items() if not dq or dq[-1] < cutoff]
         for k in stale:
             self._buckets.pop(k, None)
+        if len(self._buckets) >= self.max_keys:
+            oldest_key = min(
+                self._buckets,
+                key=lambda k: self._buckets[k][-1] if self._buckets[k] else 0.0,
+            )
+            self._buckets.pop(oldest_key, None)
 
     def check_blocked(self, key: str, *, now: float | None = None) -> tuple[bool, int]:
         if self.max_failures <= 0:
@@ -165,11 +180,9 @@ class FailedProbeThrottle:
         if self.max_failures <= 0:
             return 0
         ts = time.monotonic() if now is None else now
-        self._prune(ts)
         dq = self._buckets.get(key)
         if dq is None:
-            if len(self._buckets) >= self.max_keys:
-                return 0
+            self._prune(ts)
             dq = deque()
             self._buckets[key] = dq
         cutoff = ts - self.window_seconds
@@ -191,11 +204,21 @@ class AntiREHardeningMiddleware:
         jitter_max_ms: int = 45,
         force_jitter: bool = False,
         enable_probe_throttle: bool | None = None,
+        trusted_proxies: frozenset[str] | set[str] | tuple[str, ...] | None = None,
     ) -> None:
         self._next_app = app
         self.jitter_min_ms = max(0, int(jitter_min_ms))
         self.jitter_max_ms = max(self.jitter_min_ms, int(jitter_max_ms))
         self.force_jitter = force_jitter
+        if trusted_proxies is not None:
+            self.trusted_proxies = frozenset(str(p).strip() for p in trusted_proxies if str(p).strip())
+        else:
+            raw_tp = os.getenv("X402_TRUSTED_PROXIES", "").strip()
+            self.trusted_proxies = (
+                frozenset(p.strip() for p in raw_tp.split(",") if p.strip())
+                if raw_tp
+                else _DEFAULT_TRUSTED_PROXIES
+            )
         in_pytest = "PYTEST_CURRENT_TEST" in os.environ
         if enable_probe_throttle is None:
             enable_probe_throttle = not in_pytest
@@ -213,17 +236,20 @@ class AntiREHardeningMiddleware:
         # Preserve transparent access to `.app`, `.registry`, `.state`, etc. on the wrapped app
         return getattr(self._next_app, name)
 
-    @staticmethod
-    def _client_key(scope: Scope) -> str:
-        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
-        # Combine client IP and optional payer/referrer wallet hint if supplied
-        xff = headers.get("x-forwarded-for", "")
-        ip = xff.split(",")[0].strip() if xff else ""
-        if not ip:
-            client = scope.get("client")
-            ip = str(client[0]) if client else "unknown"
-        wallet = (headers.get("x-payer-wallet") or "").strip().lower()[:64]
-        return f"{ip}:{wallet}" if wallet else ip
+    def _client_key(self, scope: Scope) -> str:
+        """Extract spoof-resistant client IP key (never keyed on attacker-controlled wallet headers)."""
+        client = scope.get("client")
+        peer_ip = str(client[0]).strip() if client and client[0] else ""
+        if peer_ip in self.trusted_proxies:
+            headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+            real_ip = (headers.get("x-real-ip") or "").strip()
+            if real_ip:
+                return real_ip
+            xff = (headers.get("x-forwarded-for") or "").strip()
+            if xff:
+                # Rightmost hop is appended by our trusted reverse proxy (leftmost is attacker-spoofable)
+                return xff.split(",")[-1].strip() or peer_ip
+        return peer_ip or "unknown"
 
     async def _apply_anti_oracle_jitter(self) -> None:
         if not self.force_jitter and "PYTEST_CURRENT_TEST" in os.environ:
@@ -254,6 +280,8 @@ class AntiREHardeningMiddleware:
             defaults.append((b"cache-control", b"no-store, private"))
         if path.startswith(_STRICT_CSP_PREFIXES):
             defaults.append((b"content-security-policy", _STRICT_OPERATOR_CSP.encode("ascii")))
+        elif path in _LANDING_CSP_PATHS:
+            defaults.append((b"content-security-policy", _LANDING_CSP.encode("ascii")))
 
         for dk, dv in defaults:
             if dk not in seen:
@@ -299,25 +327,34 @@ class AntiREHardeningMiddleware:
         start_headers: list[tuple[bytes, bytes]] = []
         buffer_error_body = False
         buffered_chunks: list[bytes] = []
+        buffered_size = 0
+        body_overflowed = False
 
         async def _send_wrapper(message: Message) -> None:
-            nonlocal response_started, status_code, start_headers, buffer_error_body
+            nonlocal response_started, status_code, start_headers, buffer_error_body, buffered_size, body_overflowed
 
             if message["type"] == "http.response.start":
                 status_code = int(message.get("status") or 200)
                 start_headers = self._harden_headers(list(message.get("headers") or []), path, status_code)
-                # Buffer non-402 error bodies so we can scrub tracebacks/paths/models cleanly
-                if status_code >= 400 and status_code != 402:
+                has_content_encoding = any(hk.lower() == b"content-encoding" for hk, _ in start_headers)
+                # Buffer non-402 uncompressed error bodies so we can scrub tracebacks/paths/models cleanly
+                if status_code >= 400 and status_code != 402 and not has_content_encoding:
                     buffer_error_body = True
                     return
+                if status_code in (400, 401, 403, 422):
+                    self.throttle.record_failure(client_key)
                 response_started = True
                 await send({**message, "headers": start_headers})
                 return
 
             if message["type"] == "http.response.body" and buffer_error_body:
                 chunk = message.get("body") or b""
-                if chunk:
-                    buffered_chunks.append(chunk)
+                if chunk and not body_overflowed:
+                    if buffered_size + len(chunk) > _MAX_SCRUB_BODY_BYTES:
+                        body_overflowed = True
+                    else:
+                        buffered_chunks.append(chunk)
+                        buffered_size += len(chunk)
                 if message.get("more_body", False):
                     return
 
@@ -327,18 +364,28 @@ class AntiREHardeningMiddleware:
                 if status_code in (401, 403, 422):
                     await self._apply_anti_oracle_jitter()
 
-                raw_body = b"".join(buffered_chunks)
-                ct = ""
-                for hk, hv in start_headers:
-                    if hk.lower() == b"content-type":
-                        ct = hv.decode("latin-1")
-                        break
-                scrubbed_body = scrub_error_body(raw_body, ct)
+                if body_overflowed:
+                    scrubbed_body = json.dumps({"error": "Request failed."}).encode("utf-8")
+                    ct_override = True
+                else:
+                    raw_body = b"".join(buffered_chunks)
+                    ct = ""
+                    for hk, hv in start_headers:
+                        if hk.lower() == b"content-type":
+                            ct = hv.decode("latin-1")
+                            break
+                    scrubbed_body = scrub_error_body(raw_body, ct)
+                    ct_override = False
 
-                # Refresh content-length after scrubbing
+                # Refresh content-length and strip transfer-encoding to avoid conflicting framing
                 final_headers = [
-                    (hk, hv) for hk, hv in start_headers if hk.lower() != b"content-length"
+                    (hk, hv)
+                    for hk, hv in start_headers
+                    if hk.lower() not in (b"content-length", b"transfer-encoding")
+                    and (not ct_override or hk.lower() != b"content-type")
                 ]
+                if ct_override:
+                    final_headers.append((b"content-type", b"application/json"))
                 final_headers.append((b"content-length", str(len(scrubbed_body)).encode("ascii")))
 
                 response_started = True

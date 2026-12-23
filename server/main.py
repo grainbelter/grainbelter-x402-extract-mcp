@@ -1,5 +1,5 @@
-"""Stateless FastMCP x402 server exposing Phase 1–Stage 3 micro-service tools (#1-#8),
-A2A Task Broker (/a2a, /a2a/tasks, /a2a/peers), /health, and /.well-known/agent.json.
+"""Stateless FastMCP x402 server exposing 26 active micro-service tools (Cleanroom, Anti-RE Shield,
+x402 Trust & Extraction), A2A Task Broker (/a2a), /shield, /health, and /.well-known/* discovery.
 """
 
 from __future__ import annotations
@@ -218,9 +218,21 @@ def create_app(
         return worker_id, prompt_ver, res, None
 
     async def _run_routed_tool(tool_name: str, arguments: dict[str, Any]) -> types.CallToolResult:
-        worker_id, prompt_ver, res, routing_error = await _execute_routed_tool_raw(
-            tool_name, arguments
-        )
+        try:
+            worker_id, prompt_ver, res, routing_error = await _execute_routed_tool_raw(
+                tool_name, arguments
+            )
+        except (ValueError, TypeError, RecursionError) as exc:
+            error_payload = {
+                "verified": False,
+                "worker_id": "none",
+                "error_hash": "invalid_input",
+                "errors": [{"validator": "input_validation", "message": f"Invalid tool input: {exc}"}],
+            }
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=json.dumps(error_payload))],
+                isError=True,
+            )
         if res is None:
             error_payload = {
                 "verified": False,
@@ -882,16 +894,22 @@ def create_app(
 
     async def health(_request: Request) -> JSONResponse:
         active_tools = [spec.tool_name for spec in active_registry.list_active()]
+        blind_stats, ledger_summary, tari_status = await anyio.to_thread.run_sync(
+            lambda: (
+                active_ledger.get_blind_x402_stats(),
+                active_ledger.get_summary(),
+                __import__("server.tari_stealth", fromlist=["TariOotleWalletdClient"]).TariOotleWalletdClient().get_status_summary(),
+            )
+        )
         return JSONResponse(
             {
                 "status": "ok",
                 "service": "x402-extract-mcp",
+                "version": "2.3.0",
                 "phase": "4" if len(active_tools) > 8 else ("3" if len(active_tools) > 1 else "1"),
                 "transport": "stateless_http_json",
                 "active_tools": active_tools,
                 "a2a_enabled": True,
-                "ollama_base_url": active_extractor.config.ollama_base_url,
-                "ollama_model": active_extractor.config.ollama_model,
                 "ollama_max_concurrency": active_extractor.config.ollama_max_concurrency,
                 "ollama_queue_timeout_seconds": active_extractor.config.ollama_queue_timeout_seconds,
                 "result_cache_ttl_seconds": active_extractor.config.result_cache_ttl_seconds,
@@ -917,11 +935,9 @@ def create_app(
                 "audit_receipt_header": "X-Swarm-Audit-Receipt",
                 "blind_x402_enabled": True,
                 "blind_x402_discovery": f"{active_x402.public_base_url}/.well-known/blind-x402.json",
-                "blind_x402": active_ledger.get_blind_x402_stats(),
-                "tari_ootle": await anyio.to_thread.run_sync(
-                    lambda: __import__("server.tari_stealth", fromlist=["TariOotleWalletdClient"]).TariOotleWalletdClient().get_status_summary()
-                ),
-                "ledger": active_ledger.get_summary(),
+                "blind_x402": blind_stats,
+                "tari_ootle": tari_status,
+                "ledger": ledger_summary,
             }
         )
 
@@ -2452,6 +2468,12 @@ def create_app(
                 for spec in active_specs
             ],
         }
+        try:
+            from swarm.tools_anti_re import get_ed25519_public_jwk
+
+            card_payload["antiReReceiptPublicKey"] = get_ed25519_public_jwk()
+        except Exception:
+            pass
         if signing_bundle is not None:
             priv_key, key_id = signing_bundle
             card_payload = sign_agent_card(card_payload, priv_key, key_id=key_id)
@@ -3619,7 +3641,7 @@ def create_app(
                 "openapi": "3.1.0",
                 "info": {
                     "title": "ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse",
-                    "version": "2.2.0",
+                    "version": "2.3.0",
                     "description": (
                         "Deterministic zero-retention Privacy Cleanroom ($0.010/call pay-as-you-go or $19/mo & $79/mo B2B API keys: "
                         "PII & Prompt Firewall, HIPAA Safe Harbor, DevSecOps Secret Scanner, Financial Policy Guardrail, "
@@ -3951,12 +3973,12 @@ def create_app(
             {
                 "name": "com.ai-agentz/x402-extract-mcp",
                 "title": "ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse",
-                "version": "2.2.0",
+                "version": "2.3.0",
                 "description": (
                     f"{len(active_specs)} x402 v2 Base & Solana Mainnet USDC MCP & REST tools: zero-retention "
-                    "PII/HIPAA/Secrets/Finance/Contract Privacy Cleanroom, EU AI Act Art. 12 hash-chained ES256 "
-                    "audit receipts, Blind-x402 (RFC 9474) + Stripe card packs, Five-Attack x402 security audit, "
-                    "and keyless free sandbox preview (X-Cleanroom-Sandbox: true)."
+                    "PII/HIPAA/Secrets/Finance/Contract Privacy Cleanroom, Anti-RE Shield (bundle/HAR audits & "
+                    "Ed25519 clone canaries), EU AI Act Art. 12 hash-chained ES256 audit receipts, Blind-x402 "
+                    "(RFC 9474) + Stripe card packs, and keyless free sandbox preview (X-Cleanroom-Sandbox: true)."
                 ),
                 "homepage": base,
                 "repository": "https://github.com/grainbelter/grainbelter-x402-extract-mcp",
@@ -4011,6 +4033,7 @@ def create_app(
         base = active_x402.public_base_url
         urls = [
             f"{base}/",
+            f"{base}/shield",
             f"{base}/api/v1",
             f"{base}/openapi.json",
             f"{base}/llms.txt",
@@ -4020,6 +4043,10 @@ def create_app(
             f"{base}/.well-known/paycheck.json",
             f"{base}/.well-known/mcp.json",
             f"{base}/.well-known/agent.json",
+            f"{base}/.well-known/agent-card.json",
+            f"{base}/.well-known/ucp",
+            f"{base}/.well-known/blind-x402.json",
+            f"{base}/.well-known/erc-8004.json",
         ] + [f"{base}/api/v1/{spec.tool_name}" for spec in active_registry.list_active()]
         items = "".join(f"<url><loc>{_html_escape(u)}</loc></url>" for u in urls)
         xml = f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{items}</urlset>'
@@ -4060,7 +4087,9 @@ def create_app(
             c = (cat or "").lower()
             if c == "privacy-cleanroom":
                 return "cleanroom"
-            if any(k in c for k in ("anti-re", "shield", "security", "trust", "audit", "verification", "firewall", "compliance")):
+            if any(k in c for k in ("anti-re", "shield")):
+                return "shield"
+            if any(k in c for k in ("security", "trust", "audit", "verification", "firewall", "compliance")):
                 return "security"
             if any(k in c for k in ("onchain", "chain", "crypto", "market", "search", "research")):
                 return "intel"
@@ -4077,7 +4106,7 @@ def create_app(
             f'<tr data-tool-group="{_cat_group(spec.category)}">'
             f'<td><code class="ep-code">POST /api/v1/{_html_escape(spec.tool_name)}</code></td>'
             f'<td class="price-cell">${spec.price_atomic_usdc / 1_000_000:.4f}</td>'
-            f'<td><span class="cat-tag{" cleanroom" if spec.category == "privacy-cleanroom" else ""}">{_html_escape(spec.category)}</span></td>'
+            f'<td><span class="cat-tag{" cleanroom" if spec.category in ("privacy-cleanroom", "anti-re-shield") else ""}">{_html_escape(spec.category)}</span></td>'
             f'<td class="desc-cell">{_html_escape(_truncate_words(spec.description))}</td>'
             "</tr>"
             for spec in active_specs
@@ -4099,14 +4128,14 @@ def create_app(
             '  -d \'{"text":"Contact alice@acme.io, SSN 123-45-6789"}\''
         )
         ts_example = (
-            'import { wrapFetchWithPayment } from "@x402/fetch";\n'
-            "const fetchWithPay = wrapFetchWithPayment(fetch, walletSigner);\n"
-            f'const res = await fetchWithPay("{base}/api/v1/x402_cleanroom_pii_firewall", {{\n'
-            '  method: "POST",\n'
-            '  headers: { "Content-Type": "application/json" },\n'
-            '  body: JSON.stringify({ text: "Contact alice@acme.io or 415-555-0199", redact_mode: "mask" }),\n'
+            '// Zero-retention TypeScript SDK (@ai-agentz/cleanroom) — works with Sandbox, API Key, Blind-x402, or @x402/fetch\n'
+            'import { CleanroomGuard } from "@ai-agentz/cleanroom";\n'
+            "const guard = new CleanroomGuard({\n"
+            f'  baseUrl: "{base}",\n'
+            '  mode: "sandbox", // or mode: "api_key", apiKey: process.env.AI_AGENTZ_API_KEY\n'
             "});\n"
-            "console.log(await res.json()); // HTTP 200 + PAYMENT-RESPONSE + X-Swarm-Audit-Receipt (0 USDC on 422)"
+            'const res = await guard.scrubPii("Contact alice@acme.io or 415-555-0199");\n'
+            "console.log(res.receiptVerified, res.data.redacted_text);"
         )
         mcp_example = json.dumps(
             {
@@ -4149,7 +4178,11 @@ def create_app(
             if active_x402.solana_ready and active_x402.solana_pay_to
             else ""
         )
-        cleanroom_count = sum(1 for s in active_specs if s.category == "privacy-cleanroom")
+        cleanroom_count = sum(1 for s in active_specs if _cat_group(s.category) == "cleanroom")
+        shield_count = sum(1 for s in active_specs if _cat_group(s.category) == "shield")
+        security_count = sum(1 for s in active_specs if _cat_group(s.category) == "security")
+        intel_count = sum(1 for s in active_specs if _cat_group(s.category) == "intel")
+        extract_count = sum(1 for s in active_specs if _cat_group(s.category) == "extract")
         html = f"""<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -4661,7 +4694,7 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
         <path d="M25 32.5L30 37.5L40 27" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>
       <span>ai-agentz</span>
-      <span class="brand-ver">v2.2</span>
+      <span class="brand-ver">v2.3</span>
     </a>
     <div class="nav-links">
       <a href="#overview">Overview</a>
@@ -4845,11 +4878,11 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
       </div>
 
       <div class="pg-tabs" role="tablist" aria-label="Cleanroom Tools">
-        <button type="button" class="pg-tab active" data-cleanroom-tool="x402_cleanroom_pii_firewall">PII &amp; Prompt Firewall</button>
-        <button type="button" class="pg-tab" data-cleanroom-tool="x402_cleanroom_hipaa_phi_scrubber">HIPAA Safe Harbor (12 Classes + 90+)</button>
-        <button type="button" class="pg-tab" data-cleanroom-tool="x402_cleanroom_secret_scanner">DevSecOps Secret Scanner</button>
-        <button type="button" class="pg-tab" data-cleanroom-tool="x402_cleanroom_contract_risk_audit">Legal Contract Risk Audit</button>
-        <button type="button" class="pg-tab" data-cleanroom-tool="x402_private_financial_guardrail">Financial Policy Guardrail</button>
+        <button type="button" class="pg-tab active" role="tab" aria-selected="true" data-cleanroom-tool="x402_cleanroom_pii_firewall">PII &amp; Prompt Firewall</button>
+        <button type="button" class="pg-tab" role="tab" aria-selected="false" data-cleanroom-tool="x402_cleanroom_hipaa_phi_scrubber">HIPAA Safe Harbor (12 Classes + 90+)</button>
+        <button type="button" class="pg-tab" role="tab" aria-selected="false" data-cleanroom-tool="x402_cleanroom_secret_scanner">DevSecOps Secret Scanner</button>
+        <button type="button" class="pg-tab" role="tab" aria-selected="false" data-cleanroom-tool="x402_cleanroom_contract_risk_audit">Legal Contract Risk Audit</button>
+        <button type="button" class="pg-tab" role="tab" aria-selected="false" data-cleanroom-tool="x402_private_financial_guardrail">Financial Policy Guardrail</button>
       </div>
 
       <div class="pg-grid">
@@ -5011,9 +5044,10 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
     <div class="filter-bar" role="group" aria-label="Filter tool catalog">
       <button type="button" class="filter-btn active" data-tool-filter="all">All ({len(active_specs)})</button>
       <button type="button" class="filter-btn" data-tool-filter="cleanroom">Privacy Cleanroom ({cleanroom_count})</button>
-      <button type="button" class="filter-btn" data-tool-filter="security">Security &amp; Guardrails</button>
-      <button type="button" class="filter-btn" data-tool-filter="intel">On-Chain &amp; Research</button>
-      <button type="button" class="filter-btn" data-tool-filter="extract">JSON &amp; Extraction</button>
+      <button type="button" class="filter-btn" data-tool-filter="shield">Anti-RE Shield ({shield_count})</button>
+      <button type="button" class="filter-btn" data-tool-filter="security">Security &amp; Guardrails ({security_count})</button>
+      <button type="button" class="filter-btn" data-tool-filter="intel">On-Chain &amp; Research ({intel_count})</button>
+      <button type="button" class="filter-btn" data-tool-filter="extract">JSON &amp; Extraction ({extract_count})</button>
     </div>
 
     <div class="table-wrap">
@@ -5036,11 +5070,11 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
     <div class="console-frame">
       <div class="code-tabs">
         <div class="code-tab-list" role="tablist" aria-label="Quickstart examples">
-          <button type="button" class="code-tab active" data-code-tab="py">Python SDK</button>
-          <button type="button" class="code-tab" data-code-tab="curl">cURL Sandbox</button>
-          <button type="button" class="code-tab" data-code-tab="ts">TypeScript @x402/fetch</button>
-          <button type="button" class="code-tab" data-code-tab="mcp">MCP Config</button>
-          <button type="button" class="code-tab" data-code-tab="verify">Verify ES256 Receipt</button>
+          <button type="button" class="code-tab active" role="tab" aria-selected="true" data-code-tab="py">Python SDK</button>
+          <button type="button" class="code-tab" role="tab" aria-selected="false" data-code-tab="curl">cURL Sandbox</button>
+          <button type="button" class="code-tab" role="tab" aria-selected="false" data-code-tab="ts">TypeScript SDK</button>
+          <button type="button" class="code-tab" role="tab" aria-selected="false" data-code-tab="mcp">MCP Config</button>
+          <button type="button" class="code-tab" role="tab" aria-selected="false" data-code-tab="verify">Verify ES256 Receipt</button>
         </div>
         <button type="button" id="qs-copy-btn" class="code-copy-btn">Copy</button>
       </div>
@@ -5059,6 +5093,7 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
       <div>
         <p class="sec-kicker" style="margin-bottom:12px">Machine-Readable Discovery (MCP, UCP, A2A, x402 &amp; ERC-8004)</p>
         <div class="links-grid">
+          <a href="/shield">/shield (Anti-RE Shield)</a>
           <a href="/.well-known/ucp">/.well-known/ucp (UCP + AP2)</a>
           <a href="/.well-known/erc-8004.json">/.well-known/erc-8004.json</a>
           <a href="/.well-known/blind-x402.json">/.well-known/blind-x402.json</a>
@@ -5106,13 +5141,14 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
             "    runs-on: ubuntu-latest\n"
             "    steps:\n"
             "      - uses: actions/checkout@v4\n"
-            "      - name: Audit bundle exposure via ai-agentz Shield\n"
+            "      - name: Audit bundle exposure & gate release (<50 score)\n"
             "        run: |\n"
             '          jq -Rs \'{artifact_content: ., filename: "dist/app.js", authorized_owner: true}\' dist/app.js \\\n'
             f'            | curl -fsSL -X POST {base}/api/v1/audit_re_exposure \\\n'
             '              -H "Content-Type: application/json" \\\n'
-            '              -H "Authorization: Bearer ${{ secrets.AI_AGENTZ_API_KEY }}" \\\n'
-            '              -H "X-X402-Referrer: ${{ vars.REFERRER_WALLET }}" -d @-'
+            '              -H "Authorization: Bearer ${{ secrets.AI_AGENTZ_API_KEY }}" -d @- \\\n'
+            "            | tee shield-report.json \\\n"
+            "            | jq -e '.verified == true and .data.cloneability_score < 50'"
         )
         mcp_snippet = json.dumps(
             {
@@ -5171,12 +5207,14 @@ h2{{font-size:1.55rem;letter-spacing:-0.025em;margin:0 0 10px}}
 .card p{{margin:0;font-size:13.5px;color:var(--ink-2);line-height:1.56}}
 .card code{{font-size:12px;background:var(--surface-alt);padding:1px 5px;border-radius:4px;color:var(--ink)}}
 .console{{background:var(--console);border-radius:12px;overflow:hidden;border:1px solid rgba(11,16,27,0.85);min-width:0}}
-.console-head{{padding:10px 14px;background:var(--console-2);color:#94a3b8;font-family:var(--font-mono);font-size:11.5px;border-bottom:1px solid rgba(255,255,255,0.08)}}
+.console-head{{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;background:var(--console-2);color:#94a3b8;font-family:var(--font-mono);font-size:11.5px;border-bottom:1px solid rgba(255,255,255,0.08)}}
+.copy-btn{{background:rgba(255,255,255,0.08);color:#e2e8f0;border:1px solid rgba(255,255,255,0.16);border-radius:6px;padding:3px 10px;font-family:var(--font-mono);font-size:11px;cursor:pointer}}
+.copy-btn:hover{{background:rgba(255,255,255,0.16)}}
 .console pre{{margin:0;padding:16px;color:var(--console-ink);font-size:12.4px;line-height:1.58;overflow-x:auto;scrollbar-color:#334155 #0c111b;scrollbar-width:thin}}
 .rebate-bar{{background:var(--emerald-bg);border:1px solid var(--emerald-line);border-radius:var(--radius);padding:18px 20px;font-size:14px;color:#064e3b}}
 footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}}
 </style></head><body>
-<nav class="topbar">
+<nav class="topbar" aria-label="Primary">
   <div class="topbar-in">
     <a href="/" class="brand">
       <svg width="24" height="24" viewBox="0 0 64 64" aria-hidden="true">
@@ -5200,7 +5238,7 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
   <header class="hero">
     <p class="eyebrow">Counter-REA Defense &middot; Zero-Retention &middot; Zero-Debit-on-Failure</p>
     <h1>Anti-RE Shield for shipped apps, APIs, and AI agents.</h1>
-    <p class="sub">Defend JS/TS bundles, desktop apps, and web APIs against AI reverse-engineering MCP bridges (REA, Ghidra/HAR reconstruction, and unauthorized clones) without $50k enterprise contracts. Pay per call in Base/Solana USDC or with a monthly <code>agz_live_...</code> API key. Authorized defensive use only (<code>authorized_owner: true</code>).</p>
+    <p class="sub">Defend JS/TS bundles, desktop apps, and web APIs against AI reverse-engineering MCP bridges (REA, Ghidra/HAR reconstruction, and unauthorized clones) without $50k enterprise contracts. Pay per call in Base/Solana USDC or with a monthly <code>agz_live_...</code> API key (2/3/5 credits per call). Authorized defensive use only (<code>authorized_owner: true</code>).</p>
     <div style="display:flex;flex-wrap:wrap;gap:12px">
       <a href="#tools" class="btn btn-primary">Inspect Live Phase 1 Tools</a>
       <a href="/" class="btn btn-sec">Back to Live Playground</a>
@@ -5213,21 +5251,21 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
     <div class="grid-3">
       <div class="card">
         <span class="tag">POST /api/v1/audit_re_exposure</span>
-        <div class="price">$0.015 <small style="font-size:12px;color:var(--muted)">(15,000 atomic)</small></div>
+        <div class="price">$0.015 <small style="font-size:12px;color:var(--muted)">(15,000 atomic &middot; 2 credits)</small></div>
         <h3>Bundle &amp; Manifest Exposure Audit</h3>
         <p>Scans JS/TS bundles, <code>package.json</code>, or manifests for leaked source maps, hardcoded secrets, Electron/Tauri IPC risks, and unguarded routes. Returns a 0&ndash;100 <code>cloneability_score</code> and actionable remediation patches.</p>
       </div>
       <div class="card">
         <span class="tag">POST /api/v1/har_clone_surface_audit</span>
-        <div class="price">$0.025 <small style="font-size:12px;color:var(--muted)">(25,000 atomic)</small></div>
+        <div class="price">$0.025 <small style="font-size:12px;color:var(--muted)">(25,000 atomic &middot; 3 credits)</small></div>
         <h3>HAR Clone Surface Audit</h3>
         <p>Audits HAR captures against REA <code>inspect_web_network_capture</code> reconstruction: maps exposed endpoints, verbose stack/model/banner leaks, timing oracles, and outputs copy-ready Caddy hardening fixes.</p>
       </div>
       <div class="card">
         <span class="tag">POST /api/v1/inject_clone_canaries</span>
-        <div class="price">$0.050 <small style="font-size:12px;color:var(--muted)">(50,000 atomic)</small></div>
+        <div class="price">$0.050 <small style="font-size:12px;color:var(--muted)">(50,000 atomic &middot; 5 credits)</small></div>
         <h3>Deterministic Clone Canaries + Ed25519</h3>
-        <p>Injects runtime-inert deterministic canaries into JS/TS or JSON/OpenAPI payloads and returns an offline-verifiable <strong>Ed25519 ownership receipt</strong> to defeat fake &ldquo;clean-room&rdquo; clone defenses.</p>
+        <p>Injects syntax-preserving, runtime-inert deterministic canaries into JS/TS or JSON/OpenAPI payloads and returns an offline-verifiable <strong>Ed25519 ownership receipt</strong> (key published in <code>/.well-known/agent-card.json</code>).</p>
       </div>
     </div>
   </section>
@@ -5237,19 +5275,25 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
     <h2>10-Line GitHub Action &amp; MCP Config</h2>
     <div class="grid-2">
       <div class="console">
-        <div class="console-head">.github/workflows/anti-re-shield.yml</div>
-        <pre>{_html_escape(gha_snippet)}</pre>
+        <div class="console-head">
+          <span>.github/workflows/anti-re-shield.yml</span>
+          <button type="button" class="copy-btn" data-copy-target="#shield-gha-pre">Copy</button>
+        </div>
+        <pre id="shield-gha-pre">{_html_escape(gha_snippet)}</pre>
       </div>
       <div class="console">
-        <div class="console-head">Claude Code / Cursor / Windsurf MCP Config</div>
-        <pre>{_html_escape(mcp_snippet)}</pre>
+        <div class="console-head">
+          <span>Claude Code / Cursor / Windsurf MCP Config</span>
+          <button type="button" class="copy-btn" data-copy-target="#shield-mcp-pre">Copy</button>
+        </div>
+        <pre id="shield-mcp-pre">{_html_escape(mcp_snippet)}</pre>
       </div>
     </div>
   </section>
 
   <section class="block">
     <div class="rebate-bar">
-      <strong>10% A2A &amp; Partner Referral Rebate:</strong> Pass <code>X-X402-Referrer: &lt;your_evm_wallet&gt;</code> (or <code>referrer_wallet</code>) on any paid x402 Anti-RE Shield call to accrue an automatic <strong>{active_x402.referrer_bps / 100:.1f}%</strong> atomic USDC rebate on settled calls. Every response also emits a hash-chained ES256 <code>X-Swarm-Audit-Receipt</code>.
+      <strong>10% A2A &amp; Partner Referral Rebate (x402 USDC calls):</strong> Pass <code>X-X402-Referrer: &lt;your_evm_wallet&gt;</code> (or <code>referrer_wallet</code>) on any paid x402 Anti-RE Shield call to accrue an automatic <strong>{active_x402.referrer_bps / 100:.1f}%</strong> atomic USDC rebate on settled calls. Every response also emits a hash-chained ES256 <code>X-Swarm-Audit-Receipt</code>.
     </div>
   </section>
 </main>
@@ -5257,6 +5301,7 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
 <footer class="wrap">
   ai-agentz.com Anti-RE Shield &middot; Defensive Use Only (<code>authorized_owner: true</code>) &middot; <a href="/">Home</a> &middot; <a href="/.well-known/x402.json">x402 Manifest</a> &middot; <a href="/openapi.json">OpenAPI 3.1</a>
 </footer>
+<script src="/playground.js" defer></script>
 </body></html>"""
         return HTMLResponse(shield_html)
 
@@ -5474,7 +5519,7 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
             f"<td>{_esc(str(e.get('severity', '')))}</td>"
             f"<td>{_esc(str(e.get('title', ''))[:80])}</td></tr>"
             for e in sentinel_open
-        ) or "<tr><td colspan='3'>0 open problems or issues — all 32 CDP + 32 PayAI endpoints clear</td></tr>"
+        ) or f"<tr><td colspan='3'>0 open problems or issues — all {len(active_registry.list_active()) * 2} CDP + {len(active_registry.list_active())} PayAI endpoints clear</td></tr>"
         treasury = snap.get("treasury", {})
         tp = snap.get("throughput", {})
         refs = snap.get("referrals", {})

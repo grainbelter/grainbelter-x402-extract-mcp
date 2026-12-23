@@ -429,7 +429,7 @@ class SwarmLedger:
             conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("PRAGMA synchronous = NORMAL;")
         conn.execute("PRAGMA foreign_keys = ON;")
-        conn.execute("PRAGMA busy_timeout = 5000;")
+        conn.execute("PRAGMA busy_timeout = 30000;")
         return conn
 
     @contextmanager
@@ -3685,7 +3685,7 @@ class SwarmLedger:
         nullifier_hash: str,
         kid: str,
         tool_name: str,
-        denomination_atomic_usdc: int = 25_000,
+        denomination_atomic_usdc: int = 10_000,
         now: int | None = None,
     ) -> bool:
         """Atomically burn a single-use Blind-x402 nullifier strictly AFTER deterministic PASS.
@@ -4182,21 +4182,12 @@ class SwarmLedger:
             if existing is None:
                 return False
             allowance = int(monthly_allowance) if monthly_allowance and monthly_allowance > 0 else int(existing["monthly_allowance"])
-            conn.execute(
-                """
-                UPDATE api_credit_keys
-                SET status = 'active',
-                    credits_remaining = ?,
-                    monthly_allowance = ?,
-                    period_end_at = COALESCE(?, period_end_at),
-                    updated_at = ?
-                WHERE stripe_subscription_id = ?
-                """,
-                (allowance, allowance, int(period_end_at) if period_end_at is not None else None, ts, sub_id),
-            )
             gross = max(0, int(gross_atomic_usdc))
-            if gross > 0 and invoice_id:
-                tx_id = f"stripe_inv:{invoice_id}"
+            clean_inv = str(invoice_id or "").strip()
+            if clean_inv:
+                # Gate credit reset on atomic idempotency FIRST so Stripe webhook replays/retries
+                # can never reset already-consumed monthly credits back to full allowance.
+                tx_id = f"stripe_inv:{clean_inv}"
                 cur = conn.execute(
                     """
                     INSERT OR IGNORE INTO ledger_entries (
@@ -4216,7 +4207,7 @@ class SwarmLedger:
                             {
                                 "plan_id": str(existing["plan_id"]),
                                 "stripe_subscription_id": sub_id,
-                                "invoice_id": str(invoice_id),
+                                "invoice_id": clean_inv,
                                 "payment_scheme": "api_key_subscription",
                             },
                             separators=(",", ":"),
@@ -4226,7 +4217,10 @@ class SwarmLedger:
                         "api_key_subscription",
                     ),
                 )
-                if cur.rowcount == 1:
+                if cur.rowcount == 0:
+                    # Already processed this exact Stripe invoice_id; do NOT reset credits_remaining.
+                    return True
+                if gross > 0:
                     split = compute_treasury_split(gross)
                     for bucket_name, delta in (
                         ("operating_reinvestment", split.operating_reinvestment_atomic),
@@ -4242,6 +4236,19 @@ class SwarmLedger:
                                 """,
                                 (delta, ts, bucket_name),
                             )
+
+            conn.execute(
+                """
+                UPDATE api_credit_keys
+                SET status = 'active',
+                    credits_remaining = ?,
+                    monthly_allowance = ?,
+                    period_end_at = COALESCE(?, period_end_at),
+                    updated_at = ?
+                WHERE stripe_subscription_id = ?
+                """,
+                (allowance, allowance, int(period_end_at) if period_end_at is not None else None, ts, sub_id),
+            )
             return True
 
     def set_api_credit_key_status_by_subscription(

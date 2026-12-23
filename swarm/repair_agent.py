@@ -348,18 +348,11 @@ class AutonomousRepairAgent:
         }
 
     def _service_restarted_recently(self, now: int, within_seconds: int = 900) -> bool:
-        rc, out, _ = self._run_cmd(
-            ["systemctl", "show", self.service_name, "-p", "ActiveEnterTimestampMonotonic", "--value"],
-            timeout=4.0,
-        )
-        if rc != 0:
-            return False
         rc_up, out_up, _ = self._run_cmd(
             ["systemctl", "show", self.service_name, "-p", "ActiveEnterTimestamp", "--value"],
             timeout=4.0,
         )
         if rc_up == 0 and out_up.strip():
-            # Fallback check via ActiveEnterTimestamp using `date -d`
             rc_d, out_d, _ = self._run_cmd(["date", "-d", out_up.strip(), "+%s"], timeout=4.0)
             if rc_d == 0 and out_d.strip().isdigit():
                 age = now - int(out_d.strip())
@@ -587,9 +580,10 @@ class AutonomousRepairAgent:
         unfrozen_ids: list[str] = []
         bankrupt_ids: list[str] = []
         if self.db_path.is_file():
-            conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+            conn = sqlite3.connect(str(self.db_path), timeout=15.0, isolation_level=None)
             conn.row_factory = sqlite3.Row
             try:
+                conn.execute("PRAGMA busy_timeout = 15000;")
                 rows = conn.execute(
                     "SELECT worker_id, status, frozen_reason FROM workers WHERE status IN ('frozen', 'bankrupt')"
                 ).fetchall()
@@ -601,20 +595,31 @@ class AutonomousRepairAgent:
                         unfrozen_ids.append(wid)
                 if unfrozen_ids and not bankrupt_ids and not self.dry_run:
                     self._record_repair_attempt(fingerprint, repair_history, now)
-                    conn.execute(
-                        """
-                        UPDATE workers
-                        SET status = 'active',
-                            consecutive_error_count = 0,
-                            consecutive_error_hash = NULL,
-                            frozen_reason = NULL,
-                            updated_at = ?
-                        WHERE status = 'frozen'
-                        """,
-                        (now,),
-                    )
-                    conn.commit()
-                    log.append(f"Verified Ollama healthy; autonomously unfroze worker(s): {', '.join(unfrozen_ids)}.")
+                    conn.execute("BEGIN IMMEDIATE;")
+                    try:
+                        conn.execute(
+                            """
+                            UPDATE workers
+                            SET status = 'active',
+                                consecutive_error_count = 0,
+                                consecutive_error_hash = NULL,
+                                frozen_reason = NULL,
+                                updated_at = ?
+                            WHERE status = 'frozen'
+                            """,
+                            (now,),
+                        )
+                        placeholders = ",".join("?" for _ in unfrozen_ids)
+                        conn.execute(
+                            f"DELETE FROM circuit_breaker_failures WHERE worker_id IN ({placeholders})",
+                            tuple(unfrozen_ids),
+                        )
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        if conn.in_transaction:
+                            conn.execute("ROLLBACK;")
+                        raise
+                    log.append(f"Verified Ollama healthy; autonomously unfroze worker(s) & cleared CB failures: {', '.join(unfrozen_ids)}.")
             finally:
                 conn.close()
 
@@ -749,21 +754,54 @@ class AutonomousRepairAgent:
                 tier="L2_AUTO",
                 outcome="not_applicable",
             )
+        if not self._within_repair_budget(fingerprint, repair_history, now):
+            bundle = self._collect_diagnostic_bundle(
+                client,
+                fingerprint=fingerprint,
+                reason="WAL checkpoint repair budget exhausted in 1h window.",
+            )
+            return RepairDecision(
+                playbook_id="kb_sqlite_wal_checkpoint",
+                tier="L3_ESCALATE",
+                outcome="escalated_l3",
+                auto_fixed=False,
+                escalation_level="L3_ANTIGRAVITY",
+                resolution_note="WAL checkpoint repeated too frequently; escalated to Antigravity.",
+                repair_log=["Repair budget exceeded for kb_sqlite_wal_checkpoint."],
+                diagnostic_bundle=bundle,
+            )
         self._record_repair_attempt(fingerprint, repair_history, now)
         try:
-            conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+            conn = sqlite3.connect(str(self.db_path), timeout=15.0)
             try:
+                conn.execute("PRAGMA busy_timeout = 15000;")
                 res = conn.execute("PRAGMA wal_checkpoint(TRUNCATE);").fetchone()
             finally:
                 conn.close()
+            if res is not None and int(res[0]) == 0:
+                return RepairDecision(
+                    playbook_id="kb_sqlite_wal_checkpoint",
+                    tier="L2_AUTO",
+                    outcome="resolved",
+                    auto_fixed=True,
+                    escalation_level="NONE",
+                    resolution_note=f"Executed online SQLite WAL truncate checkpoint (result={res}).",
+                    repair_log=[f"PRAGMA wal_checkpoint(TRUNCATE) completed cleanly: {res}"],
+                )
+            bundle = self._collect_diagnostic_bundle(
+                client,
+                fingerprint=fingerprint,
+                reason=f"SQLite WAL truncate checkpoint blocked by active readers (result={res}).",
+            )
             return RepairDecision(
                 playbook_id="kb_sqlite_wal_checkpoint",
-                tier="L2_AUTO",
-                outcome="resolved",
-                auto_fixed=True,
-                escalation_level="NONE",
-                resolution_note=f"Executed online SQLite WAL truncate checkpoint (result={res}).",
-                repair_log=[f"PRAGMA wal_checkpoint(TRUNCATE) completed: {res}"],
+                tier="L3_ESCALATE",
+                outcome="escalated_l3",
+                auto_fixed=False,
+                escalation_level="L3_ANTIGRAVITY",
+                resolution_note=f"WAL truncate blocked by active readers (result={res}); escalated to Antigravity.",
+                repair_log=[f"PRAGMA wal_checkpoint(TRUNCATE) returned busy={res[0] if res else 'none'}: {res}"],
+                diagnostic_bundle=bundle,
             )
         except Exception as exc:
             bundle = self._collect_diagnostic_bundle(

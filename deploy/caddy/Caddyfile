@@ -29,7 +29,7 @@
 	@public_cors path / /shield /playground.js /health /.well-known/* /openapi.json /llms.txt /agents.json /robots.txt /sitemap.xml /favicon.ico /favicon.svg /favicon.png /mcp/server-card /api/v1 /api/v1/* /mcp /mcp/ /a2a /a2a/*
 	header @public_cors {
 		Access-Control-Allow-Origin "*"
-		Access-Control-Expose-Headers "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-Swarm-Audit-Receipt, X-Cleanroom-Sandbox, X-Cleanroom-Sandbox-Remaining, Mcp-Session-Id"
+		Access-Control-Expose-Headers "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-Swarm-Audit-Receipt, X-Cleanroom-Sandbox, X-Cleanroom-Sandbox-Remaining, X-API-Credits-Remaining, X-API-Plan, Retry-After, Mcp-Session-Id"
 	}
 
 	# Allow CORS preflight strictly on public x402 / MCP / A2A routes
@@ -40,8 +40,8 @@
 	handle @public_options {
 		header Access-Control-Allow-Origin "*"
 		header Access-Control-Allow-Methods "GET, POST, HEAD, DELETE, OPTIONS"
-		header Access-Control-Allow-Headers "Content-Type, Accept, Authorization, PAYMENT-SIGNATURE, X-PAYMENT, X-Blind-x402-Token, X-Cleanroom-Sandbox, X-Swarm-Prev-Receipt, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID, X-X402-Referrer, X-X402-Referrer-Stealth, X-Referrer-Wallet, X-A2A-Caller-Id, X-A2A-Delegation-Depth"
-		header Access-Control-Expose-Headers "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-Swarm-Audit-Receipt, X-Cleanroom-Sandbox, X-Cleanroom-Sandbox-Remaining, Mcp-Session-Id"
+		header Access-Control-Allow-Headers "Content-Type, Accept, Authorization, X-API-Key, PAYMENT-SIGNATURE, X-PAYMENT, X-Blind-x402-Token, X-Cleanroom-Sandbox, X-Swarm-Prev-Receipt, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID, X-X402-Referrer, X-X402-Referrer-Stealth, X-Referrer-Wallet, X-A2A-Caller-Id, X-A2A-Delegation-Depth"
+		header Access-Control-Expose-Headers "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-Swarm-Audit-Receipt, X-Cleanroom-Sandbox, X-Cleanroom-Sandbox-Remaining, X-API-Credits-Remaining, X-API-Plan, Retry-After, Mcp-Session-Id"
 		respond 204
 	}
 
@@ -199,11 +199,15 @@
 	# Bearer-authenticated Operator Dashboard, Pulse & Daily Growth Brief telemetry (no wildcard CORS)
 	@dashboard path /dashboard /dashboard/*
 	handle @dashboard {
-		reverse_proxy 127.0.0.1:{$PORT:8000}
+		reverse_proxy 127.0.0.1:{$PORT:8000} {
+			header_up X-Real-IP {remote_host}
+		}
 	}
 
 	handle /api/operator/* {
-		reverse_proxy 127.0.0.1:{$PORT:8000}
+		reverse_proxy 127.0.0.1:{$PORT:8000} {
+			header_up X-Real-IP {remote_host}
+		}
 	}
 
 	handle {

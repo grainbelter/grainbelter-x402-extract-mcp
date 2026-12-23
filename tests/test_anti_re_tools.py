@@ -306,4 +306,4 @@ def test_anti_re_rest_zero_debit_openapi_bazaar_and_shield_page(
         body = r_ok.json()
         assert body["verified"] is True
         assert verify_ed25519_ownership_receipt(body["data"]["ed25519_ownership_receipt"]) is True
-        assert client.get("/api/v1/billing/usage", headers={"Authorization": f"Bearer {raw_key}"}).json()["credits_remaining"] == 9
+        assert client.get("/api/v1/billing/usage", headers={"Authorization": f"Bearer {raw_key}"}).json()["credits_remaining"] == 5

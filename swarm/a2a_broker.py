@@ -9,6 +9,7 @@ Handles:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -553,7 +554,8 @@ class A2ABroker:
             )
 
         if tool_name == "audit_re_exposure":
-            return run_audit_re_exposure(
+            return await asyncio.to_thread(
+                run_audit_re_exposure,
                 artifact_content=str(arguments.get("artifact_content", "")),
                 artifact_type=str(arguments.get("artifact_type", "auto")),
                 filename=str(arguments.get("filename", "")),
@@ -561,13 +563,15 @@ class A2ABroker:
             )
 
         if tool_name == "har_clone_surface_audit":
-            return run_har_clone_surface_audit(
+            return await asyncio.to_thread(
+                run_har_clone_surface_audit,
                 har_payload=arguments.get("har_payload", ""),
                 authorized_owner=bool(arguments.get("authorized_owner", False)),
             )
 
         if tool_name == "inject_clone_canaries":
-            return run_inject_clone_canaries(
+            return await asyncio.to_thread(
+                run_inject_clone_canaries,
                 payload=str(arguments.get("payload", "")),
                 owner_id=str(arguments.get("owner_id", "")),
                 payload_format=str(arguments.get("payload_format", "auto")),

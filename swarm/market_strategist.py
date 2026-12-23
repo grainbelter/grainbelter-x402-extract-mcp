@@ -594,7 +594,7 @@ class MarketIntelligenceAgent:
             )
         else:
             p1_move = (
-                "Complete custom domain attachment and PayAI catalog seeding so all 12 tools index into Base Mainnet MCP discovery "
+                f"Complete custom domain attachment and PayAI catalog seeding so all {len(our_specs)} tools index into Base Mainnet MCP discovery "
                 "with 99.5%+ x402-watchdog uptime and 'Zero-Debit-on-Failure' guarantees."
             )
         plays.append(

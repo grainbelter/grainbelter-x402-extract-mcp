@@ -34,7 +34,7 @@ from urllib.parse import urlparse
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from swarm.tools import ToolExecutionResult, _fail
+from swarm.tool_types import ToolExecutionResult, _fail
 from swarm.verifier import verify_payload
 
 ANTI_RE_TOOL_NAMES = frozenset(
@@ -46,6 +46,7 @@ ANTI_RE_TOOL_NAMES = frozenset(
 )
 
 MAX_ANTI_RE_INPUT_BYTES = 1_572_864  # 1.5 MiB hard ceiling
+_DEFAULT_FINANCE_DIR = Path(__file__).resolve().parent.parent / "finance"
 
 
 def _anti_re_fail(tool_name: str, message: str, code: str) -> ToolExecutionResult:
@@ -53,10 +54,11 @@ def _anti_re_fail(tool_name: str, message: str, code: str) -> ToolExecutionResul
 
 
 # ---------------------------------------------------------------------------
-# Ed25519 Ownership Receipt Key Management (Offline-Verifiable IP Attestation)
+# Ed25519 Ownership Receipt Key & Per-Deployment HMAC Canary Seed Management
 # ---------------------------------------------------------------------------
 
 _CACHED_ED25519_KEY: Ed25519PrivateKey | None = None
+_CACHED_HMAC_KEY: bytes | None = None
 
 
 def _b64u_encode(raw: bytes) -> str:
@@ -74,31 +76,81 @@ def _load_or_create_ed25519_key() -> Ed25519PrivateKey:
         return _CACHED_ED25519_KEY
 
     key_path_env = os.getenv("ANTI_RE_ED25519_KEY_PATH", "").strip()
-    if key_path_env:
-        p = Path(key_path_env)
-        if p.is_file():
+    p = Path(key_path_env) if key_path_env else (_DEFAULT_FINANCE_DIR / "anti_re_ed25519.pem")
+    if p.is_file():
+        try:
             loaded = serialization.load_pem_private_key(p.read_bytes(), password=None)
             if isinstance(loaded, Ed25519PrivateKey):
                 _CACHED_ED25519_KEY = loaded
                 return loaded
-        key = Ed25519PrivateKey.generate()
+        except Exception:
+            pass
+
+    key = Ed25519PrivateKey.generate()
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        pem = key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(pem)
+    except OSError:
+        pass
+    _CACHED_ED25519_KEY = key
+    return key
+
+
+def get_ed25519_public_jwk() -> dict[str, str]:
+    """Return RFC 8037 OKP/Ed25519 public JWK for `/.well-known/agent-card.json` publishing."""
+    priv = _load_or_create_ed25519_key()
+    pub_raw = priv.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    kid = f"ed25519-{hashlib.sha256(pub_raw).hexdigest()[:12]}"
+    return {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "alg": "EdDSA",
+        "use": "sig",
+        "kid": kid,
+        "x": _b64u_encode(pub_raw),
+    }
+
+
+def _load_or_create_canary_hmac_key() -> bytes:
+    """Return per-deployment secret HMAC key (never falls back to a hardcoded public constant)."""
+    global _CACHED_HMAC_KEY
+    env_secret = os.getenv("ANTI_RE_CANARY_HMAC_SECRET", "").strip()
+    if env_secret:
+        return env_secret.encode("utf-8")
+    if _CACHED_HMAC_KEY is not None:
+        return _CACHED_HMAC_KEY
+
+    key_path_env = os.getenv("ANTI_RE_CANARY_HMAC_KEY_PATH", "").strip()
+    p = Path(key_path_env) if key_path_env else (_DEFAULT_FINANCE_DIR / "anti_re_canary_hmac.key")
+    if p.is_file():
         try:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            pem = key.private_bytes(
-                encoding=serialization.Encoding.PEM,
-                format=serialization.PrivateFormat.PKCS8,
-                encryption_algorithm=serialization.NoEncryption(),
-            )
-            fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(pem)
+            raw = p.read_bytes().strip()
+            if len(raw) >= 16:
+                _CACHED_HMAC_KEY = raw
+                return raw
         except OSError:
             pass
-        _CACHED_ED25519_KEY = key
-        return key
 
-    _CACHED_ED25519_KEY = Ed25519PrivateKey.generate()
-    return _CACHED_ED25519_KEY
+    generated = secrets.token_hex(32).encode("ascii")
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(generated)
+    except OSError:
+        pass
+    _CACHED_HMAC_KEY = generated
+    return generated
 
 
 def verify_ed25519_ownership_receipt(receipt: dict[str, Any]) -> bool:
@@ -146,9 +198,9 @@ def _score_to_grade(exposure_score: int) -> str:
 
 def _mask_secret(raw: str) -> str:
     s = raw.strip()
-    if len(s) <= 10:
-        return s[:2] + "***"
-    return f"{s[:6]}…{s[-4:]}"
+    if len(s) < 16:
+        return "***"
+    return f"{s[:4]}…{s[-2:]}"
 
 
 # ---------------------------------------------------------------------------
@@ -247,7 +299,8 @@ _RE_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ("github_pat", re.compile(r"\b(?:ghp_[A-Za-z0-9]{30,80}|github_pat_[A-Za-z0-9_]{30,100})\b"), "CRITICAL"),
     ("private_key_pem", re.compile(r"-----BEGIN (?:RSA |EC |ED25519 |OPENSSH )?PRIVATE KEY-----"), "CRITICAL"),
     ("evm_private_key", re.compile(r"""(?i)(?:private[_-]?key|priv[_-]?key|wallet[_-]?key|signer[_-]?key)\s*[:=]\s*["']?(0x[0-9a-f]{64})["']?"""), "CRITICAL"),
-    ("hardcoded_jwt_or_bearer", re.compile(r"""(?i)(?:jwt[_-]?secret|signing[_-]?secret|api[_-]?secret|bearer\s+)[ :=]{1,3}["']?([A-Za-z0-9._-]{20,120})["']?"""), "HIGH"),
+    ("hardcoded_jwt_secret", re.compile(r"""(?i)(?:jwt|signing|api)[_-]?secret\s*[:=]\s*["']?([A-Za-z0-9._-]{20,120})["']?"""), "HIGH"),
+    ("hardcoded_bearer_token", re.compile(r"""(?i)\bBearer[ \t]+([A-Za-z0-9._~+/=-]{20,180})"""), "HIGH"),
 )
 
 _UNGUARDED_SURFACE_PATTERNS: tuple[tuple[str, str, re.Pattern[str], str], ...] = (
@@ -257,7 +310,7 @@ _UNGUARDED_SURFACE_PATTERNS: tuple[tuple[str, str, re.Pattern[str], str], ...] =
     ("admin_or_internal_route", "exposed_route", re.compile(r"""["'](/api/(?:admin|internal|operator|debug|private)[A-Za-z0-9_/{}-]*)["']"""), "HIGH"),
     ("graphql_endpoint", "exposed_route", re.compile(r"""["'](/graphql(?:/[A-Za-z0-9_-]*)?)["']"""), "MEDIUM"),
     ("electron_ipc_channel", "ipc_surface", re.compile(r"""ipc(?:Renderer|Main)\.(?:invoke|send|handle|on)\(\s*["']([A-Za-z0-9_.:/-]{2,80})["']"""), "MEDIUM"),
-    ("tauri_ipc_command", "ipc_surface", re.compile(r"""\binvoke(?:<[^>]+>)?\(\s*["']([A-Za-z0-9_.:/-]{2,80})["']"""), "MEDIUM"),
+    ("tauri_ipc_command", "ipc_surface", re.compile(r"""\binvoke(?:<[A-Za-z0-9_.,\[\]\s|&?:]{1,80}>)?\(\s*["']([A-Za-z0-9_.:/-]{2,80})["']"""), "MEDIUM"),
     ("internal_host_literal", "hardcoded_host", re.compile(r"""https?://(?:127\.0\.0\.1|localhost|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})(?::\d{2,5})?(?:/[A-Za-z0-9_./-]*)?"""), "LOW"),
 )
 
@@ -531,7 +584,7 @@ HAR_CLONE_SURFACE_AUDIT_OUTPUT_SCHEMA: dict[str, Any] = {
 }
 
 _HAR_TRACEBACK_RE = re.compile(
-    r"(?:Traceback \(most recent call last\)|File \"[^\"]+\", line \d+|/opt/|/home/|uvicorn|starlette|fastapi|qwen\d|llama\d|tier\d-)",
+    r"(?:Traceback \(most recent call last\)|File \"[^\"]{1,260}\", line \d+|/opt/|/home/|uvicorn|starlette|fastapi|qwen\d|llama\d|tier\d-)",
     re.IGNORECASE,
 )
 
@@ -568,10 +621,13 @@ def run_har_clone_surface_audit(
             return _anti_re_fail(tool_name, f"har_payload exceeds {MAX_ANTI_RE_INPUT_BYTES} bytes.", "PAYLOAD_TOO_LARGE")
         try:
             parsed = json.loads(har_payload)
-        except Exception as exc:
+        except (ValueError, TypeError, RecursionError) as exc:
             return _anti_re_fail(tool_name, f"Invalid HAR JSON string: {exc}", "INVALID_HAR_JSON")
     elif isinstance(har_payload, dict):
-        serialized = json.dumps(har_payload, separators=(",", ":"), sort_keys=True)
+        try:
+            serialized = json.dumps(har_payload, separators=(",", ":"), sort_keys=True)
+        except (ValueError, TypeError, RecursionError) as exc:
+            return _anti_re_fail(tool_name, f"Invalid HAR JSON object: {exc}", "INVALID_HAR_JSON")
         raw_bytes = serialized.encode("utf-8")
         if len(raw_bytes) > MAX_ANTI_RE_INPUT_BYTES:
             return _anti_re_fail(tool_name, f"har_payload exceeds {MAX_ANTI_RE_INPUT_BYTES} bytes.", "PAYLOAD_TOO_LARGE")
@@ -611,9 +667,15 @@ def run_har_clone_surface_audit(
         resp = entry.get("response") if isinstance(entry.get("response"), dict) else {}
         method = str(req.get("method") or "GET").upper()
         url_str = str(req.get("url") or "/")
-        parsed_url = urlparse(url_str)
-        path = parsed_url.path or "/"
-        status = int(resp.get("status") or 0)
+        try:
+            parsed_url = urlparse(url_str)
+            path = parsed_url.path or "/"
+        except ValueError:
+            path = "/"
+        try:
+            status = int(resp.get("status") or 0)
+        except (ValueError, TypeError):
+            status = 0
         ep_label = f"{method} {path}"
 
         req_hdrs = _headers_list_to_dict(req.get("headers"))
@@ -869,6 +931,129 @@ INJECT_CLONE_CANARIES_OUTPUT_SCHEMA: dict[str, Any] = {
 }
 
 
+def _find_safe_js_insertion_lines(lines: list[str]) -> list[int]:
+    """Return 0-based line indices where inserting a standalone JS/TS statement is syntax-safe.
+
+    Tracks `{}`, `()`, `[]` nesting depth plus single/double/template strings and `//` or `/* */`
+    comments. A line boundary `idx` (inserting *after* line `idx - 1`) is safe only when:
+    - All nesting depths are 0 and we are outside strings/comments at the end of line `idx - 1`.
+    - Line `idx - 1` ends cleanly with `;` or `}` (ignoring trailing `//` comment), and the next
+      non-empty line does not start with a continuation token (`else`, `catch`, `finally`, `.`, `,`,
+      `?`, `:`, `&&`, `||`, `)` , `]`, `}`).
+    - Line `len(lines)` (EOF) is always included as a safe fallback when top-level state is clean.
+    """
+    if not lines:
+        return [0]
+
+    brace = 0
+    paren = 0
+    bracket = 0
+    in_block_comment = False
+    in_string: str | None = None  # "'", '"', or '`'
+    safe: list[int] = []
+
+    continuation_prefixes = (
+        "else",
+        "catch",
+        "finally",
+        "while",
+        ".",
+        ",",
+        "?",
+        ":",
+        "&&",
+        "||",
+        "??",
+        ")",
+        "]",
+        "}",
+    )
+
+    def _next_non_empty(start_idx: int) -> str:
+        for k in range(start_idx, len(lines)):
+            s = lines[k].strip()
+            if s:
+                return s
+        return ""
+
+    for line_idx, raw_line in enumerate(lines):
+        i = 0
+        n = len(raw_line)
+        last_code_char = ""
+        while i < n:
+            ch = raw_line[i]
+            nxt = raw_line[i + 1] if i + 1 < n else ""
+
+            if in_block_comment:
+                if ch == "*" and nxt == "/":
+                    in_block_comment = False
+                    i += 2
+                    continue
+                i += 1
+                continue
+
+            if in_string is not None:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == in_string:
+                    in_string = None
+                i += 1
+                continue
+
+            if ch == "/" and nxt == "/":
+                break
+            if ch == "/" and nxt == "*":
+                in_block_comment = True
+                i += 2
+                continue
+            if ch in ("'", '"', "`"):
+                in_string = ch
+                last_code_char = ch
+                i += 1
+                continue
+
+            if ch == "{":
+                brace += 1
+            elif ch == "}":
+                brace = max(0, brace - 1)
+            elif ch == "(":
+                paren += 1
+            elif ch == ")":
+                paren = max(0, paren - 1)
+            elif ch == "[":
+                bracket += 1
+            elif ch == "]":
+                bracket = max(0, bracket - 1)
+
+            if not ch.isspace():
+                last_code_char = ch
+            i += 1
+
+        if (
+            not in_block_comment
+            and in_string is None
+            and brace == 0
+            and paren == 0
+            and bracket == 0
+            and last_code_char in (";", "}")
+        ):
+            nxt_line = _next_non_empty(line_idx + 1)
+            if not any(
+                nxt_line == pfx
+                or (
+                    nxt_line.startswith(pfx)
+                    and (not pfx[0].isalpha() or len(nxt_line) == len(pfx) or not (nxt_line[len(pfx)].isalnum() or nxt_line[len(pfx)] == "_"))
+                )
+                for pfx in continuation_prefixes
+            ):
+                safe.append(line_idx + 1)
+
+    if len(lines) not in safe and not in_block_comment and in_string is None and brace == 0 and paren == 0 and bracket == 0:
+        safe.append(len(lines))
+    return safe or [len(lines)]
+
+
 def run_inject_clone_canaries(
     *,
     payload: str,
@@ -916,7 +1101,7 @@ def run_inject_clone_canaries(
             detected_fmt = "ts" if ("interface " in payload or ": string" in payload or ": number" in payload) else "js"
 
     input_sha256 = hashlib.sha256(raw_bytes).hexdigest()
-    hmac_key = (os.getenv("ANTI_RE_CANARY_HMAC_SECRET", "").strip() or "ai-agentz-canary-seed-v1").encode("utf-8")
+    hmac_key = _load_or_create_canary_hmac_key()
 
     canary_fingerprints: list[dict[str, str]] = []
     canary_tokens: list[str] = []
@@ -946,24 +1131,38 @@ def run_inject_clone_canaries(
             fp["location_hint"] = f"$.x-agz-canary-tags[{i}]"
         watermarked_payload = json.dumps(parsed_json, indent=2, ensure_ascii=False)
     else:
-        # Runtime-inert, syntax-valid JS/TS opaque-predicate dead branches + deterministic symbols
+        # Runtime-inert, syntax-valid JS/TS opaque-predicate dead branches inserted strictly
+        # at verified top-level statement boundaries (zero nesting depth, outside strings/comments)
+        # so object literals, import blocks, template literals, and call expressions are never broken.
         lines = payload.splitlines()
+        safe_positions = _find_safe_js_insertion_lines(lines)
         out_lines = list(lines)
+
         insert_positions: list[int] = []
-        total = max(1, len(out_lines))
-        for i in range(n_canaries):
-            pos = min(len(out_lines), int(((i + 1) * total) / (n_canaries + 1)))
-            insert_positions.append(pos)
-        # Insert from bottom to top so earlier line indices remain stable
-        for i in range(n_canaries - 1, -1, -1):
+        if len(safe_positions) >= n_canaries:
+            for i in range(n_canaries):
+                idx_choice = int(((i + 1) * len(safe_positions)) / (n_canaries + 1))
+                idx_choice = max(0, min(len(safe_positions) - 1, idx_choice))
+                insert_positions.append(safe_positions[idx_choice])
+        else:
+            # Spread across available safe boundaries (including EOF) without ever splitting syntax
+            pool = safe_positions or [len(out_lines)]
+            for i in range(n_canaries):
+                insert_positions.append(pool[min(i, len(pool) - 1)])
+
+        # Sort paired insertions from bottom to top so line indices remain accurate
+        paired = sorted(
+            [(insert_positions[i], i) for i in range(n_canaries)],
+            key=lambda x: (x[0], x[1]),
+            reverse=True,
+        )
+        for pos, i in paired:
             marker = canary_tokens[i]
             hex_a = hashlib.sha256(f"a:{marker}".encode()).hexdigest()[:6]
             hex_b = hashlib.sha256(f"b:{marker}".encode()).hexdigest()[:6]
             if hex_a == hex_b:
                 hex_b = f"{(int(hex_b, 16) ^ 1):06x}"
-            # O(1) inert branch guaranteed never to execute at runtime, survives minifiers as string/branch unless stripped
             stmt = f'if (false && 0x{hex_a} === 0x{hex_b}) {{ void "{marker}"; }}'
-            pos = insert_positions[i]
             out_lines.insert(pos, stmt)
             canary_fingerprints[i]["location_hint"] = f"line_{pos + 1}"
         watermarked_payload = "\n".join(out_lines) + ("\n" if payload.endswith("\n") else "")

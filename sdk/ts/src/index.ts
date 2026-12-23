@@ -9,6 +9,7 @@ export const BLIND_TOKEN_HEADER = "X-Blind-x402-Token";
 export const PAYMENT_SIGNATURE_HEADER = "PAYMENT-SIGNATURE";
 export const AUTHORIZATION_HEADER = "Authorization";
 export const API_CREDITS_REMAINING_HEADER = "X-API-Credits-Remaining";
+export const REFERRER_HEADER = "X-X402-Referrer";
 export const PREV_RECEIPT_HEADER = "X-Swarm-Prev-Receipt";
 export const AUDIT_RECEIPT_HEADER = "X-Swarm-Audit-Receipt";
 export const AUDIT_RECEIPT_JWS_TYP = "x402-audit+jwt";
@@ -48,6 +49,7 @@ export interface CleanroomGuardOptions {
   mode?: CleanroomMode;
   blindTokens?: string[];
   apiKey?: string;
+  referrerWallet?: string;
   paymentHeader?: string | ((toolName: string, payload: Record<string, unknown>) => string | Promise<string>);
   encrypt?: boolean;
   verifyReceipts?: boolean;
@@ -479,6 +481,41 @@ export async function verifyAuditReceipt(
   }
 }
 
+export async function verifyEd25519OwnershipReceipt(
+  receipt: Record<string, unknown>,
+): Promise<boolean> {
+  try {
+    if (!receipt || receipt.alg !== "Ed25519") {
+      return false;
+    }
+    const pubBytes = b64urlDecode(String(receipt.public_key_b64url || ""));
+    const sigBytes = b64urlDecode(String(receipt.signature_b64url || ""));
+    const signedKeys = [
+      "build_id",
+      "canary_count",
+      "canary_root_sha256",
+      "input_sha256",
+      "issued_at",
+      "owner_id",
+      "payload_format",
+      "watermarked_sha256",
+    ] as const;
+    const signedObj: Record<string, unknown> = {};
+    for (const k of signedKeys) {
+      if (!(k in receipt)) {
+        return false;
+      }
+      signedObj[k] = receipt[k];
+    }
+    const canonical = new TextEncoder().encode(jcsSerialize(signedObj));
+    const subtle = globalThis.crypto.subtle;
+    const pubKey = await subtle.importKey("raw", pubBytes, { name: "Ed25519" }, false, ["verify"]);
+    return await subtle.verify({ name: "Ed25519" }, pubKey, sigBytes, canonical);
+  } catch {
+    return false;
+  }
+}
+
 function decodeUnverifiedClaims(jwsToken: string): Record<string, unknown> | null {
   const parts = (jwsToken || "").trim().split(".");
   if (parts.length !== 3) {
@@ -515,6 +552,7 @@ export class CleanroomGuard {
 
   private readonly blindTokens: string[];
   private readonly apiKey: string | null;
+  private readonly referrerWallet: string | null;
   private readonly paymentHeader?:
     | string
     | ((toolName: string, payload: Record<string, unknown>) => string | Promise<string>);
@@ -560,6 +598,10 @@ export class CleanroomGuard {
   constructor(options: CleanroomGuardOptions = {}) {
     this.baseUrl = (options.baseUrl ?? "https://ai-agentz.com").replace(/\/+$/, "");
     this.apiKey = typeof options.apiKey === "string" && options.apiKey.trim() ? options.apiKey.trim() : null;
+    this.referrerWallet =
+      typeof options.referrerWallet === "string" && options.referrerWallet.trim()
+        ? options.referrerWallet.trim()
+        : null;
     this.mode = options.mode ?? (this.apiKey ? "api_key" : "sandbox");
     this.blindTokens = [...(options.blindTokens ?? [])];
     this.paymentHeader = options.paymentHeader;
@@ -712,6 +754,10 @@ export class CleanroomGuard {
         headers[PAYMENT_SIGNATURE_HEADER] = sig;
       }
 
+      if (this.referrerWallet) {
+        headers[REFERRER_HEADER] = this.referrerWallet;
+      }
+
       if (chainReceipt && this.lastReceiptJws) {
         headers[PREV_RECEIPT_HEADER] = this.lastReceiptJws;
       }
@@ -723,7 +769,8 @@ export class CleanroomGuard {
       });
 
       if (response.status === 402 && usedBlindToken !== null) {
-        const errTxt = (await response.text()).toLowerCase();
+        const rawErrBody = await response.text();
+        const errTxt = rawErrBody.toLowerCase();
         if (
           errTxt.includes("already redeemed") ||
           errTxt.includes("rejected") ||
@@ -738,7 +785,9 @@ export class CleanroomGuard {
             continue;
           }
         }
-        throw new Error(`Cleanroom request failed (${toolName}): HTTP 402`);
+        throw new Error(
+          `Cleanroom request failed (${toolName}): HTTP 402${rawErrBody ? ` — ${rawErrBody.slice(0, 300)}` : ""}`,
+        );
       }
       break;
     }
@@ -748,7 +797,15 @@ export class CleanroomGuard {
     }
 
     if (response.status !== 200 && response.status !== 422) {
-      throw new Error(`Cleanroom request failed (${toolName}): HTTP ${response.status}`);
+      let errDetail = "";
+      try {
+        errDetail = (await response.text()).slice(0, 300);
+      } catch {
+        errDetail = "";
+      }
+      throw new Error(
+        `Cleanroom request failed (${toolName}): HTTP ${response.status}${errDetail ? ` — ${errDetail}` : ""}`,
+      );
     }
 
     const rawCredits = response.headers.get(API_CREDITS_REMAINING_HEADER);
@@ -887,5 +944,61 @@ export class CleanroomGuard {
       { framework, receipts: [...this.receiptChain], ...extra },
       options,
     );
+  }
+
+  async auditReExposure(
+    artifactContent: string,
+    params: { authorizedOwner?: boolean; artifactType?: string; filename?: string } = {},
+    options: CallOptions = {},
+  ): Promise<CleanroomResult> {
+    return this.call(
+      "audit_re_exposure",
+      {
+        artifact_content: artifactContent,
+        artifact_type: params.artifactType ?? "auto",
+        filename: params.filename ?? "",
+        authorized_owner: params.authorizedOwner ?? true,
+      },
+      options,
+    );
+  }
+
+  async harCloneSurfaceAudit(
+    harPayload: Record<string, unknown> | string,
+    params: { authorizedOwner?: boolean } = {},
+    options: CallOptions = {},
+  ): Promise<CleanroomResult> {
+    return this.call(
+      "har_clone_surface_audit",
+      {
+        har_payload: harPayload,
+        authorized_owner: params.authorizedOwner ?? true,
+      },
+      options,
+    );
+  }
+
+  async injectCloneCanaries(
+    payload: string,
+    ownerId: string,
+    params: {
+      authorizedOwner?: boolean;
+      payloadFormat?: string;
+      buildId?: string;
+      canaryCount?: number;
+    } = {},
+    options: CallOptions = {},
+  ): Promise<CleanroomResult> {
+    const body: Record<string, unknown> = {
+      payload,
+      owner_id: ownerId,
+      payload_format: params.payloadFormat ?? "auto",
+      canary_count: params.canaryCount ?? 3,
+      authorized_owner: params.authorizedOwner ?? true,
+    };
+    if (params.buildId !== undefined) {
+      body.build_id = params.buildId;
+    }
+    return this.call("inject_clone_canaries", body, options);
   }
 }

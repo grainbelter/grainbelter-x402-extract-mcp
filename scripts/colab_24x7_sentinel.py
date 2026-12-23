@@ -147,7 +147,7 @@ def run_external_e2e_probe(
                 audit_receipt_enabled = bool(hj.get("audit_receipt_enabled"))
                 if hj.get("status") != "ok":
                     failures.append(f"health_status_{hj.get('status')}")
-                if len(hj.get("active_tools") or []) < 16:
+                if len(hj.get("active_tools") or []) < 26:
                     failures.append(f"active_tools_low_{len(hj.get('active_tools') or [])}")
         except Exception as exc:
             failures.append(f"health_unreachable:{type(exc).__name__}")
@@ -171,7 +171,7 @@ def run_external_e2e_probe(
                 failures.append(f"mcp_tools_list_http_{r_list.status_code}")
             else:
                 tools = ((r_list.json().get("result") or {}).get("tools")) or []
-                if len(tools) < 16:
+                if len(tools) < 26:
                     failures.append(f"mcp_tools_count_{len(tools)}")
         except Exception as exc:
             failures.append(f"mcp_tools_list_err:{type(exc).__name__}")
@@ -332,15 +332,15 @@ def scan_external_bazaars_and_opportunities(
         events: list[dict[str, Any]] = []
         # Note: Colab intentionally scans only the newest ~1,200 CDP items for fast market keyword/pricing
         # mining, so full 52k+ CDP catalog pagination auditing is owned by the VPS sentinel.
-        if norm_pay_to and 0 < payai_our_count < 23:
+        if norm_pay_to and 0 < payai_our_count < 26:
             events.append(
                 {
                     "fingerprint": "colab_payai_bazaar_count_drop",
                     "kind": "PROBLEM",
                     "severity": "HIGH",
                     "source": "colab_24x7",
-                    "title": f"External Colab Audit: PayAI Bazaar Count Is {payai_our_count}/23",
-                    "evidence": f"PayAI `/discovery/resources?payTo={pay_to}` returned {payai_our_count}/23 items.",
+                    "title": f"External Colab Audit: PayAI Bazaar Count Is {payai_our_count}/26",
+                    "evidence": f"PayAI `/discovery/resources?payTo={pay_to}` returned {payai_our_count}/26 items.",
                     "recommended_action": "Run `scripts/publish_discovery.py --check-payai` on the VPS.",
                 }
             )
@@ -349,12 +349,13 @@ def scan_external_bazaars_and_opportunities(
         llm_idea: dict[str, Any] | None = None
         if ollama_model:
             prompt = (
-                "You are an x402 Base Mainnet API product strategist. "
+                "You are an x402 Base & Solana Mainnet API product strategist. "
                 f"Recent newly-listed Coinbase CDP Bazaar endpoint keywords: {top_keywords}. "
                 f"Median recent Base USDC price: {median_atomic} atomic USDC (${median_atomic/1e6:.4f}). "
-                "Our existing 16 tools cover HTML/table extraction, JSON schema validation, checkout guardrails, "
-                "prompt-injection firewall, Base on-chain wallet intel, crypto spot+TVL brief, x402 endpoint audit, "
-                "and Wikipedia/GitHub/HN/arXiv search. "
+                "Our existing 26 tools already cover HTML/table extraction, JSON schema validation, checkout guardrails, "
+                "prompt-injection firewall, Base & Solana on-chain intel, crypto spot+TVL brief, x402 endpoint audit, "
+                "Wikipedia/GitHub/HN/arXiv search, a 6-tool Zero-Retention Privacy Cleanroom (PII/HIPAA/Secrets/Finance/Contract/EU AI Act Evidence Pack), "
+                "and a 3-tool Anti-RE Shield (bundle exposure audit, HAR clone surface audit, Ed25519 clone canaries). "
                 'Return strict JSON: {"title": "<short opportunity title>", "evidence": "<why buyers pay for it>", '
                 '"recommended_action": "<zero-marginal-cost endpoint or pricing play>"}'
             )
@@ -605,7 +606,7 @@ def main(argv: list[str] | None = None) -> int:
             mkt_str = ""
             if out["market_scan"]:
                 ms = out["market_scan"]
-                mkt_str = f" | CDP={ms['cdp_our_count']}/32 PayAI={ms['payai_our_count']}/32"
+                mkt_str = f" | CDP={ms['cdp_our_count']}/52 PayAI={ms['payai_our_count']}/26"
             print(
                 f"[{out['timestamp_utc']}] cycle={cycle} e2e_ok={out['probe']['ok']} "
                 f"latency={out['probe']['latency_ms']}ms ingest={out['ingest_ok']}{mkt_str}",

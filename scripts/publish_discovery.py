@@ -605,17 +605,17 @@ def _cli(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--seed-cdp-catalog",
         action="store_true",
-        help="Settle 1 circular micro-call across all 16 REST + 16 MCP endpoints to trigger Coinbase CDP Bazaar indexing",
+        help="Settle 1 circular micro-call across all active REST + MCP endpoints to trigger Coinbase CDP Bazaar indexing",
     )
     parser.add_argument(
         "--rest-only",
         action="store_true",
-        help="When used with --seed-cdp-catalog, seed only the 16 REST /api/v1/<tool> endpoints",
+        help="When used with --seed-cdp-catalog, seed only the REST /api/v1/<tool> endpoints",
     )
     parser.add_argument(
         "--mcp-only",
         action="store_true",
-        help="When used with --seed-cdp-catalog, seed only the 16 MCP tools/call endpoints",
+        help="When used with --seed-cdp-catalog, seed only the MCP tools/call endpoints",
     )
     parser.add_argument(
         "--confirm-live-spend",

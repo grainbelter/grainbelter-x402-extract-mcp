@@ -10,6 +10,7 @@ import base64
 import hashlib
 import ipaddress
 import json
+import math
 import os
 import re
 import time
@@ -2101,6 +2102,8 @@ class X402PaymentMiddleware:
         self._demand_dedup_ttl_seconds = 3600.0
         self._demand_dedup_max_entries = 2048
         self._bg_tasks: set[asyncio.Task[Any]] = set()
+        self._inflight_blind_nullifiers: set[str] = set()
+        self._inflight_api_key_credits: dict[str, int] = {}
         self.broker = broker
         self.audit_signing_bundle = audit_signing_bundle
         # Maps facilitator base_url -> {"feePayer": str, "transactionVersions": list[int]}
@@ -2827,7 +2830,7 @@ class X402PaymentMiddleware:
             if "x-real-ip" in headers and headers["x-real-ip"].strip():
                 return headers["x-real-ip"].strip()
             if "x-forwarded-for" in headers and headers["x-forwarded-for"].strip():
-                return headers["x-forwarded-for"].split(",")[0].strip()
+                return headers["x-forwarded-for"].split(",")[-1].strip() or peer_ip
         return peer_ip or "unknown"
 
     @staticmethod
@@ -3313,7 +3316,7 @@ class X402PaymentMiddleware:
                         "protocolVersion": "2025-11-25",
                         "serverInfo": {
                             "name": "x402-extract-mcp",
-                            "version": "1.1.0",
+                            "version": "2.3.0",
                         },
                         "capabilities": {"tools": {"listChanged": False}},
                         "tools": [
@@ -3413,6 +3416,8 @@ class X402PaymentMiddleware:
                 endpoint_label=endpoint_label,
                 is_jsonrpc=is_jsonrpc,
                 is_a2a=is_a2a,
+                brokerage_ctx=brokerage_ctx,
+                request_path=path,
             )
             return
 
@@ -3576,7 +3581,10 @@ class X402PaymentMiddleware:
 
         # Pre-compute anti-Sybil check so wash-traders never burn free Ollama inference
         if brokerage_ctx is not None:
-            if self.ledger.detect_sybil_cycle(payer, str(brokerage_ctx["peer_id"])) is not None:
+            sybil_hit = await anyio.to_thread.run_sync(
+                self.ledger.detect_sybil_cycle, payer, str(brokerage_ctx["peer_id"])
+            )
+            if sybil_hit is not None:
                 self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="sybil_rejected")
                 resp = self._payment_required_response(
                     spec,
@@ -3589,10 +3597,14 @@ class X402PaymentMiddleware:
                 await resp(scope, receive, send)
                 return
         else:
-            pre_active = self.ledger.list_workers(status="active")
-            if pre_active and all(
-                self.ledger.detect_sybil_cycle(payer, w.worker_id) is not None for w in pre_active
-            ):
+            def _check_all_active_sybil() -> bool:
+                pre_active = self.ledger.list_workers(status="active")
+                return bool(
+                    pre_active
+                    and all(self.ledger.detect_sybil_cycle(payer, w.worker_id) is not None for w in pre_active)
+                )
+
+            if await anyio.to_thread.run_sync(_check_all_active_sybil):
                 self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="sybil_rejected")
                 resp = self._payment_required_response(
                     spec,
@@ -3679,16 +3691,20 @@ class X402PaymentMiddleware:
                 else {}
             )
         raw_worker_id = str(tool_payload.get("worker_id") or "").strip()
-        resolved_known_worker = (
-            raw_worker_id
-            if (raw_worker_id and raw_worker_id.lower() != "none" and self.ledger.get_worker(raw_worker_id) is not None)
-            else ""
-        )
-        if resolved_known_worker:
-            worker_id = resolved_known_worker
-        else:
+
+        def _resolve_worker_ids() -> tuple[str, str]:
+            known = (
+                raw_worker_id
+                if (raw_worker_id and raw_worker_id.lower() != "none" and self.ledger.get_worker(raw_worker_id) is not None)
+                else ""
+            )
+            if known:
+                return known, known
             active_workers = self.ledger.list_workers(status="active")
-            worker_id = active_workers[0].worker_id if active_workers else "tier1-ollama-primary"
+            fallback = active_workers[0].worker_id if active_workers else "tier1-ollama-primary"
+            return "", fallback
+
+        resolved_known_worker, worker_id = await anyio.to_thread.run_sync(_resolve_worker_ids)
 
         nested_res = tool_payload.get("result") if isinstance(tool_payload.get("result"), dict) else {}
         is_cache_hit = bool(tool_payload.get("cache_hit") or nested_res.get("cache_hit"))
@@ -3720,20 +3736,22 @@ class X402PaymentMiddleware:
                 and not is_client_side_error
             )
             if brokerage_ctx is None and resolved_known_worker:
-                self.ledger.record_failure(
-                    tx_id=f"fail-{uuid.uuid4().hex}",
-                    tool_name=spec.tool_name,
-                    worker_id=resolved_known_worker,
-                    error_hash=error_hash,
-                    compute_cost_atomic=local_compute_cost if should_trip_cb else 0,
-                    payer=payer,
-                    metadata={
-                        "settled": False,
-                        "debited_atomic_usdc": 0,
-                        "tier_used": tier_used_str,
-                        "client_side_rejection": not should_trip_cb,
-                    },
-                    trip_circuit_breaker=should_trip_cb,
+                await anyio.to_thread.run_sync(
+                    lambda: self.ledger.record_failure(
+                        tx_id=f"fail-{uuid.uuid4().hex}",
+                        tool_name=spec.tool_name,
+                        worker_id=resolved_known_worker,
+                        error_hash=error_hash,
+                        compute_cost_atomic=local_compute_cost if should_trip_cb else 0,
+                        payer=payer,
+                        metadata={
+                            "settled": False,
+                            "debited_atomic_usdc": 0,
+                            "tier_used": tier_used_str,
+                            "client_side_rejection": not should_trip_cb,
+                        },
+                        trip_circuit_breaker=should_trip_cb,
+                    )
                 )
 
             filtered_headers = [
@@ -3746,7 +3764,8 @@ class X402PaymentMiddleware:
             return
 
         # Step 3B: Deterministic PASS -> /settle strictly after verification succeeded (idempotent by auth_key)
-        if self.ledger.detect_sybil_cycle(payer, worker_id) is not None:
+        post_sybil = await anyio.to_thread.run_sync(self.ledger.detect_sybil_cycle, payer, worker_id)
+        if post_sybil is not None:
             self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="sybil_rejected")
             resp = self._payment_required_response(
                 spec,
@@ -3760,12 +3779,14 @@ class X402PaymentMiddleware:
             return
 
         auth_key = self._compute_auth_key(payment_payload, requirements)
-        auth_state, cached_receipt = self.ledger.begin_settlement_authorization(
-            auth_key=auth_key,
-            tool_name=spec.tool_name,
-            worker_id=worker_id,
-            payer=payer,
-            amount_atomic=selected_amount_atomic,
+        auth_state, cached_receipt = await anyio.to_thread.run_sync(
+            lambda: self.ledger.begin_settlement_authorization(
+                auth_key=auth_key,
+                tool_name=spec.tool_name,
+                worker_id=worker_id,
+                payer=payer,
+                amount_atomic=selected_amount_atomic,
+            )
         )
 
         if auth_state == "in_progress":
@@ -4170,115 +4191,129 @@ class X402PaymentMiddleware:
             await resp(scope, receive, send)
             return
 
-        already_spent = await anyio.to_thread.run_sync(self.ledger.is_blind_nullifier_spent, nullifier_hash)
-        if already_spent:
+        if nullifier_hash in self._inflight_blind_nullifiers:
             self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="verify_rejected")
-            resp = self._payment_required_response(
-                spec,
-                rpc_body=rpc_body,
-                error="Blind-x402 token nullifier already redeemed (double-spend prevented).",
-                brokerage_context=brokerage_ctx,
-                request_path=request_path,
-                is_a2a=is_a2a,
+            resp = JSONResponse(
+                status_code=409,
+                content={"error": "Blind-x402 token redemption is already in progress."},
+                headers={"Cache-Control": "no-store, private"},
             )
             await resp(scope, receive, send)
             return
 
-        # Phase C: Optional X25519 + XChaCha20-Poly1305 Encrypted Cleanroom Envelope ($0.010 floor)
-        replay, reply_pub_bytes, enc_err_resp = self._maybe_open_encrypted_envelope(
-            rpc_body=rpc_body,
-            spec=spec,
-            replay=replay,
-        )
-        if enc_err_resp is not None:
-            await enc_err_resp(scope, receive, send)
-            return
-
-        # Execute downstream tool (Zero-Debit-on-Failure: nullifier NOT burned until deterministic PASS!)
-        scope["x402_payment_scheme"] = BLIND_SCHEME_NAME
-        captured_status = 200
-        captured_headers: list[tuple[bytes, bytes]] = []
-        captured_chunks: list[bytes] = []
-
-        async def capture_send(message: Message) -> None:
-            nonlocal captured_status, captured_headers
-            if message["type"] == "http.response.start":
-                captured_status = int(message["status"])
-                captured_headers = list(message.get("headers", []))
-            elif message["type"] == "http.response.body":
-                chunk = message.get("body", b"")
-                if chunk:
-                    captured_chunks.append(chunk)
-
-        await self.app(scope, replay, capture_send)
-        response_bytes = b"".join(captured_chunks)
-
-        def _no_store_hdrs(hdrs: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
-            out = [(k, v) for k, v in hdrs if k.lower() != b"cache-control"]
-            out.append((b"cache-control", b"no-store, private"))
-            return out
-
-        if captured_status >= 400:
-            await send({"type": "http.response.start", "status": captured_status, "headers": _no_store_hdrs(captured_headers)})
-            await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
-            return
-
+        self._inflight_blind_nullifiers.add(nullifier_hash)
         try:
-            rpc_response = json.loads(response_bytes.decode("utf-8")) if response_bytes else None
-        except Exception:
-            rpc_response = None
-        if not isinstance(rpc_response, dict):
-            await send({"type": "http.response.start", "status": captured_status, "headers": _no_store_hdrs(captured_headers)})
-            await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
-            return
+            already_spent = await anyio.to_thread.run_sync(self.ledger.is_blind_nullifier_spent, nullifier_hash)
+            if already_spent:
+                self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="verify_rejected")
+                resp = self._payment_required_response(
+                    spec,
+                    rpc_body=rpc_body,
+                    error="Blind-x402 token nullifier already redeemed (double-spend prevented).",
+                    brokerage_context=brokerage_ctx,
+                    request_path=request_path,
+                    is_a2a=is_a2a,
+                )
+                await resp(scope, receive, send)
+                return
 
-        is_rest = (not is_a2a) and (not is_jsonrpc)
-        if is_rest:
-            is_deterministic_pass = captured_status == 200 and rpc_response.get("verified") is True
-            tool_payload = rpc_response
-        elif not is_a2a:
-            res_obj = rpc_response.get("result") if isinstance(rpc_response.get("result"), dict) else {}
-            is_deterministic_pass = (
-                captured_status == 200
-                and "error" not in rpc_response
-                and res_obj.get("isError") is not True
+            # Phase C: Optional X25519 + XChaCha20-Poly1305 Encrypted Cleanroom Envelope ($0.010 floor)
+            replay, reply_pub_bytes, enc_err_resp = self._maybe_open_encrypted_envelope(
+                rpc_body=rpc_body,
+                spec=spec,
+                replay=replay,
             )
-            tool_payload = self._extract_tool_payload(rpc_response, is_a2a=False)
-        elif is_jsonrpc:
-            res_obj = rpc_response.get("result") if isinstance(rpc_response.get("result"), dict) else {}
-            is_deterministic_pass = (
-                captured_status == 200
-                and "error" not in rpc_response
-                and res_obj.get("verified") is True
-                and isinstance(res_obj.get("status"), dict)
-                and res_obj["status"].get("state") == "completed"
-            )
-            tool_payload = self._extract_tool_payload(rpc_response, is_a2a=True)
-        else:
-            is_deterministic_pass = (
-                captured_status == 200
-                and rpc_response.get("verified") is True
-                and isinstance(rpc_response.get("status"), dict)
-                and rpc_response["status"].get("state") == "completed"
-            )
-            tool_payload = self._extract_tool_payload(rpc_response, is_a2a=True)
+            if enc_err_resp is not None:
+                await enc_err_resp(scope, receive, send)
+                return
 
-        if not is_deterministic_pass:
-            # Zero-Debit-on-Failure: buyer keeps their blind token unspent!
-            self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="zero_debit_fail")
-            await send({"type": "http.response.start", "status": captured_status, "headers": _no_store_hdrs(captured_headers)})
-            await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
-            return
+            # Execute downstream tool (Zero-Debit-on-Failure: nullifier NOT burned until deterministic PASS!)
+            scope["x402_payment_scheme"] = BLIND_SCHEME_NAME
+            captured_status = 200
+            captured_headers: list[tuple[bytes, bytes]] = []
+            captured_chunks: list[bytes] = []
 
-        # Deterministic PASS -> atomically burn single-use nullifier in SQLite WAL (<1ms)
-        burned = await anyio.to_thread.run_sync(
-            lambda: self.ledger.burn_blind_nullifier(
-                nullifier_hash=nullifier_hash,
-                kid=kid,
-                tool_name=spec.tool_name,
-                denomination_atomic_usdc=BLIND_DENOMINATION_ATOMIC_USDC,
+            async def capture_send(message: Message) -> None:
+                nonlocal captured_status, captured_headers
+                if message["type"] == "http.response.start":
+                    captured_status = int(message["status"])
+                    captured_headers = list(message.get("headers", []))
+                elif message["type"] == "http.response.body":
+                    chunk = message.get("body", b"")
+                    if chunk:
+                        captured_chunks.append(chunk)
+
+            await self.app(scope, replay, capture_send)
+            response_bytes = b"".join(captured_chunks)
+
+            def _no_store_hdrs(hdrs: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
+                out = [(k, v) for k, v in hdrs if k.lower() != b"cache-control"]
+                out.append((b"cache-control", b"no-store, private"))
+                return out
+
+            if captured_status >= 400:
+                await send({"type": "http.response.start", "status": captured_status, "headers": _no_store_hdrs(captured_headers)})
+                await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
+                return
+
+            try:
+                rpc_response = json.loads(response_bytes.decode("utf-8")) if response_bytes else None
+            except Exception:
+                rpc_response = None
+            if not isinstance(rpc_response, dict):
+                await send({"type": "http.response.start", "status": captured_status, "headers": _no_store_hdrs(captured_headers)})
+                await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
+                return
+
+            is_rest = (not is_a2a) and (not is_jsonrpc)
+            if is_rest:
+                is_deterministic_pass = captured_status == 200 and rpc_response.get("verified") is True
+                tool_payload = rpc_response
+            elif not is_a2a:
+                res_obj = rpc_response.get("result") if isinstance(rpc_response.get("result"), dict) else {}
+                is_deterministic_pass = (
+                    captured_status == 200
+                    and "error" not in rpc_response
+                    and res_obj.get("isError") is not True
+                )
+                tool_payload = self._extract_tool_payload(rpc_response, is_a2a=False)
+            elif is_jsonrpc:
+                res_obj = rpc_response.get("result") if isinstance(rpc_response.get("result"), dict) else {}
+                is_deterministic_pass = (
+                    captured_status == 200
+                    and "error" not in rpc_response
+                    and res_obj.get("verified") is True
+                    and isinstance(res_obj.get("status"), dict)
+                    and res_obj["status"].get("state") == "completed"
+                )
+                tool_payload = self._extract_tool_payload(rpc_response, is_a2a=True)
+            else:
+                is_deterministic_pass = (
+                    captured_status == 200
+                    and rpc_response.get("verified") is True
+                    and isinstance(rpc_response.get("status"), dict)
+                    and rpc_response["status"].get("state") == "completed"
+                )
+                tool_payload = self._extract_tool_payload(rpc_response, is_a2a=True)
+
+            if not is_deterministic_pass:
+                # Zero-Debit-on-Failure: buyer keeps their blind token unspent!
+                self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="zero_debit_fail")
+                await send({"type": "http.response.start", "status": captured_status, "headers": _no_store_hdrs(captured_headers)})
+                await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
+                return
+
+            # Deterministic PASS -> atomically burn single-use nullifier in SQLite WAL (<1ms)
+            burned = await anyio.to_thread.run_sync(
+                lambda: self.ledger.burn_blind_nullifier(
+                    nullifier_hash=nullifier_hash,
+                    kid=kid,
+                    tool_name=spec.tool_name,
+                    denomination_atomic_usdc=BLIND_DENOMINATION_ATOMIC_USDC,
+                )
             )
-        )
+        finally:
+            self._inflight_blind_nullifiers.discard(nullifier_hash)
         if not burned:
             resp = self._payment_required_response(
                 spec,
@@ -4409,9 +4444,29 @@ class X402PaymentMiddleware:
         endpoint_label: str,
         is_jsonrpc: bool,
         is_a2a: bool,
+        brokerage_ctx: dict[str, Any] | None = None,
+        request_path: str | None = None,
     ) -> None:
         """Authenticate and settle a B2B `agz_live_...` API credit key with Zero-Debit-on-Failure."""
         from server.billing import hash_api_key
+
+        # Never allow B2B subscription API keys to trigger third-party A2A peer brokerage
+        # (which spends real hot-wallet USDC upstream); require exact x402 USDC payment.
+        if brokerage_ctx is not None:
+            self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="verify_rejected")
+            resp = self._payment_required_response(
+                spec,
+                rpc_body=rpc_body,
+                error="Delegated A2A peer brokerage requires exact x402 USDC payment (API subscription keys apply to first-party tools only).",
+                brokerage_context=brokerage_ctx,
+                request_path=request_path,
+                is_a2a=is_a2a,
+            )
+            await resp(scope, receive, send)
+            return
+
+        # Proportional credit metering: 1 credit per $0.010 unit (1 for Cleanroom, 2/3/5 for Anti-RE Shield)
+        credit_cost = max(1, math.ceil(spec.price_atomic_usdc / 10_000))
 
         key_hash = hash_api_key(api_key_raw)
         key_row = await anyio.to_thread.run_sync(self.ledger.get_api_credit_key_by_hash, key_hash)
@@ -4440,145 +4495,164 @@ class X402PaymentMiddleware:
             await resp(scope, receive, send)
             return
 
-        if int(key_row.get("credits_remaining") or 0) <= 0:
+        available_credits = int(key_row.get("credits_remaining") or 0)
+        inflight_reserved = self._inflight_api_key_credits.get(key_hash, 0)
+        if available_credits - inflight_reserved < credit_cost:
             self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="verify_rejected")
+            status_code_exhaust = 409 if available_credits >= credit_cost else 402
+            err_msg = (
+                "Concurrent requests exceed remaining API credits; retry once in-flight calls settle."
+                if status_code_exhaust == 409
+                else f"Insufficient monthly API credits ({available_credits} remaining, {credit_cost} required for '{spec.tool_name}'). Manage billing via POST /api/v1/billing/portal."
+            )
             resp = JSONResponse(
-                status_code=402,
+                status_code=status_code_exhaust,
                 content={
-                    "error": "Monthly API credits exhausted. Upgrade or manage billing via POST /api/v1/billing/portal.",
+                    "error": err_msg,
                     "plan_id": key_row.get("plan_id"),
-                    "credits_remaining": 0,
+                    "credits_remaining": available_credits,
+                    "credits_required": credit_cost,
                 },
                 headers={"Cache-Control": "no-store, private"},
             )
             await resp(scope, receive, send)
             return
 
-        # Optional X25519 + XChaCha20-Poly1305 Encrypted Cleanroom Envelope ($0.010 floor)
-        replay, reply_pub_bytes, enc_err_resp = self._maybe_open_encrypted_envelope(
-            rpc_body=rpc_body,
-            spec=spec,
-            replay=replay,
-        )
-        if enc_err_resp is not None:
-            await enc_err_resp(scope, receive, send)
-            return
-
-        # Execute downstream tool (Zero-Debit-on-Failure: credit NOT decremented until deterministic PASS!)
-        scope["x402_payment_scheme"] = "api_key_subscription"
-        captured_status = 200
-        captured_headers: list[tuple[bytes, bytes]] = []
-        captured_chunks: list[bytes] = []
-
-        async def capture_send(message: Message) -> None:
-            nonlocal captured_status, captured_headers
-            if message["type"] == "http.response.start":
-                captured_status = int(message["status"])
-                captured_headers = list(message.get("headers", []))
-            elif message["type"] == "http.response.body":
-                chunk = message.get("body", b"")
-                if chunk:
-                    captured_chunks.append(chunk)
-
-        await self.app(scope, replay, capture_send)
-        response_bytes = b"".join(captured_chunks)
-
-        def _no_store_hdrs(hdrs: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
-            out = [(k, v) for k, v in hdrs if k.lower() != b"cache-control"]
-            out.append((b"cache-control", b"no-store, private"))
-            return out
-
-        if captured_status >= 400:
-            await send({"type": "http.response.start", "status": captured_status, "headers": _no_store_hdrs(captured_headers)})
-            await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
-            return
-
+        # Reserve credits in-flight before downstream compute so N concurrent calls cannot bypass balance
+        self._inflight_api_key_credits[key_hash] = inflight_reserved + credit_cost
         try:
-            rpc_response = json.loads(response_bytes.decode("utf-8")) if response_bytes else None
-        except Exception:
-            rpc_response = None
-        if not isinstance(rpc_response, dict):
-            await send({"type": "http.response.start", "status": captured_status, "headers": _no_store_hdrs(captured_headers)})
-            await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
-            return
-
-        is_rest = (not is_a2a) and (not is_jsonrpc)
-        if is_rest:
-            is_deterministic_pass = captured_status == 200 and rpc_response.get("verified") is True
-            tool_payload = rpc_response
-        elif not is_a2a:
-            res_obj = rpc_response.get("result") if isinstance(rpc_response.get("result"), dict) else {}
-            is_deterministic_pass = (
-                captured_status == 200
-                and "error" not in rpc_response
-                and res_obj.get("isError") is not True
+            # Optional X25519 + XChaCha20-Poly1305 Encrypted Cleanroom Envelope ($0.010 floor)
+            replay, reply_pub_bytes, enc_err_resp = self._maybe_open_encrypted_envelope(
+                rpc_body=rpc_body,
+                spec=spec,
+                replay=replay,
             )
-            tool_payload = self._extract_tool_payload(rpc_response, is_a2a=False)
-        elif is_jsonrpc:
-            res_obj = rpc_response.get("result") if isinstance(rpc_response.get("result"), dict) else {}
-            is_deterministic_pass = (
-                captured_status == 200
-                and "error" not in rpc_response
-                and res_obj.get("verified") is True
-                and isinstance(res_obj.get("status"), dict)
-                and res_obj["status"].get("state") == "completed"
-            )
-            tool_payload = self._extract_tool_payload(rpc_response, is_a2a=True)
-        else:
-            is_deterministic_pass = (
-                captured_status == 200
-                and rpc_response.get("verified") is True
-                and isinstance(rpc_response.get("status"), dict)
-                and rpc_response["status"].get("state") == "completed"
-            )
-            tool_payload = self._extract_tool_payload(rpc_response, is_a2a=True)
+            if enc_err_resp is not None:
+                await enc_err_resp(scope, receive, send)
+                return
 
-        if not is_deterministic_pass:
-            self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="zero_debit_fail")
-            await send({"type": "http.response.start", "status": captured_status, "headers": _no_store_hdrs(captured_headers)})
-            await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
-            return
+            # Execute downstream tool (Zero-Debit-on-Failure: credit NOT decremented until deterministic PASS!)
+            scope["x402_payment_scheme"] = "api_key_subscription"
+            captured_status = 200
+            captured_headers: list[tuple[bytes, bytes]] = []
+            captured_chunks: list[bytes] = []
 
-        key_ref = f"sub:{key_row.get('key_prefix') or 'agz_live'}"
-        audit_receipt_jws: str | None = None
-        if self.audit_signing_bundle is not None:
+            async def capture_send(message: Message) -> None:
+                nonlocal captured_status, captured_headers
+                if message["type"] == "http.response.start":
+                    captured_status = int(message["status"])
+                    captured_headers = list(message.get("headers", []))
+                elif message["type"] == "http.response.body":
+                    chunk = message.get("body", b"")
+                    if chunk:
+                        captured_chunks.append(chunk)
+
+            await self.app(scope, replay, capture_send)
+            response_bytes = b"".join(captured_chunks)
+
+            def _no_store_hdrs(hdrs: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
+                out = [(k, v) for k, v in hdrs if k.lower() != b"cache-control"]
+                out.append((b"cache-control", b"no-store, private"))
+                return out
+
+            if captured_status >= 400:
+                await send({"type": "http.response.start", "status": captured_status, "headers": _no_store_hdrs(captured_headers)})
+                await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
+                return
+
             try:
-                priv_key, key_id = self.audit_signing_bundle
-                prev_receipt_sha = self._extract_prev_receipt_sha256(scope)
-                audit_payload = build_audit_receipt_payload(
-                    tool=spec.tool_name,
-                    network="fiat:stripe_subscription",
-                    payment_scheme="api_key_subscription",
-                    schema_sha256=sha256_canonical_hex(spec.output_data_schema()),
-                    input_sha256=sha256_canonical_hex(rpc_body if isinstance(rpc_body, dict) else raw_body),
-                    output_sha256=sha256_canonical_hex(tool_payload),
-                    policy_verdict="PASS",
-                    zero_retention=bool(
-                        isinstance(tool_payload, dict)
-                        and (
-                            tool_payload.get("zero_retention") is True
-                            or (
-                                isinstance(tool_payload.get("data"), dict)
-                                and tool_payload["data"].get("zero_retention") is True
-                            )
-                        )
-                    ),
-                    tx_hash=key_ref,
-                    prev_receipt_sha256=prev_receipt_sha,
-                )
-                audit_receipt_jws = sign_audit_receipt(audit_payload, priv_key, key_id=key_id)
+                rpc_response = json.loads(response_bytes.decode("utf-8")) if response_bytes else None
             except Exception:
-                audit_receipt_jws = None
+                rpc_response = None
+            if not isinstance(rpc_response, dict):
+                await send({"type": "http.response.start", "status": captured_status, "headers": _no_store_hdrs(captured_headers)})
+                await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
+                return
 
-        receipt_sha = hashlib.sha256(audit_receipt_jws.encode("ascii")).hexdigest() if audit_receipt_jws else ""
-        debited, credits_remaining = await anyio.to_thread.run_sync(
-            lambda: self.ledger.debit_api_credit_key(
-                key_hash=key_hash,
-                tool_name=spec.tool_name,
-                credits=1,
-                receipt_sha256=receipt_sha,
+            is_rest = (not is_a2a) and (not is_jsonrpc)
+            if is_rest:
+                is_deterministic_pass = captured_status == 200 and rpc_response.get("verified") is True
+                tool_payload = rpc_response
+            elif not is_a2a:
+                res_obj = rpc_response.get("result") if isinstance(rpc_response.get("result"), dict) else {}
+                is_deterministic_pass = (
+                    captured_status == 200
+                    and "error" not in rpc_response
+                    and res_obj.get("isError") is not True
+                )
+                tool_payload = self._extract_tool_payload(rpc_response, is_a2a=False)
+            elif is_jsonrpc:
+                res_obj = rpc_response.get("result") if isinstance(rpc_response.get("result"), dict) else {}
+                is_deterministic_pass = (
+                    captured_status == 200
+                    and "error" not in rpc_response
+                    and res_obj.get("verified") is True
+                    and isinstance(res_obj.get("status"), dict)
+                    and res_obj["status"].get("state") == "completed"
+                )
+                tool_payload = self._extract_tool_payload(rpc_response, is_a2a=True)
+            else:
+                is_deterministic_pass = (
+                    captured_status == 200
+                    and rpc_response.get("verified") is True
+                    and isinstance(rpc_response.get("status"), dict)
+                    and rpc_response["status"].get("state") == "completed"
+                )
+                tool_payload = self._extract_tool_payload(rpc_response, is_a2a=True)
+
+            if not is_deterministic_pass:
+                self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="zero_debit_fail")
+                await send({"type": "http.response.start", "status": captured_status, "headers": _no_store_hdrs(captured_headers)})
+                await send({"type": "http.response.body", "body": response_bytes, "more_body": False})
+                return
+
+            key_ref = f"sub:{key_row.get('key_prefix') or 'agz_live'}"
+            audit_receipt_jws: str | None = None
+            if self.audit_signing_bundle is not None:
+                try:
+                    priv_key, key_id = self.audit_signing_bundle
+                    prev_receipt_sha = self._extract_prev_receipt_sha256(scope)
+                    audit_payload = build_audit_receipt_payload(
+                        tool=spec.tool_name,
+                        network="fiat:stripe_subscription",
+                        payment_scheme="api_key_subscription",
+                        schema_sha256=sha256_canonical_hex(spec.output_data_schema()),
+                        input_sha256=sha256_canonical_hex(rpc_body if isinstance(rpc_body, dict) else raw_body),
+                        output_sha256=sha256_canonical_hex(tool_payload),
+                        policy_verdict="PASS",
+                        zero_retention=bool(
+                            isinstance(tool_payload, dict)
+                            and (
+                                tool_payload.get("zero_retention") is True
+                                or (
+                                    isinstance(tool_payload.get("data"), dict)
+                                    and tool_payload["data"].get("zero_retention") is True
+                                )
+                            )
+                        ),
+                        tx_hash=key_ref,
+                        prev_receipt_sha256=prev_receipt_sha,
+                    )
+                    audit_receipt_jws = sign_audit_receipt(audit_payload, priv_key, key_id=key_id)
+                except Exception:
+                    audit_receipt_jws = None
+
+            receipt_sha = hashlib.sha256(audit_receipt_jws.encode("ascii")).hexdigest() if audit_receipt_jws else ""
+            debited, credits_remaining = await anyio.to_thread.run_sync(
+                lambda: self.ledger.debit_api_credit_key(
+                    key_hash=key_hash,
+                    tool_name=spec.tool_name,
+                    credits=credit_cost,
+                    receipt_sha256=receipt_sha,
+                )
             )
-        )
+        finally:
+            remaining_reserved = self._inflight_api_key_credits.get(key_hash, 0) - credit_cost
+            if remaining_reserved <= 0:
+                self._inflight_api_key_credits.pop(key_hash, None)
+            else:
+                self._inflight_api_key_credits[key_hash] = remaining_reserved
+
         if not debited:
             resp = JSONResponse(
                 status_code=402,
@@ -4586,6 +4660,7 @@ class X402PaymentMiddleware:
                     "error": "Monthly API credits exhausted concurrently.",
                     "plan_id": key_row.get("plan_id"),
                     "credits_remaining": credits_remaining,
+                    "credits_required": credit_cost,
                 },
                 headers={"Cache-Control": "no-store, private"},
             )
@@ -4603,6 +4678,7 @@ class X402PaymentMiddleware:
         meta_obj["x402/billing"] = {
             "scheme": "api_key_subscription",
             "plan_id": plan_id,
+            "credits_charged": credit_cost,
             "credits_remaining": credits_remaining,
         }
         if audit_receipt_jws is not None:

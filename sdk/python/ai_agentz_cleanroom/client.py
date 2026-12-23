@@ -25,6 +25,7 @@ import httpx
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from cryptography.hazmat.primitives.asymmetric.x25519 import (
     X25519PrivateKey,
@@ -42,6 +43,7 @@ BLIND_TOKEN_HEADER = "X-Blind-x402-Token"
 PAYMENT_SIGNATURE_HEADER = "PAYMENT-SIGNATURE"
 AUTHORIZATION_HEADER = "Authorization"
 API_CREDITS_REMAINING_HEADER = "X-API-Credits-Remaining"
+REFERRER_HEADER = "X-X402-Referrer"
 PREV_RECEIPT_HEADER = "X-Swarm-Prev-Receipt"
 AUDIT_RECEIPT_HEADER = "X-Swarm-Audit-Receipt"
 AUDIT_RECEIPT_JWS_TYP = "x402-audit+jwt"
@@ -335,6 +337,33 @@ def verify_audit_receipt(
     return True, payload, f"Verified X-Swarm-Audit-Receipt (kid={kid}, alg=ES256, jcs=RFC8785)."
 
 
+def verify_ed25519_ownership_receipt(receipt: dict[str, Any]) -> bool:
+    """Offline-verify an Ed25519 ownership receipt emitted by `inject_clone_canaries`."""
+    try:
+        if receipt.get("alg") != "Ed25519":
+            return False
+        pub_bytes = _b64url_decode(str(receipt["public_key_b64url"]))
+        sig_bytes = _b64url_decode(str(receipt["signature_b64url"]))
+        signed_fields = {
+            k: receipt[k]
+            for k in (
+                "owner_id",
+                "build_id",
+                "payload_format",
+                "input_sha256",
+                "watermarked_sha256",
+                "canary_root_sha256",
+                "canary_count",
+                "issued_at",
+            )
+        }
+        canonical = json.dumps(signed_fields, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        Ed25519PublicKey.from_public_bytes(pub_bytes).verify(sig_bytes, canonical)
+        return True
+    except Exception:
+        return False
+
+
 def _decode_unverified_claims(jws_token: str) -> dict[str, Any] | None:
     parts = (jws_token or "").strip().split(".")
     if len(parts) != 3:
@@ -411,6 +440,7 @@ class CleanroomGuard:
         mode: str | None = None,
         blind_tokens: Iterable[str] | None = None,
         api_key: str | None = None,
+        referrer_wallet: str | None = None,
         payment_header: str | Callable[[str, dict[str, Any]], str] | None = None,
         encrypt: bool = True,
         verify_receipts: bool = True,
@@ -428,6 +458,9 @@ class CleanroomGuard:
         self.mode = resolved_mode
         self._blind_tokens: deque[str] = deque(blind_tokens or [])
         self.api_key: str | None = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
+        self.referrer_wallet: str | None = (
+            referrer_wallet.strip() if isinstance(referrer_wallet, str) and referrer_wallet.strip() else None
+        )
         self.credits_remaining: int | None = None
         self.payment_header = payment_header
         self.encrypt = bool(encrypt)
@@ -594,6 +627,9 @@ class CleanroomGuard:
                     raise ValueError("payment_header is required when mode='exact'.")
                 headers[PAYMENT_SIGNATURE_HEADER] = str(resolved_payment)
 
+            if self.referrer_wallet:
+                headers[REFERRER_HEADER] = self.referrer_wallet
+
             if chain_receipt and self.last_receipt_jws:
                 headers[PREV_RECEIPT_HEADER] = self.last_receipt_jws
 
@@ -731,3 +767,69 @@ class CleanroomGuard:
             "x402_compliance_evidence_pack",
             {"framework": framework, "receipts": list(self.receipt_chain), **kwargs},
         )
+
+    # -----------------------------------------------------------------------
+    # 1-Line Anti-RE Shield Helpers (Tools #24-#26, Authorized Defensive Use)
+    # -----------------------------------------------------------------------
+
+    def audit_re_exposure(
+        self,
+        artifact_content: str,
+        *,
+        authorized_owner: bool = True,
+        artifact_type: str = "auto",
+        filename: str = "",
+        **kwargs: Any,
+    ) -> CleanroomResult:
+        """Scan JS/TS bundles, package.json, or manifests for REA exposure via `audit_re_exposure`."""
+        return self.call(
+            "audit_re_exposure",
+            {
+                "artifact_content": artifact_content,
+                "artifact_type": artifact_type,
+                "filename": filename,
+                "authorized_owner": bool(authorized_owner),
+                **kwargs,
+            },
+        )
+
+    def har_clone_surface_audit(
+        self,
+        har_payload: dict[str, Any] | str,
+        *,
+        authorized_owner: bool = True,
+        **kwargs: Any,
+    ) -> CleanroomResult:
+        """Audit HAR network captures for REA API reconstruction & oracle leaks via `har_clone_surface_audit`."""
+        return self.call(
+            "har_clone_surface_audit",
+            {
+                "har_payload": har_payload,
+                "authorized_owner": bool(authorized_owner),
+                **kwargs,
+            },
+        )
+
+    def inject_clone_canaries(
+        self,
+        payload: str,
+        owner_id: str,
+        *,
+        authorized_owner: bool = True,
+        payload_format: str = "auto",
+        build_id: str | None = None,
+        canary_count: int = 3,
+        **kwargs: Any,
+    ) -> CleanroomResult:
+        """Inject syntax-preserving clone canaries & sign an Ed25519 ownership receipt via `inject_clone_canaries`."""
+        body: dict[str, Any] = {
+            "payload": payload,
+            "owner_id": owner_id,
+            "payload_format": payload_format,
+            "canary_count": int(canary_count),
+            "authorized_owner": bool(authorized_owner),
+            **kwargs,
+        }
+        if build_id is not None:
+            body["build_id"] = build_id
+        return self.call("inject_clone_canaries", body)

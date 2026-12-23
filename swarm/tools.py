@@ -49,34 +49,7 @@ EIP3009_TYPES: dict[str, list[dict[str, str]]] = {
 _WHITESPACE_RE = re.compile(r"\s+")
 
 
-@dataclass(frozen=True)
-class ToolExecutionResult:
-    """Unified deterministic outcome returned by all Stage 3 micro-service tools."""
-
-    passed: bool
-    tool_name: str
-    data: dict[str, Any] | None
-    verification: VerificationResult
-    tier_used: str = "deterministic"
-    model_used: str = "deterministic"
-    cache_hit: bool = False
-
-
-def _fail(tool_name: str, validator: str, constraint: str, message: str) -> ToolExecutionResult:
-    issue = VerificationIssue(
-        path="/",
-        schema_path="/",
-        validator=validator,
-        constraint=constraint,
-        message=message,
-    )
-    ver = VerificationResult(
-        passed=False,
-        data=None,
-        errors=[issue],
-        error_hash=compute_error_hash([issue]),
-    )
-    return ToolExecutionResult(passed=False, tool_name=tool_name, data=None, verification=ver)
+from swarm.tool_types import ToolExecutionResult, _fail
 
 
 async def _resolve_html(
@@ -2214,6 +2187,7 @@ from swarm.tools_anti_re import (  # noqa: E402, F41
     AUDIT_RE_EXPOSURE_OUTPUT_SCHEMA,
     HAR_CLONE_SURFACE_AUDIT_OUTPUT_SCHEMA,
     INJECT_CLONE_CANARIES_OUTPUT_SCHEMA,
+    get_ed25519_public_jwk,
     run_audit_re_exposure,
     run_har_clone_surface_audit,
     run_inject_clone_canaries,
