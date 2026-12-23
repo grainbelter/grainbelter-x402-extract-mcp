@@ -3778,15 +3778,15 @@ def create_app(
             key=lambda s: (0 if s.category == "privacy-cleanroom" else 1),
         )
         lines = [
-            "# ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse",
+            "# ai-agentz.com — Zero-Retention Privacy Cleanroom, Anti-RE Shield & x402 Trust Clearinghouse (v2.3.2)",
             "",
-            f"> Deterministic zero-retention PII/HIPAA/Secrets/Finance/Contract Privacy Cleanroom ($0.010/call or $19/mo & $79/mo B2B API keys), EU AI Act Art. 12 hash-chained ES256 audit receipts, Five-Attack x402 security auditing, and live Base/Solana/web intelligence across {len(ordered_specs)} MCP & REST tools on {net_label}.",
+            f"> Deterministic zero-retention PII/HIPAA/Secrets/Finance/Contract Privacy Cleanroom ($0.010/call), Anti-RE Shield (bundle/HAR exposure audits & issuer-pinned Ed25519 clone canaries), EU AI Act Art. 12 hash-chained ES256 audit receipts, Five-Attack x402 security auditing, and live Base/Solana/web intelligence across {len(ordered_specs)} MCP & REST tools on {net_label} (Coinbase CDP Bazaar 52/52 · PayAI Bazaar 26/26).",
             "",
             "## Instant Keyless Free Sandbox (No Wallet or API Key Required)",
             "- Send `X-Cleanroom-Sandbox: true` on any of the 5 core Cleanroom tools (10 free calls/day/IP, <=2KB) and receive a real signed ES256 `X-Swarm-Audit-Receipt`.",
-            f"- Interactive Browser Playground + 1-Click Card Checkout ($1 = 100 calls / $5 = 500 calls / $25 = 2,500 calls) + Monthly API Keys ($19/mo Starter = 2,500 calls / $79/mo Team = 15,000 calls): {base}/",
+            f"- Interactive Browser Playground + 1-Click Card Checkout ($1 = 100 tokens / $5 = 500 tokens / $25 = 2,500 tokens) + Monthly API Keys ($19/mo Starter = 2,500 credits / $79/mo Team = 15,000 credits across all {len(ordered_specs)} tools): {base}/",
             "",
-            "## 3-Line Python & TypeScript SDKs (Zero-Retention + XChaCha20-Poly1305 E2E + ES256 Receipt Chaining)",
+            "## 3-Line Python & TypeScript SDKs (v0.2.0 — Cleanroom, Anti-RE Shield, XChaCha20 E2E, ES256 & Pinned Ed25519 Verification)",
             "```bash",
             'pip install "git+https://github.com/grainbelter/grainbelter-x402-extract-mcp.git#subdirectory=sdk/python"',
             "```",
@@ -3806,17 +3806,17 @@ def create_app(
             "```",
             "",
             "## Payment Rails & Zero-Debit Guarantee",
-            f"- Monthly B2B API Key Subscriptions: `$19/mo` Starter (2,500 calls) or `$79/mo` Team (15,000 calls) — POST {base}/api/v1/billing/subscribe and GET {base}/api/v1/billing/plans — authenticate with `Authorization: Bearer agz_live_...` (preserves Zero-Debit-on-Failure, XChaCha20 E2E, and ES256 receipts).",
+            f"- Monthly B2B API Key Subscriptions (All {len(ordered_specs)} Tools): `$19/mo` Starter (2,500 credits) or `$79/mo` Team (15,000 credits; 1 credit = `$0.010`, Anti-RE Shield uses 2/3/5 credits/call) — POST {base}/api/v1/billing/subscribe, GET {base}/api/v1/billing/plans, POST {base}/api/v1/billing/portal — authenticate with `Authorization: Bearer agz_live_...` (preserves Zero-Debit-on-Failure, XChaCha20 E2E, and ES256/Ed25519 receipts).",
             f"- x402 v2 Exact USDC: `{active_x402.network}`"
             + (f" + Solana Mainnet USDC (`{active_x402.solana_network}`)" if active_x402.solana_ready else ""),
             f"- Unlinkable Blind-x402 (RFC 9474/9578, `$0.010`/call): `$1` (100 tokens), `$5` (500 tokens), `$25` (2,500 tokens) via Stripe Card POST {base}/api/v1/blind/mint/fiat-checkout with `{{\"bucket_id\":\"bucket_1\"}}` or Base/Solana USDC POST {base}/api/v1/blind/mint with `{{\"bucket_id\":\"bucket_1\",\"blinded_messages\":[\"<b64url-256B>\"]}}` — inspect schemas at GET {base}/api/v1/blind/mint",
             f"- Pay-To Address (Base): `{active_x402.pay_to}`",
             "- Settlement Policy: **Zero-Debit-on-Failure** — `/verify` runs before compute; `/settle` runs strictly AFTER deterministic verification passes (`verified: true`).",
-            f"- Hash-Chained Audit Receipts: Every PASS attaches `X-Swarm-Audit-Receipt` (ES256 JWS over RFC 8785 JCS); pass `X-Swarm-Prev-Receipt` to chain calls into Tool #23 `x402_compliance_evidence_pack`. Offline JWKS: {base}/.well-known/agent-card.json",
+            f"- Hash-Chained Audit & Ownership Receipts: Every PASS attaches `X-Swarm-Audit-Receipt` (ES256 JWS over RFC 8785 JCS); Anti-RE Clone Canaries return an offline-verifiable Ed25519 ownership receipt pinned to `antiReReceiptPublicKey` in {base}/.well-known/agent-card.json.",
             "",
             "## Machine-Readable Discovery",
             f"- Interactive Playground & Card Packs: {base}/",
-            f"- Anti-RE Shield (Bundle/HAR Audits, Clone Canaries & GitHub Action): {base}/shield",
+            f"- Anti-RE Shield (Bundle/HAR Audits, Ed25519 Clone Canaries, 1-Click Plans & GitHub Action): {base}/shield",
             f"- Universal Commerce Protocol (UCP + AP2): {base}/.well-known/ucp",
             f"- ERC-8004 On-Chain Identity: {base}/.well-known/erc-8004.json",
             f"- Blind-x402 + XChaCha20 Discovery: {base}/.well-known/blind-x402.json",
@@ -4207,7 +4207,7 @@ def create_app(
             for spec in active_specs
         )
         sdk_example = (
-            '# Install: pip install "git+https://github.com/grainbelter/grainbelter-x402-extract-mcp.git#subdirectory=sdk/python"\n'
+            '# Install Python SDK v0.2.0: pip install "git+https://github.com/grainbelter/grainbelter-x402-extract-mcp.git#subdirectory=sdk/python"\n'
             "from ai_agentz_cleanroom import CleanroomGuard\n\n"
             "guard = CleanroomGuard(\n"
             f'    base_url="{base}",\n'
@@ -4223,7 +4223,7 @@ def create_app(
             '  -d \'{"text":"Contact alice@acme.io, SSN 123-45-6789"}\''
         )
         ts_example = (
-            '// Zero-retention TypeScript SDK (@ai-agentz/cleanroom) — works with Sandbox, API Key, Blind-x402, or @x402/fetch\n'
+            '// TypeScript SDK v0.2.0 (@ai-agentz/cleanroom) — Cleanroom, Anti-RE Shield, Sandbox, API Key, Blind-x402, or @x402/fetch\n'
             'import { CleanroomGuard } from "@ai-agentz/cleanroom";\n'
             "const guard = new CleanroomGuard({\n"
             f'  baseUrl: "{base}",\n'
@@ -4250,6 +4250,15 @@ def create_app(
             'const { payload } = await compactVerify(receipt, createLocalJWKSet(card.jwks));\n'
             'console.log(JSON.parse(new TextDecoder().decode(payload)));\n'
             '// { tool, network, payment_scheme, schema_sha256, input_sha256, output_sha256, prev_receipt_sha256, policy_verdict: "PASS" }'
+        )
+        shield_verify_example = (
+            "# Anti-RE Shield: inject syntax-safe JS/TS/JSON clone canaries & verify Ed25519 receipt pinned to agent-card.json\n"
+            "import httpx\n"
+            "from ai_agentz_cleanroom import CleanroomGuard, verify_ed25519_ownership_receipt\n\n"
+            f'guard = CleanroomGuard(base_url="{base}", mode="api_key", api_key="agz_live_...")\n'
+            'res = guard.inject_clone_canaries(payload=open("dist/app.js").read(), owner_id="acme-inc", authorized_owner=True)\n'
+            f'card = httpx.get("{base}/.well-known/agent-card.json").json()\n'
+            'assert verify_ed25519_ownership_receipt(res.data["ed25519_ownership_receipt"], agent_card=card)'
         )
         rails_display = (
             f"{_html_escape(net_label)} · Solana Mainnet USDC · Stripe"
@@ -4281,8 +4290,8 @@ def create_app(
         html = f"""<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ai-agentz.com — Zero-Retention Privacy Cleanroom &amp; x402 Trust Clearinghouse</title>
-<meta name="description" content="Zero-retention PII, HIPAA Safe Harbor, secret scanning, and contract risk cleanroom ($0.010/call) with EU AI Act Art. 12 ES256 audit receipts, Blind-x402, and Base/Solana/Stripe settlement.">
+<title>ai-agentz.com — Zero-Retention Privacy Cleanroom, Anti-RE Shield &amp; x402 Clearinghouse</title>
+<meta name="description" content="Zero-retention PII, HIPAA Safe Harbor, secrets &amp; contract Privacy Cleanroom ($0.010/call), Anti-RE Shield (bundle/HAR audits &amp; Ed25519 clone canaries), EU AI Act Art. 12 ES256 audit receipts, and 26 REST/MCP tools indexed on Coinbase CDP (52/52) &amp; PayAI (26/26).">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 :root{{
@@ -4778,6 +4787,18 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
   display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;
   font-size:12.5px;color:var(--muted);
 }}
+.shield-spotlight{{
+  margin-top:24px;padding:20px 22px;border-radius:var(--radius);
+  background:linear-gradient(135deg,#0c111b 0%,#131f33 100%);
+  color:#e2e8f0;border:1px solid rgba(16,185,129,0.28);
+  display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap;
+  box-shadow:var(--shadow-md);
+}}
+.shield-spotlight h3{{margin:4px 0 6px;font-size:16.5px;color:#fff;letter-spacing:-0.02em}}
+.shield-spotlight p{{margin:0;font-size:13.5px;color:#cbd5e1;max-width:66ch;line-height:1.55}}
+.shield-spotlight code{{font-size:12px;background:rgba(255,255,255,0.09);color:#a7f3d0;padding:1px 6px;border-radius:5px}}
+.shield-kicker{{font-family:var(--font-mono);font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#34d399;margin:0}}
+.shield-cta{{background:#10b981;color:#052e16;border-color:transparent}}.shield-cta:hover{{background:#34d399;color:#052e16}}
 </style></head><body>
 
 <nav class="topbar" aria-label="Primary">
@@ -4789,7 +4810,7 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
         <path d="M25 32.5L30 37.5L40 27" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>
       <span>ai-agentz</span>
-      <span class="brand-ver">v2.3</span>
+      <span class="brand-ver">v2.3.2</span>
     </a>
     <div class="nav-links">
       <a href="#overview">Overview</a>
@@ -4811,16 +4832,17 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
   <header class="hero">
     <div class="hero-grid">
       <div>
-        <p class="eyebrow">Zero-Retention Cleanroom &middot; EU AI Act Art. 12 &middot; x402 v2</p>
-        <h1>Cryptographic privacy guardrails for autonomous AI.</h1>
-        <p class="hero-sub">Deterministic in-RAM scrubbing for PII, HIPAA Safe Harbor, secrets, financial policy, and legal contracts at <strong>$0.010/call</strong> across <strong>{len(active_specs)} verified REST &amp; MCP tools</strong>. Zero payload retention on disk, <strong>Zero-Debit-on-Failure</strong>, and an offline-verifiable, hash-chained <code>X-Swarm-Audit-Receipt</code> on every pass.</p>
+        <p class="eyebrow">Zero-Retention Cleanroom &middot; Anti-RE Shield &middot; EU AI Act Art. 12 &middot; x402 v2</p>
+        <h1>Cryptographic privacy &amp; Anti-RE guardrails for AI.</h1>
+        <p class="hero-sub">Deterministic in-RAM scrubbing for PII, HIPAA Safe Harbor, secrets, financial policy, and legal contracts (<strong>$0.010/call</strong>) plus <strong>Anti-RE Shield</strong> bundle/HAR audits and issuer-pinned <strong>Ed25519 clone canaries</strong> across <strong>{len(active_specs)} verified REST, MCP &amp; A2A tools</strong>. Zero payload retention on disk, <strong>Zero-Debit-on-Failure</strong>, and offline-verifiable audit receipts on every pass.</p>
         <div class="hero-actions">
-          <a href="#playground" class="btn btn-primary">Try Live Cleanroom — Free</a>
-          <a href="#b2b-subscriptions" class="btn btn-sec">Monthly API Keys &amp; Token Packs</a>
+          <a href="#playground" class="btn btn-primary">Try Live Cleanroom &mdash; Free</a>
+          <a href="/shield" class="btn btn-sec">Explore Anti-RE Shield</a>
+          <a href="#b2b-subscriptions" class="btn btn-sec">Monthly API Keys</a>
         </div>
         <div class="hero-note">
           <span>10 free keyless sandbox calls/day</span>
-          <span>No wallet or signup required</span>
+          <span>CDP Bazaar 52/52 &middot; PayAI 26/26</span>
           <span>&lt;2ms local Blind-x402 settlement</span>
         </div>
       </div>
@@ -4828,13 +4850,14 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
       <aside class="spec-card" aria-label="Verified Security and Protocol Posture">
         <div class="spec-head">
           <span class="spec-title">Live Clearinghouse Spec</span>
-          <span class="spec-live">MAINNET OPERATIONAL</span>
+          <span class="spec-live">v2.3.2 OPERATIONAL</span>
         </div>
-        <div class="spec-row"><span class="spec-k">Security Posture</span><span class="spec-v ok">Grade A+ (100/100)</span></div>
+        <div class="spec-row"><span class="spec-k">Security Posture</span><span class="spec-v ok">Grade A+ (100/100) &middot; Anti-RE</span></div>
+        <div class="spec-row"><span class="spec-k">Bazaar Discovery</span><span class="spec-v ok">CDP 52/52 &middot; PayAI 26/26</span></div>
         <div class="spec-row"><span class="spec-k">On-Chain Identity</span><span class="spec-v">{erc8004_val}</span></div>
         <div class="spec-row"><span class="spec-k">Settlement Rails</span><span class="spec-v">{rails_display}</span></div>
         <div class="spec-row"><span class="spec-k">Privacy Engine</span><span class="spec-v">RFC 9474 Blind-x402 &middot; XChaCha20</span></div>
-        <div class="spec-row"><span class="spec-k">Audit Receipts</span><span class="spec-v">ES256 JWS &middot; RFC 8785 JCS</span></div>
+        <div class="spec-row"><span class="spec-k">Audit &amp; Ownership</span><span class="spec-v">ES256 JWS + Ed25519 Pinning</span></div>
         <div class="spec-row"><span class="spec-k">Data Retention</span><span class="spec-v ok">0 bytes persisted (RAM-only)</span></div>
       </aside>
     </div>
@@ -4844,17 +4867,17 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
     <div class="pillar">
       <div class="pillar-num">01 / ZERO-RETENTION</div>
       <h3>RAM-only execution &amp; E2E encryption</h3>
-      <p>Sensitive clinical, legal, and financial text is never logged or cached via <code>no-store, private</code> headers. Seal payloads end-to-end with <code>X25519</code> and <code>XChaCha20-Poly1305</code>.</p>
+      <p>Sensitive clinical, legal, financial, and source-code payloads are never logged or cached via <code>no-store, private</code> headers. Seal payloads end-to-end with <code>X25519</code> and <code>XChaCha20-Poly1305</code>.</p>
     </div>
     <div class="pillar">
       <div class="pillar-num">02 / ZERO-DEBIT-ON-FAILURE</div>
       <h3>Settle strictly after deterministic pass</h3>
-      <p>Every response passes Draft 2020-12 JSON Schema &amp; policy checks before on-chain settlement, blind nullifier burn, or API credit debit. HTTP <code>422</code> costs zero.</p>
+      <p>Every response passes Draft 2020-12 JSON Schema &amp; policy checks before on-chain settlement, blind nullifier burn, or API credit debit. HTTP <code>422</code> rejections cost zero and never trigger rate bans.</p>
     </div>
     <div class="pillar">
-      <div class="pillar-num">03 / EU AI ACT ART. 12</div>
-      <h3>Hash-chained ES256 audit receipts</h3>
-      <p>Every pass emits a signed <code>X-Swarm-Audit-Receipt</code> over canonical JSON. Chain calls via <code>X-Swarm-Prev-Receipt</code> and compile auditor bundles with Tool #23.</p>
+      <div class="pillar-num">03 / CRYPTOGRAPHIC PROOFS</div>
+      <h3>ES256 audit chains &amp; Ed25519 canaries</h3>
+      <p>Every pass emits a hash-chained ES256 <code>X-Swarm-Audit-Receipt</code> for EU AI Act Art. 12 bundles, while Anti-RE Shield issues issuer-pinned <strong>Ed25519 ownership receipts</strong> verifiable offline via <code>/.well-known/agent-card.json</code>.</p>
     </div>
   </div>
 
@@ -4862,36 +4885,36 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
     <div class="sec-head">
       <div>
         <p class="sec-kicker">What We Provide &amp; Who We Serve</p>
-        <h2>Safe AI data pipelines without storing your data.</h2>
+        <h2>Safe AI data pipelines &amp; Anti-RE defense without storing your data.</h2>
       </div>
     </div>
 
     <div class="overview-lead">
       <div class="overview-copy">
-        <p><strong>What we provide:</strong> ai-agentz is a zero-retention privacy, security, and compliance gateway that sits in front of your AI models and autonomous agents. Before sensitive text reaches a third-party LLM—or before an AI agent executes a financial or operational action—our deterministic API strips regulated personal data, catches leaked credentials, enforces business rules in RAM, and returns a signed proof for compliance teams.</p>
-        <p>Every call is processed strictly in memory with <strong>zero payload storage on disk</strong>. You can use a standard monthly API key, buy unlinkable privacy token packs with a corporate card, or let autonomous agents pay per call in USDC on Base or Solana—and if a check fails validation, you pay nothing.</p>
+        <p><strong>What we provide:</strong> ai-agentz is a zero-retention privacy, Anti-RE security, and compliance gateway built for AI applications and autonomous agents. Before sensitive text reaches a third-party LLM—or before you ship a production JS/TS bundle, desktop app, or web API—our deterministic API strips regulated personal data, catches leaked credentials, audits reverse-engineering exposure, injects syntax-safe clone canaries, and returns signed cryptographic proofs.</p>
+        <p>Every call runs strictly in memory with <strong>zero payload storage on disk</strong>. Pay with a monthly <code>agz_live_...</code> API key (all {len(active_specs)} tools, with self-service Stripe Billing Portal upgrades), buy unlinkable Blind-x402 privacy packs with a card, or let autonomous agents pay per call in Base or Solana USDC—and if a check fails validation, you pay nothing.</p>
       </div>
 
       <div class="flow-steps" aria-label="How ai-agentz works">
         <div class="flow-step">
           <span class="flow-num">1</span>
           <div>
-            <strong>Route prompts, documents, or agent actions</strong>
-            <span>Send clinical notes, customer chats, source code, contracts, or payment intents via REST API, Python/TypeScript SDK, or MCP.</span>
+            <strong>Route prompts, builds, or agent actions</strong>
+            <span>Send clinical notes, customer chats, JS/TS release bundles, HAR captures, contracts, or payment intents via REST API, Python/TypeScript SDK v0.2.0, GitHub Actions, or MCP.</span>
           </div>
         </div>
         <div class="flow-step">
           <span class="flow-num">2</span>
           <div>
-            <strong>Scrub &amp; check deterministically in RAM</strong>
-            <span>Our cleanroom removes PII, HIPAA PHI, secrets, and prompt injections or evaluates contract &amp; spending policies without saving a single byte.</span>
+            <strong>Scrub, audit &amp; watermark deterministically in RAM</strong>
+            <span>Remove PII, HIPAA PHI, secrets, and prompt injections, audit REA/HAR clone exposure, or inject AST-safe clone canaries without persisting a single byte.</span>
           </div>
         </div>
         <div class="flow-step">
           <span class="flow-num">3</span>
           <div>
-            <strong>Receive safe output + verifiable audit proof</strong>
-            <span>Forward clean data safely to any LLM and keep the offline-verifiable ES256 audit receipt for HIPAA, SOC 2, or EU AI Act Art. 12 reviews.</span>
+            <strong>Receive safe output + offline-verifiable proof</strong>
+            <span>Forward clean data to any LLM and keep the hash-chained ES256 audit receipt (HIPAA, SOC 2, EU AI Act Art. 12) or issuer-pinned Ed25519 ownership receipt.</span>
           </div>
         </div>
       </div>
@@ -4910,15 +4933,24 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
         <p>Enforce hard spending and counterparty guardrails on AI workflows, flag high-risk contract clauses, and compile hash-chained EU AI Act Art. 12 evidence bundles.</p>
       </div>
       <div class="aud-card">
-        <div class="aud-kicker">AI Engineering &amp; DevSecOps</div>
-        <h3>SaaS teams shipping production LLM features</h3>
-        <p>Block API keys, private keys, SSNs, and prompt injections in CI/CD or live LLM proxies with a 3-line SDK and predictable monthly API key plans—no crypto setup needed.</p>
+        <div class="aud-kicker">Indie Founders, SaaS &amp; DevSecOps</div>
+        <h3>Teams shipping web apps, desktop apps &amp; LLM features</h3>
+        <p>Block leaked keys &amp; PII in LLM proxies and gate CI/CD releases with <strong>Anti-RE Shield</strong> bundle/HAR exposure audits and Ed25519 clone canaries—with one monthly API key and zero crypto setup.</p>
       </div>
       <div class="aud-card">
         <div class="aud-kicker">Autonomous Agents &amp; MCP Builders</div>
         <h3>Multi-agent fleets &amp; x402 developers</h3>
-        <p>Equip agents with {len(active_specs)} verified REST, MCP, and A2A tools covering privacy scrubbing, structured extraction, and Base/Solana on-chain intelligence with pay-per-call USDC or unlinkable Blind-x402 tokens.</p>
+        <p>Equip agents with {len(active_specs)} verified REST, MCP, and A2A tools indexed on <strong>Coinbase CDP (52/52)</strong> and <strong>PayAI (26/26)</strong> covering Cleanroom privacy, Anti-RE Shield, and Base/Solana on-chain intel.</p>
       </div>
+    </div>
+
+    <div class="shield-spotlight">
+      <div>
+        <p class="shield-kicker">New in v2.3.2 &middot; Counter-REA Defense Suite</p>
+        <h3>Anti-RE Shield: Defend shipped bundles &amp; APIs against AI reverse-engineering.</h3>
+        <p>Audit JS/TS bundles &amp; manifests (<code>$0.015</code> / 2 cr), catch HAR network reconstruction oracles (<code>$0.025</code> / 3 cr), and inject syntax-preserving, regex-safe clone canaries with offline <strong>Ed25519 issuer-pinned receipts</strong> (<code>$0.050</code> / 5 cr). Drop into GitHub Actions or Claude/Cursor MCP in 10 lines.</p>
+      </div>
+      <a href="/shield" class="btn shield-cta">Open Anti-RE Shield &rarr;</a>
     </div>
   </section>
 
@@ -5178,6 +5210,7 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
           <button type="button" class="code-tab active" role="tab" aria-selected="true" data-code-tab="py">Python SDK</button>
           <button type="button" class="code-tab" role="tab" aria-selected="false" data-code-tab="curl">cURL Sandbox</button>
           <button type="button" class="code-tab" role="tab" aria-selected="false" data-code-tab="ts">TypeScript SDK</button>
+          <button type="button" class="code-tab" role="tab" aria-selected="false" data-code-tab="shield">Anti-RE Shield + Ed25519</button>
           <button type="button" class="code-tab" role="tab" aria-selected="false" data-code-tab="mcp">MCP Config</button>
           <button type="button" class="code-tab" role="tab" aria-selected="false" data-code-tab="verify">Verify ES256 Receipt</button>
         </div>
@@ -5186,6 +5219,7 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
       <div class="code-pane active" data-code-pane="py"><pre>{_html_escape(sdk_example)}</pre></div>
       <div class="code-pane" data-code-pane="curl"><pre>{_html_escape(curl_example)}</pre></div>
       <div class="code-pane" data-code-pane="ts"><pre>{_html_escape(ts_example)}</pre></div>
+      <div class="code-pane" data-code-pane="shield"><pre>{_html_escape(shield_verify_example)}</pre></div>
       <div class="code-pane" data-code-pane="mcp"><pre>{_html_escape(mcp_example)}</pre></div>
       <div class="code-pane" data-code-pane="verify"><pre>{_html_escape(audit_verify_example)}</pre></div>
     </div>
@@ -5227,8 +5261,8 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
     </div>
 
     <div class="footer-bottom">
-      <span>ai-agentz.com &mdash; Zero-Retention Privacy Cleanroom &amp; x402 Trust Clearinghouse</span>
-      <span><a href="https://github.com/grainbelter/grainbelter-x402-extract-mcp">GitHub Repository</a> &middot; <a href="/api/v1/billing/plans">Billing Plans JSON</a></span>
+      <span>ai-agentz.com v2.3.2 &mdash; Zero-Retention Privacy Cleanroom, Anti-RE Shield &amp; x402 Clearinghouse (CDP 52/52 &middot; PayAI 26/26)</span>
+      <span><a href="https://github.com/grainbelter/grainbelter-x402-extract-mcp">GitHub Repository</a> &middot; <a href="/shield">Anti-RE Shield</a> &middot; <a href="/api/v1/billing/plans">Billing Plans JSON</a></span>
     </div>
   </div>
 </footer>
@@ -5266,11 +5300,22 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
             },
             indent=2,
         )
+        verify_snippet = (
+            "# Verify Ed25519 ownership receipt offline — pinned to ai-agentz.com's published issuer key\n"
+            "import httpx\n"
+            "from ai_agentz_cleanroom import verify_ed25519_ownership_receipt\n\n"
+            f'card = httpx.get("{base}/.well-known/agent-card.json").json()\n'
+            "ok = verify_ed25519_ownership_receipt(receipt, agent_card=card)  # rejects forged/self-signed receipts\n\n"
+            "// TypeScript SDK v0.2.0 (@ai-agentz/cleanroom) — full UTF-8 cross-SDK parity\n"
+            'import { verifyEd25519OwnershipReceipt } from "@ai-agentz/cleanroom";\n'
+            f'const card = await fetch("{base}/.well-known/agent-card.json").then((r) => r.json());\n'
+            "const verified = await verifyEd25519OwnershipReceipt(receipt, { agentCard: card });"
+        )
         shield_html = f"""<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ai-agentz Anti-RE Shield — Counter-REA Surface Audits &amp; Clone Canaries</title>
-<meta name="description" content="Zero-retention Anti-RE Shield API for indie founders, SMBs, and autonomous coding agents: bundle exposure audits ($0.015), HAR clone surface audits ($0.025), and Ed25519 clone canaries ($0.050).">
+<title>ai-agentz Anti-RE Shield (v2.3.2) — Counter-REA Surface Audits &amp; Ed25519 Clone Canaries</title>
+<meta name="description" content="Zero-retention Anti-RE Shield API for indie founders, SMBs, and autonomous coding agents: bundle exposure audits ($0.015), HAR clone surface audits ($0.025), and issuer-pinned Ed25519 clone canaries ($0.050).">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 :root{{
@@ -5289,6 +5334,7 @@ code,pre{{font-family:var(--font-mono)}}
 .topbar-in,.wrap{{max-width:1120px;margin:0 auto;padding:0 24px}}
 .topbar-in{{height:64px;display:flex;align-items:center;justify-content:space-between;gap:16px}}
 .brand{{display:flex;align-items:center;gap:9px;color:var(--ink);font-weight:750;font-size:16px;letter-spacing:-0.03em;white-space:nowrap}}
+.brand-ver{{font-family:var(--font-mono);font-size:11px;font-weight:600;color:var(--emerald);background:var(--emerald-bg);border:1px solid var(--emerald-line);padding:2px 7px;border-radius:999px}}
 .nav-links{{display:flex;gap:20px;font-size:13.5px;font-weight:500}}
 .nav-links a{{color:var(--ink-2)}}
 @media (max-width:760px){{.nav-links{{display:none}}.topbar-in,.wrap{{padding:0 16px}}}}
@@ -5299,6 +5345,9 @@ code,pre{{font-family:var(--font-mono)}}
 .eyebrow{{font-family:var(--font-mono);font-size:11.5px;font-weight:650;letter-spacing:0.08em;text-transform:uppercase;color:var(--emerald);margin:0 0 12px}}
 h1{{font-size:clamp(2rem,3.8vw,3rem);line-height:1.08;letter-spacing:-0.034em;font-weight:800;margin:0 0 16px;max-width:22ch}}
 .sub{{font-size:16px;color:var(--ink-2);max-width:64ch;margin:0 0 24px}}
+.spec-pills{{display:flex;flex-wrap:wrap;gap:8px;margin:20px 0 0}}
+.spec-pill{{font-family:var(--font-mono);font-size:11.5px;font-weight:600;padding:4px 10px;border-radius:999px;background:var(--surface);border:1px solid var(--line-strong);color:var(--ink-2)}}
+.spec-pill.ok{{background:var(--emerald-bg);border-color:var(--emerald-line);color:var(--emerald)}}
 section.block{{padding:44px 0;border-bottom:1px solid var(--line)}}
 section.block:last-of-type{{border-bottom:none}}
 h2{{font-size:1.55rem;letter-spacing:-0.025em;margin:0 0 10px}}
@@ -5328,12 +5377,13 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
         <path d="M25 32.5L30 37.5L40 27" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>
       <span>ai-agentz / shield</span>
+      <span class="brand-ver">v2.3.2</span>
     </a>
     <div class="nav-links">
       <a href="/">Cleanroom Home</a>
       <a href="#tools">Phase 1 Tools</a>
-      <a href="#integrate">GitHub Action &amp; MCP</a>
       <a href="#shield-plans">API Keys</a>
+      <a href="#integrate">GitHub Action &amp; MCP</a>
       <a href="/openapi.json">OpenAPI</a>
     </div>
     <a href="#shield-plans" class="btn btn-primary">Get API Key</a>
@@ -5349,6 +5399,13 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
       <button type="button" class="btn btn-primary" style="cursor:pointer" data-stripe-plan="starter_monthly">Get Starter API Key ($19/mo)</button>
       <a href="#tools" class="btn btn-sec">Inspect Live Phase 1 Tools</a>
       <a href="/" class="btn btn-sec">Back to Live Playground</a>
+    </div>
+    <div class="spec-pills" aria-label="Verified Shield Specifications">
+      <span class="spec-pill ok">CDP Bazaar 52/52 &middot; PayAI 26/26</span>
+      <span class="spec-pill ok">Grade A+ (100/100)</span>
+      <span class="spec-pill">Ed25519 Issuer Key Pinning</span>
+      <span class="spec-pill">JS Regex-Safe Injection</span>
+      <span class="spec-pill">Python &amp; TS SDK v0.2.0 Parity</span>
     </div>
   </header>
 
@@ -5372,7 +5429,7 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
         <span class="tag">POST /api/v1/inject_clone_canaries</span>
         <div class="price">$0.050 <small style="font-size:12px;color:var(--muted)">(50,000 atomic &middot; 5 credits)</small></div>
         <h3>Deterministic Clone Canaries + Ed25519</h3>
-        <p>Injects syntax-preserving, runtime-inert deterministic canaries into JS/TS or JSON/OpenAPI payloads and returns an offline-verifiable <strong>Ed25519 ownership receipt</strong> (key published in <code>/.well-known/agent-card.json</code>).</p>
+        <p>Injects syntax-preserving, regex-safe, runtime-inert deterministic canaries into JS/TS or JSON/OpenAPI payloads with exact post-insertion line hints and an offline-verifiable <strong>Ed25519 ownership receipt</strong> pinned to <code>antiReReceiptPublicKey</code> in <code>/.well-known/agent-card.json</code> (full UTF-8 Python &amp; TS parity).</p>
       </div>
     </div>
   </section>
@@ -5396,12 +5453,12 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
         <button type="button" class="btn btn-sec" style="cursor:pointer" data-stripe-plan="team_monthly">Get Team API Key ($79/mo)</button>
       </div>
     </div>
-    <p id="sub-status" style="margin:14px 0 0;font-size:13.5px;color:var(--muted)">Instant live Stripe Checkout &rarr; one-time <code>Authorization: Bearer agz_live_...</code> key. Crypto agents can pay per call directly on Base or Solana USDC.</p>
+    <p id="sub-status" style="margin:14px 0 0;font-size:13.5px;color:var(--muted)">Instant live Stripe Checkout &rarr; one-time <code>Authorization: Bearer agz_live_...</code> key. Already subscribed? <a href="/#b2b-subscriptions">Recover an unclaimed session</a>. Crypto agents can pay per call directly on Base or Solana USDC.</p>
   </section>
 
   <section class="block" id="integrate">
-    <p class="eyebrow">Drop-In CI &amp; Coding Agent Integration</p>
-    <h2>10-Line GitHub Action &amp; MCP Config</h2>
+    <p class="eyebrow">Drop-In CI, Coding Agent &amp; Offline Verification</p>
+    <h2>10-Line GitHub Action, MCP Config &amp; Pinned Verification</h2>
     <div class="grid-2">
       <div class="console">
         <div class="console-head">
@@ -5418,6 +5475,13 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
         <pre id="shield-mcp-pre">{_html_escape(mcp_snippet)}</pre>
       </div>
     </div>
+    <div class="console" style="margin-top:20px">
+      <div class="console-head">
+        <span>Offline Ed25519 Ownership Receipt Verification (Issuer-Pinned &middot; Python &amp; TypeScript SDK v0.2.0)</span>
+        <button type="button" class="copy-btn" data-copy-target="#shield-verify-pre">Copy</button>
+      </div>
+      <pre id="shield-verify-pre">{_html_escape(verify_snippet)}</pre>
+    </div>
   </section>
 
   <section class="block">
@@ -5428,7 +5492,7 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
 </main>
 
 <footer class="wrap">
-  ai-agentz.com Anti-RE Shield &middot; Defensive Use Only (<code>authorized_owner: true</code>) &middot; <a href="/">Home</a> &middot; <a href="/.well-known/x402.json">x402 Manifest</a> &middot; <a href="/openapi.json">OpenAPI 3.1</a>
+  ai-agentz.com Anti-RE Shield v2.3.2 &middot; CDP Bazaar 52/52 &middot; PayAI Bazaar 26/26 &middot; Defensive Use Only (<code>authorized_owner: true</code>) &middot; <a href="/">Home</a> &middot; <a href="/.well-known/x402.json">x402 Manifest</a> &middot; <a href="/openapi.json">OpenAPI 3.1</a>
 </footer>
 <script src="/playground.js" defer></script>
 </body></html>"""
