@@ -4184,58 +4184,60 @@ class SwarmLedger:
             allowance = int(monthly_allowance) if monthly_allowance and monthly_allowance > 0 else int(existing["monthly_allowance"])
             gross = max(0, int(gross_atomic_usdc))
             clean_inv = str(invoice_id or "").strip()
-            if clean_inv:
-                # Gate credit reset on atomic idempotency FIRST so Stripe webhook replays/retries
-                # can never reset already-consumed monthly credits back to full allowance.
-                tx_id = f"stripe_inv:{clean_inv}"
-                cur = conn.execute(
-                    """
-                    INSERT OR IGNORE INTO ledger_entries (
-                        tx_id, entry_type, tool_name, worker_id, payer, payee,
-                        amount_atomic, verified_pass, error_hash, metadata_json,
-                        created_at, network, payment_scheme
-                    ) VALUES (?, 'settlement', ?, ?, ?, ?, ?, 1, NULL, ?, ?, ?, ?)
-                    """,
-                    (
-                        tx_id,
-                        f"subscription_{existing['plan_id']}",
-                        "stripe-b2b-billing",
-                        str(existing["stripe_customer_id"] or "stripe_subscriber"),
-                        "swarm_treasury",
-                        gross,
-                        json.dumps(
-                            {
-                                "plan_id": str(existing["plan_id"]),
-                                "stripe_subscription_id": sub_id,
-                                "invoice_id": clean_inv,
-                                "payment_scheme": "api_key_subscription",
-                            },
-                            separators=(",", ":"),
-                        ),
-                        ts,
-                        "fiat:stripe_subscription",
-                        "api_key_subscription",
+            if not clean_inv:
+                # Never reset credits without an idempotency invoice_id (prevents unguarded replay resets)
+                return False
+            # Gate credit reset on atomic idempotency FIRST so Stripe webhook replays/retries
+            # can never reset already-consumed monthly credits back to full allowance.
+            tx_id = f"stripe_inv:{clean_inv}"
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO ledger_entries (
+                    tx_id, entry_type, tool_name, worker_id, payer, payee,
+                    amount_atomic, verified_pass, error_hash, metadata_json,
+                    created_at, network, payment_scheme
+                ) VALUES (?, 'settlement', ?, ?, ?, ?, ?, 1, NULL, ?, ?, ?, ?)
+                """,
+                (
+                    tx_id,
+                    f"subscription_{existing['plan_id']}",
+                    "stripe-b2b-billing",
+                    str(existing["stripe_customer_id"] or "stripe_subscriber"),
+                    "swarm_treasury",
+                    gross,
+                    json.dumps(
+                        {
+                            "plan_id": str(existing["plan_id"]),
+                            "stripe_subscription_id": sub_id,
+                            "invoice_id": clean_inv,
+                            "payment_scheme": "api_key_subscription",
+                        },
+                        separators=(",", ":"),
                     ),
-                )
-                if cur.rowcount == 0:
-                    # Already processed this exact Stripe invoice_id; do NOT reset credits_remaining.
-                    return True
-                if gross > 0:
-                    split = compute_treasury_split(gross)
-                    for bucket_name, delta in (
-                        ("operating_reinvestment", split.operating_reinvestment_atomic),
-                        ("swarm_reserve", split.swarm_reserve_atomic),
-                        ("owner_sweep", split.owner_sweep_atomic),
-                    ):
-                        if delta > 0:
-                            conn.execute(
-                                """
-                                UPDATE treasury_buckets
-                                SET balance_atomic = balance_atomic + ?, updated_at = ?
-                                WHERE bucket_name = ?
-                                """,
-                                (delta, ts, bucket_name),
-                            )
+                    ts,
+                    "fiat:stripe_subscription",
+                    "api_key_subscription",
+                ),
+            )
+            if cur.rowcount == 0:
+                # Already processed this exact Stripe invoice_id; do NOT reset credits_remaining.
+                return True
+            if gross > 0:
+                split = compute_treasury_split(gross)
+                for bucket_name, delta in (
+                    ("operating_reinvestment", split.operating_reinvestment_atomic),
+                    ("swarm_reserve", split.swarm_reserve_atomic),
+                    ("owner_sweep", split.owner_sweep_atomic),
+                ):
+                    if delta > 0:
+                        conn.execute(
+                            """
+                            UPDATE treasury_buckets
+                            SET balance_atomic = balance_atomic + ?, updated_at = ?
+                            WHERE bucket_name = ?
+                            """,
+                            (delta, ts, bucket_name),
+                        )
 
             conn.execute(
                 """
@@ -4248,6 +4250,71 @@ class SwarmLedger:
                 WHERE stripe_subscription_id = ?
                 """,
                 (allowance, allowance, int(period_end_at) if period_end_at is not None else None, ts, sub_id),
+            )
+            return True
+
+    def update_api_credit_key_plan_by_subscription(
+        self,
+        *,
+        stripe_subscription_id: str,
+        plan_id: str | None = None,
+        monthly_allowance: int | None = None,
+        status: str | None = None,
+        period_end_at: int | None = None,
+        now: int | None = None,
+    ) -> bool:
+        """Apply Stripe `customer.subscription.updated` plan/status changes (e.g. Starter->Team upgrade)."""
+        ts = int(now if now is not None else time.time())
+        sub_id = str(stripe_subscription_id).strip()
+        if not sub_id:
+            return False
+        with self._write_tx() as conn:
+            existing = conn.execute(
+                """
+                SELECT plan_id, status, monthly_allowance, credits_remaining
+                FROM api_credit_keys
+                WHERE stripe_subscription_id = ?
+                """,
+                (sub_id,),
+            ).fetchone()
+            if existing is None:
+                return False
+            old_allowance = int(existing["monthly_allowance"])
+            old_remaining = int(existing["credits_remaining"])
+            new_plan = str(plan_id).strip() if plan_id else str(existing["plan_id"])
+            new_status = str(status).strip().lower() if status else str(existing["status"])
+            if new_status not in ("active", "past_due", "canceled", "revoked"):
+                new_status = str(existing["status"])
+            new_allowance = (
+                int(monthly_allowance)
+                if monthly_allowance and int(monthly_allowance) > 0
+                else old_allowance
+            )
+            # On tier upgrade (e.g. 2,500 -> 15,000), immediately credit the allowance delta; on downgrade cap at new_allowance
+            if new_allowance > old_allowance:
+                new_remaining = old_remaining + (new_allowance - old_allowance)
+            else:
+                new_remaining = min(old_remaining, new_allowance)
+            conn.execute(
+                """
+                UPDATE api_credit_keys
+                SET plan_id = ?,
+                    status = ?,
+                    monthly_allowance = ?,
+                    credits_remaining = ?,
+                    period_end_at = COALESCE(?, period_end_at),
+                    updated_at = ?
+                WHERE stripe_subscription_id = ?
+                """,
+                (
+                    new_plan,
+                    new_status,
+                    new_allowance,
+                    max(0, new_remaining),
+                    int(period_end_at) if period_end_at is not None else None,
+                    ts,
+                    sub_id,
+                ),
             )
             return True
 

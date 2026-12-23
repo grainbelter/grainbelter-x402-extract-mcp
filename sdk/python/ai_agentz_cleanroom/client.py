@@ -337,12 +337,49 @@ def verify_audit_receipt(
     return True, payload, f"Verified X-Swarm-Audit-Receipt (kid={kid}, alg=ES256, jcs=RFC8785)."
 
 
-def verify_ed25519_ownership_receipt(receipt: dict[str, Any]) -> bool:
-    """Offline-verify an Ed25519 ownership receipt emitted by `inject_clone_canaries`."""
+def verify_ed25519_ownership_receipt(
+    receipt: dict[str, Any],
+    *,
+    expected_public_jwk: dict[str, Any] | None = None,
+    expected_public_key_b64url: str | None = None,
+    agent_card: dict[str, Any] | None = None,
+) -> bool:
+    """Offline-verify an Ed25519 ownership receipt emitted by `inject_clone_canaries`.
+
+    Pass `expected_public_jwk`, `expected_public_key_b64url`, or `agent_card` (from
+    `/.well-known/agent-card.json`) to pin the issuer key and defeat self-signed forgeries.
+    """
     try:
         if receipt.get("alg") != "Ed25519":
             return False
-        pub_bytes = _b64url_decode(str(receipt["public_key_b64url"]))
+        pub_b64 = str(receipt["public_key_b64url"]).strip()
+        pub_bytes = _b64url_decode(pub_b64)
+        if len(pub_bytes) != 32:
+            return False
+
+        # Strict kid derivation check
+        expected_kid = f"ed25519-{hashlib.sha256(pub_bytes).hexdigest()[:12]}"
+        if str(receipt.get("kid") or "").strip() != expected_kid:
+            return False
+
+        # Optional issuer public-key pinning (defeats self-signed receipts)
+        pinned_jwk = expected_public_jwk
+        if pinned_jwk is None and isinstance(agent_card, dict):
+            cand = agent_card.get("antiReReceiptPublicKey")
+            if isinstance(cand, dict):
+                pinned_jwk = cand
+        if pinned_jwk is not None:
+            if pinned_jwk.get("kty") != "OKP" or pinned_jwk.get("crv") != "Ed25519":
+                return False
+            pinned_x = str(pinned_jwk.get("x") or "").strip()
+            if not pinned_x or _b64url_decode(pinned_x) != pub_bytes:
+                return False
+            if pinned_jwk.get("kid") and str(pinned_jwk["kid"]).strip() != expected_kid:
+                return False
+        if expected_public_key_b64url is not None:
+            if _b64url_decode(str(expected_public_key_b64url).strip()) != pub_bytes:
+                return False
+
         sig_bytes = _b64url_decode(str(receipt["signature_b64url"]))
         signed_fields = {
             k: receipt[k]
@@ -357,7 +394,7 @@ def verify_ed25519_ownership_receipt(receipt: dict[str, Any]) -> bool:
                 "issued_at",
             )
         }
-        canonical = json.dumps(signed_fields, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        canonical = json.dumps(signed_fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         Ed25519PublicKey.from_public_bytes(pub_bytes).verify(sig_bytes, canonical)
         return True
     except Exception:

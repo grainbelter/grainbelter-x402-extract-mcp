@@ -2476,7 +2476,8 @@ class X402PaymentMiddleware:
         is_a2a: bool = False,
     ) -> dict[str, Any]:
         effective_path = request_path or self.config.mcp_path
-        is_first_party = (not is_a2a) and (brokerage_context is None)
+        is_blind_mint = effective_path == "/api/v1/blind/mint"
+        is_first_party = (not is_a2a) and (brokerage_context is None) and (not is_blind_mint)
         include_mcp_bazaar = is_first_party and (effective_path == self.config.mcp_path)
         include_http_bazaar = is_first_party and effective_path.startswith("/api/v1/")
         if include_http_bazaar:
@@ -2492,10 +2493,32 @@ class X402PaymentMiddleware:
             )
         if brokerage_context is not None:
             extensions["a2aBrokerage"] = dict(brokerage_context)
-        if spec.category == "privacy-cleanroom":
+        if is_first_party:
             base = self.config.public_base_url.rstrip("/")
-            extensions["cleanroomAccess"] = {
-                "freeSandbox": (
+            credit_cost = max(1, math.ceil(spec.price_atomic_usdc / 10_000))
+            access_ext: dict[str, Any] = {
+                "monthlyApiKey": {
+                    "header": "Authorization: Bearer agz_live_...",
+                    "altHeader": "X-API-Key: agz_live_...",
+                    "creditsPerCall": credit_cost,
+                    "plansUrl": f"{base}/api/v1/billing/plans",
+                    "subscribeUrl": f"{base}/api/v1/billing/subscribe",
+                    "plansUsdMonthly": [19, 79],
+                },
+                "auditReceiptHeader": "X-Swarm-Audit-Receipt",
+            }
+            if spec.price_atomic_usdc <= 10_000:
+                access_ext["blindX402"] = {
+                    "header": "X-Blind-x402-Token",
+                    "discoveryUrl": f"{base}/.well-known/blind-x402.json",
+                    "cryptoMintUrl": f"{base}/api/v1/blind/mint",
+                    "fiatCheckoutUrl": f"{base}/api/v1/blind/mint/fiat-checkout",
+                    "packsUsd": [1, 5, 25],
+                }
+            if spec.price_atomic_usdc >= 10_000:
+                access_ext["e2eEncryption"] = "X25519-HKDF-SHA256-XChaCha20Poly1305"
+            if spec.category == "privacy-cleanroom":
+                access_ext["freeSandbox"] = (
                     {
                         "header": "X-Cleanroom-Sandbox: true",
                         "dailyLimitPerIp": max(0, int(os.getenv("X402_SANDBOX_DAILY_LIMIT", "10"))),
@@ -2503,23 +2526,8 @@ class X402PaymentMiddleware:
                     }
                     if spec.tool_name in self._SANDBOX_ALLOWED_TOOLS
                     else None
-                ),
-                "blindX402": {
-                    "header": "X-Blind-x402-Token",
-                    "discoveryUrl": f"{base}/.well-known/blind-x402.json",
-                    "cryptoMintUrl": f"{base}/api/v1/blind/mint",
-                    "fiatCheckoutUrl": f"{base}/api/v1/blind/mint/fiat-checkout",
-                    "packsUsd": [1, 5, 25],
-                },
-                "monthlyApiKey": {
-                    "header": "Authorization: Bearer agz_live_...",
-                    "plansUrl": f"{base}/api/v1/billing/plans",
-                    "subscribeUrl": f"{base}/api/v1/billing/subscribe",
-                    "plansUsdMonthly": [19, 79],
-                },
-                "e2eEncryption": "X25519-HKDF-SHA256-XChaCha20Poly1305",
-                "auditReceiptHeader": "X-Swarm-Audit-Receipt",
-            }
+                )
+            extensions["cleanroomAccess"] = access_ext
         return {
             "x402Version": 2,
             "error": error,
@@ -2549,7 +2557,8 @@ class X402PaymentMiddleware:
         as first-party Bazaar tools.
         """
         effective_path = request_path or self.config.mcp_path
-        is_first_party = (not is_a2a) and (brokerage_context is None)
+        is_blind_mint = effective_path == "/api/v1/blind/mint"
+        is_first_party = (not is_a2a) and (brokerage_context is None) and (not is_blind_mint)
         include_mcp_bazaar = is_first_party and (effective_path == self.config.mcp_path)
         include_http_bazaar = is_first_party and effective_path.startswith("/api/v1/")
         if include_http_bazaar:
@@ -3316,7 +3325,7 @@ class X402PaymentMiddleware:
                         "protocolVersion": "2025-11-25",
                         "serverInfo": {
                             "name": "x402-extract-mcp",
-                            "version": "2.3.0",
+                            "version": "2.3.2",
                         },
                         "capabilities": {"tools": {"listChanged": False}},
                         "tools": [

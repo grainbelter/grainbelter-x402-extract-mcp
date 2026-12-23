@@ -483,12 +483,56 @@ export async function verifyAuditReceipt(
 
 export async function verifyEd25519OwnershipReceipt(
   receipt: Record<string, unknown>,
+  options: {
+    expectedPublicJwk?: Record<string, unknown> | null;
+    expectedPublicKeyB64url?: string | null;
+    agentCard?: Record<string, unknown> | null;
+  } = {},
 ): Promise<boolean> {
   try {
     if (!receipt || receipt.alg !== "Ed25519") {
       return false;
     }
     const pubBytes = b64urlDecode(String(receipt.public_key_b64url || ""));
+    if (pubBytes.length !== 32) {
+      return false;
+    }
+    const subtle = globalThis.crypto.subtle;
+    const digestBuf = await subtle.digest("SHA-256", pubBytes);
+    const digestHex = Array.from(new Uint8Array(digestBuf))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const expectedKid = `ed25519-${digestHex.slice(0, 12)}`;
+    if (String(receipt.kid || "").trim() !== expectedKid) {
+      return false;
+    }
+
+    const pinnedJwk =
+      options.expectedPublicJwk ??
+      (options.agentCard &&
+      typeof options.agentCard.antiReReceiptPublicKey === "object" &&
+      options.agentCard.antiReReceiptPublicKey !== null
+        ? (options.agentCard.antiReReceiptPublicKey as Record<string, unknown>)
+        : null);
+    if (pinnedJwk) {
+      if (pinnedJwk.kty !== "OKP" || pinnedJwk.crv !== "Ed25519") {
+        return false;
+      }
+      const pinnedBytes = b64urlDecode(String(pinnedJwk.x || ""));
+      if (pinnedBytes.length !== pubBytes.length || !pinnedBytes.every((v, idx) => v === pubBytes[idx])) {
+        return false;
+      }
+      if (pinnedJwk.kid && String(pinnedJwk.kid).trim() !== expectedKid) {
+        return false;
+      }
+    }
+    if (options.expectedPublicKeyB64url) {
+      const pinnedRaw = b64urlDecode(options.expectedPublicKeyB64url);
+      if (pinnedRaw.length !== pubBytes.length || !pinnedRaw.every((v, idx) => v === pubBytes[idx])) {
+        return false;
+      }
+    }
+
     const sigBytes = b64urlDecode(String(receipt.signature_b64url || ""));
     const signedKeys = [
       "build_id",
@@ -508,7 +552,6 @@ export async function verifyEd25519OwnershipReceipt(
       signedObj[k] = receipt[k];
     }
     const canonical = new TextEncoder().encode(jcsSerialize(signedObj));
-    const subtle = globalThis.crypto.subtle;
     const pubKey = await subtle.importKey("raw", pubBytes, { name: "Ed25519" }, false, ["verify"]);
     return await subtle.verify({ name: "Ed25519" }, pubKey, sigBytes, canonical);
   } catch {

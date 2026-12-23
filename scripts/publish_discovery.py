@@ -553,6 +553,11 @@ def _resolve_seed_buyer_private_key(*, for_cdp: bool = False) -> str:
         treasury_env_file = os.getenv("TREASURY_ENV_FILE", "/etc/x402-treasury.env").strip()
         if treasury_env_file and os.path.isfile(treasury_env_file) and os.access(treasury_env_file, os.R_OK):
             load_dotenv(treasury_env_file, override=False)
+    receiver_key = os.getenv("SWARM_RECEIVER_PRIVATE_KEY", "").strip()
+    if not for_cdp and receiver_key:
+        # In dual-facilitator mode ([CDP, PayAI]), self-sending from X402_PAY_TO triggers CDP's
+        # `self_send_not_allowed` failover directly onto PayAI Facilitator ($0.00 net USDC).
+        return receiver_key
     explicit = (
         os.getenv("BAZAAR_SEED_BUYER_PRIVATE_KEY", "").strip()
         or os.getenv("AGENT_BUYER_PRIVATE_KEY", "").strip()
@@ -562,7 +567,7 @@ def _resolve_seed_buyer_private_key(*, for_cdp: bool = False) -> str:
         return explicit
     if for_cdp:
         return ""
-    return os.getenv("SWARM_RECEIVER_PRIVATE_KEY", "").strip()
+    return receiver_key
 
 
 def _cli(argv: list[str] | None = None) -> int:

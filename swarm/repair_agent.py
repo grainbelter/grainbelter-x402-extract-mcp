@@ -754,7 +754,8 @@ class AutonomousRepairAgent:
                 tier="L2_AUTO",
                 outcome="not_applicable",
             )
-        if not self._within_repair_budget(fingerprint, repair_history, now):
+        allowed, _recent_cnt = self._within_repair_budget(fingerprint, repair_history, now)
+        if not allowed:
             bundle = self._collect_diagnostic_bundle(
                 client,
                 fingerprint=fingerprint,

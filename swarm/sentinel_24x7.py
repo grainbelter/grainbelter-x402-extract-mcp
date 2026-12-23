@@ -540,6 +540,16 @@ def analyze_caddy_json_logs(
             or hdrs.get("payment-signature")
             or hdrs.get("X-Payment")
             or hdrs.get("x-payment")
+            or hdrs.get("X-Blind-X402-Token")
+            or hdrs.get("X-Blind-x402-Token")
+            or hdrs.get("x-blind-x402-token")
+            or hdrs.get("X-Api-Key")
+            or hdrs.get("x-api-key")
+            or (
+                path.startswith("/api/v1/")
+                and not path.startswith("/api/v1/billing/")
+                and bool(hdrs.get("Authorization") or hdrs.get("authorization"))
+            )
         )
         if has_payment_sig:
             paid_attempts += 1

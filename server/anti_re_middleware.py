@@ -297,9 +297,10 @@ class AntiREHardeningMiddleware:
         path = str(scope.get("path") or "/")
         client_key = self._client_key(scope)
 
-        # Pre-JSON anti-oracle probe throttle (never blocks /health or static discovery GETs)
+        # Pre-JSON anti-oracle probe throttle (never blocks /health, static GETs, or Stripe webhooks)
         method = str(scope.get("method") or "GET").upper()
-        if method in ("POST", "PUT", "PATCH", "DELETE") or path.startswith("/api/operator/"):
+        is_webhook = path == "/api/v1/stripe/webhook"
+        if not is_webhook and (method in ("POST", "PUT", "PATCH", "DELETE") or path.startswith("/api/operator/")):
             blocked, retry_after = self.throttle.check_blocked(client_key)
             if blocked:
                 await self._apply_anti_oracle_jitter()
@@ -341,7 +342,7 @@ class AntiREHardeningMiddleware:
                 if status_code >= 400 and status_code != 402 and not has_content_encoding:
                     buffer_error_body = True
                     return
-                if status_code in (400, 401, 403, 422):
+                if not is_webhook and status_code in (400, 401, 403):
                     self.throttle.record_failure(client_key)
                 response_started = True
                 await send({**message, "headers": start_headers})
@@ -358,8 +359,8 @@ class AntiREHardeningMiddleware:
                 if message.get("more_body", False):
                     return
 
-                # Record failed probe & apply anti-oracle timing jitter on 401/403/422
-                if status_code in (400, 401, 403, 422):
+                # Record failed auth/malformed probes (never throttle normal Zero-Debit 422 policy verdicts)
+                if not is_webhook and status_code in (400, 401, 403):
                     self.throttle.record_failure(client_key)
                 if status_code in (401, 403, 422):
                     await self._apply_anti_oracle_jitter()

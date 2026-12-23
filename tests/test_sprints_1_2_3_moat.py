@@ -676,13 +676,13 @@ def test_triad_v211_reliability_security_and_conversion_upgrades(
         assert llms.index("x402_cleanroom_pii_firewall") < llms.index("validate_json_schema")
 
         oas = client.get("/openapi.json").json()
-        assert oas["info"]["version"] == "2.3.0"
+        assert oas["info"]["version"] == "2.3.2"
         assert "/api/v1/blind/mint/fiat-checkout" in oas["paths"]
         pii_params = {p["name"] for p in oas["paths"]["/api/v1/x402_cleanroom_pii_firewall"]["post"]["parameters"]}
         assert {"X-Blind-x402-Token", "X-Cleanroom-Sandbox", "X-Swarm-Prev-Receipt"}.issubset(pii_params)
 
         mcp_card = client.get("/.well-known/mcp.json").json()
-        assert mcp_card["version"] == "2.3.0"
+        assert mcp_card["version"] == "2.3.2"
         assert "26 x402 v2" in mcp_card["description"]
 
         paycheck = client.get("/.well-known/paycheck.json").json()

@@ -203,7 +203,7 @@ async def test_api_key_proportional_credits_and_health_and_agent_card(tmp_path: 
         hj = r_health.json()
         assert "ollama_model" not in hj
         assert "ollama_base_url" not in hj
-        assert hj["version"] == "2.3.0"
+        assert hj["version"] == "2.3.2"
 
         # P0-5: agent-card.json publishes Ed25519 Anti-RE receipt public key
         r_card = await client.get("/.well-known/agent-card.json")
@@ -232,6 +232,31 @@ async def test_api_key_proportional_credits_and_health_and_agent_card(tmp_path: 
         assert r_audit.json()["credits_required"] == 2
         assert r_audit.json()["credits_remaining"] == 1
 
+        # v2.3.2: /api/v1/blind/mint 402 resource.url must preserve exact route (NOT /api/v1/blind_mint_bucket_1)
+        import base64 as _b64
+
+        valid_blind = _b64.urlsafe_b64encode((b"\x00" * 255) + b"\x05").rstrip(b"=").decode("ascii")
+        r_blind = await client.post(
+            "/api/v1/blind/mint",
+            json={"bucket_id": "bucket_1", "blinded_messages": [valid_blind] * 100},
+        )
+        assert r_blind.status_code == 402
+        blind_body = r_blind.json()
+        assert blind_body["resource"]["url"].endswith("/api/v1/blind/mint")
+
+        # v2.3.2: /shield exposes inline 1-click Starter & Team checkout buttons + #sub-status
+        r_shield = await client.get("/shield")
+        assert r_shield.status_code == 200
+        assert 'data-stripe-plan="starter_monthly"' in r_shield.text
+        assert 'data-stripe-plan="team_monthly"' in r_shield.text
+        assert 'id="sub-status"' in r_shield.text
+
+        # v2.3.2: homepage exposes self-service subscription key recovery inputs
+        r_home = await client.get("/")
+        assert r_home.status_code == 200
+        assert 'id="sub-recover-session"' in r_home.text
+        assert 'id="sub-recover-btn"' in r_home.text
+
 
 def test_stripe_invoice_paid_replay_does_not_reset_consumed_credits(tmp_path: Path) -> None:
     """P0-7: Replaying an already-processed Stripe invoice_id must NOT reset consumed credits back to full allowance."""
@@ -248,6 +273,17 @@ def test_stripe_invoice_paid_replay_does_not_reset_consumed_credits(tmp_path: Pa
         customer_email_hash="emailhash2",
         gross_atomic_usdc=19_000_000,
     )
+    # v2.3.2: empty invoice_id must be rejected instead of resetting credits
+    assert (
+        ledger.refill_api_credit_key_by_subscription(
+            stripe_subscription_id="sub_replay",
+            monthly_allowance=2500,
+            invoice_id="",
+            gross_atomic_usdc=19_000_000,
+        )
+        is False
+    )
+
     # First invoice.paid refills cleanly
     ok1 = ledger.refill_api_credit_key_by_subscription(
         stripe_subscription_id="sub_replay",
@@ -273,11 +309,29 @@ def test_stripe_invoice_paid_replay_does_not_reset_consumed_credits(tmp_path: Pa
     assert row is not None
     assert int(row["credits_remaining"]) == 2000
 
+    # v2.3.2: Starter -> Team upgrade via Stripe Billing Portal adds allowance delta (+12,500)
+    upgraded = ledger.update_api_credit_key_plan_by_subscription(
+        stripe_subscription_id="sub_replay",
+        plan_id="team_monthly",
+        monthly_allowance=15000,
+    )
+    assert upgraded is True
+    row_up = ledger.get_api_credit_key_by_hash(khash)
+    assert row_up is not None
+    assert row_up["plan_id"] == "team_monthly"
+    assert int(row_up["monthly_allowance"]) == 15000
+    assert int(row_up["credits_remaining"]) == 14500
+
 
 def test_python_sdk_v020_exports_and_ed25519_verify() -> None:
-    """P2-1: Python SDK v0.2.0 exports AUTHORIZATION_HEADER, API_CREDITS_REMAINING_HEADER, REFERRER_HEADER,
-    verify_ed25519_ownership_receipt, and Anti-RE Shield helpers.
-    """
+    """P2-1 + v2.3.2: Python SDK exports, Ed25519 issuer key pinning, forged receipt rejection, and non-ASCII parity."""
+    import base64
+    import hashlib
+    import json
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization
+    from swarm.tools_anti_re import get_ed25519_public_jwk, verify_ed25519_ownership_receipt
+
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sdk" / "python"))
     import ai_agentz_cleanroom as sdk
 
@@ -288,10 +342,135 @@ def test_python_sdk_v020_exports_and_ed25519_verify() -> None:
 
     res = run_inject_clone_canaries(
         payload="const ok = true;",
-        owner_id="sdk-test",
+        owner_id="Müller GmbH",
         authorized_owner=True,
     )
     assert res.passed and res.data is not None
-    assert sdk.verify_ed25519_ownership_receipt(res.data["ed25519_ownership_receipt"]) is True
-    tampered = dict(res.data["ed25519_ownership_receipt"], owner_id="attacker")
-    assert sdk.verify_ed25519_ownership_receipt(tampered) is False
+    receipt = res.data["ed25519_ownership_receipt"]
+    issuer_jwk = get_ed25519_public_jwk()
+    agent_card = {"antiReReceiptPublicKey": issuer_jwk}
+
+    assert verify_ed25519_ownership_receipt(receipt, expected_public_jwk=issuer_jwk) is True
+    assert sdk.verify_ed25519_ownership_receipt(receipt, agent_card=agent_card) is True
+    tampered = dict(receipt, owner_id="attacker")
+    assert sdk.verify_ed25519_ownership_receipt(tampered, agent_card=agent_card) is False
+
+    # Attacker self-signs a receipt with their own Ed25519 keypair -> MUST fail when pinned to issuer_jwk/agent_card
+    attacker_priv = Ed25519PrivateKey.generate()
+    attacker_pub = attacker_priv.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    attacker_x = base64.urlsafe_b64encode(attacker_pub).rstrip(b"=").decode("ascii")
+    attacker_kid = f"agz-anti-re-ed25519-{hashlib.sha256(attacker_pub).hexdigest()[:12]}"
+    forged = dict(receipt)
+    forged.pop("signature_b64url", None)
+    forged["public_key_b64url"] = attacker_x
+    forged["kid"] = attacker_kid
+    canonical = json.dumps(forged, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    forged["signature_b64url"] = base64.urlsafe_b64encode(attacker_priv.sign(canonical)).rstrip(b"=").decode("ascii")
+    assert verify_ed25519_ownership_receipt(forged, expected_public_jwk=issuer_jwk) is False
+    assert sdk.verify_ed25519_ownership_receipt(forged, agent_card=agent_card) is False
+
+
+def test_js_canary_regex_literals_and_accurate_location_hints(tmp_path: Path) -> None:
+    """v2.3.2: JS regex literals containing braces must not corrupt syntax, and location_hint lines must match."""
+    js_src = (
+        "class Parser {\n"
+        "  matchClose() {\n"
+        "    return /}/;\n"
+        "  }\n"
+        "  parse(x) {\n"
+        "    return x + 1;\n"
+        "  }\n"
+        "}\n"
+        "const end = 1;\n"
+    )
+    res = run_inject_clone_canaries(
+        payload=js_src,
+        owner_id="regex-test",
+        payload_format="js",
+        canary_count=3,
+        authorized_owner=True,
+    )
+    assert res.passed and res.data is not None
+    watermarked = res.data["watermarked_payload"]
+    f = tmp_path / "regex_canary.js"
+    f.write_text(watermarked, encoding="utf-8")
+    proc = subprocess.run(["node", "--check", str(f)], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"node --check failed: {proc.stderr}\n{watermarked}"
+
+    lines = watermarked.splitlines()
+    for c in res.data["canary_fingerprints"]:
+        hint = c["location_hint"]
+        assert hint.startswith("line_")
+        ln = int(hint.split("_", 1)[1])
+        assert 1 <= ln <= len(lines)
+        assert c["detection_pattern"] in lines[ln - 1]
+
+
+@pytest.mark.anyio
+async def test_probe_throttle_exempts_422_and_stripe_webhook() -> None:
+    """v2.3.2: FailedProbeThrottle must not count Zero-Debit 422s or ban /api/v1/stripe/webhook."""
+    from starlette.responses import JSONResponse
+    from server.anti_re_middleware import AntiREHardeningMiddleware
+
+    async def dummy_app(scope, receive, send):
+        path = scope.get("path", "/")
+        if path == "/api/v1/stripe/webhook":
+            resp = JSONResponse({"error": "bad_sig"}, status_code=400)
+        elif path == "/api/v1/policy_reject":
+            resp = JSONResponse({"error": "policy_rejected"}, status_code=422)
+        else:
+            resp = JSONResponse({"error": "unauthorized"}, status_code=401)
+        await resp(scope, receive, send)
+
+    wrapped = AntiREHardeningMiddleware(dummy_app, enable_probe_throttle=True, max_failed_probes_per_min=2)
+    transport = httpx.ASGITransport(app=wrapped)
+    async with httpx.AsyncClient(transport=transport, base_url="https://ai-agentz.com") as client:
+        # 5 consecutive 422 Zero-Debit responses must NEVER trigger 429
+        for _ in range(5):
+            r = await client.post("/api/v1/policy_reject", json={})
+            assert r.status_code == 422
+        # 5 consecutive 400s on /api/v1/stripe/webhook must NEVER trigger 429
+        for _ in range(5):
+            r = await client.post("/api/v1/stripe/webhook", json={})
+            assert r.status_code == 400
+        # 2x 401 on normal endpoint triggers 429 on the 3rd probe
+        assert (await client.post("/api/v1/probe", json={})).status_code == 401
+        assert (await client.post("/api/v1/probe", json={})).status_code == 401
+        assert (await client.post("/api/v1/probe", json={})).status_code == 429
+        # Even while IP is throttled, /api/v1/stripe/webhook remains exempt from 429
+        assert (await client.post("/api/v1/stripe/webhook", json={})).status_code == 400
+
+
+def test_repair_agent_wal_checkpoint_respects_budget_cooldown(tmp_path: Path) -> None:
+    """v2.3.2: _handle_wal_checkpoint must unpack _within_repair_budget tuple instead of truthy-checking 2-tuple."""
+    from swarm.repair_agent import AutonomousRepairAgent
+
+    db_file = tmp_path / "ledger.db"
+    SwarmLedger(db_file)
+    agent = AutonomousRepairAgent(
+        db_path=db_file,
+        max_repairs_per_window=2,
+        cooldown_window_seconds=3600,
+    )
+    now = int(time.time())
+    fp = "wal_checkpoint_test"
+    history = {fp: [now - 120, now - 60]}
+    allowed, recent_cnt = agent._within_repair_budget(fp, history, now)
+    assert allowed is False
+    assert recent_cnt == 2
+
+    with httpx.Client() as client:
+        decision = agent._handle_wal_checkpoint(
+            fingerprint=fp,
+            repair_history=history,
+            client=client,
+            now=now,
+        )
+    assert decision.auto_fixed is False
+    assert decision.escalation_level == "L3_ANTIGRAVITY"
+    assert "frequently" in decision.resolution_note.lower()
+
+

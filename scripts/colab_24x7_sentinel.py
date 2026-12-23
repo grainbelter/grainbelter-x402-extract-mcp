@@ -230,8 +230,15 @@ def run_external_e2e_probe(
         except Exception as exc:
             failures.append(f"rest_402_err:{type(exc).__name__}")
 
-        # 5. Discovery manifests check
-        for wk in ("/.well-known/x402", "/.well-known/paycheck.json", "/.well-known/mcp.json", "/.well-known/agent-card.json"):
+        # 5. Discovery manifests, /shield portal & B2B billing plans check
+        for wk in (
+            "/shield",
+            "/api/v1/billing/plans",
+            "/.well-known/x402",
+            "/.well-known/paycheck.json",
+            "/.well-known/mcp.json",
+            "/.well-known/agent-card.json",
+        ):
             try:
                 rw = http.get(f"{base}{wk}", headers=UA_HEADER)
                 if rw.status_code != 200:
@@ -560,7 +567,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             send_out_of_band_alert(msg, webhook_url=args.webhook_url, ntfy_topic=args.ntfy_topic)
         print(json.dumps(out, indent=2, sort_keys=True))
-        return 0 if out["probe"]["ok"] else 1
+        ingest_required_ok = (not args.token.strip()) or bool(out.get("ingest_ok"))
+        return 0 if (out["probe"]["ok"] and ingest_required_ok) else 1
 
     cycle = 0
     consecutive_unreachable = 0

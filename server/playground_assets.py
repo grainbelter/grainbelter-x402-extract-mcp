@@ -371,6 +371,34 @@ PLAYGROUND_JS = r"""(function (root) {
       });
     });
 
+    // 1-Click B2B Monthly Subscription Checkout Buttons ($19/mo Starter & $79/mo Team — works on both / and /shield)
+    const subStatusGlobal = document.getElementById("sub-status");
+    document.querySelectorAll("[data-stripe-plan]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const planId = btn.getAttribute("data-stripe-plan");
+        btn.disabled = true;
+        if (subStatusGlobal) subStatusGlobal.textContent = "Creating secure Stripe Subscription checkout session...";
+        try {
+          const resp = await fetch("/api/v1/billing/subscribe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ plan_id: planId })
+          });
+          const data = await resp.json();
+          if (resp.ok && data.checkout_url) {
+            if (subStatusGlobal) subStatusGlobal.textContent = "Redirecting to Stripe Subscription Checkout (" + data.monthly_credits + " monthly credits)...";
+            window.location.href = data.checkout_url;
+          } else {
+            if (subStatusGlobal) subStatusGlobal.textContent = data.error || "Stripe Subscription Checkout unavailable.";
+          }
+        } catch (err) {
+          if (subStatusGlobal) subStatusGlobal.textContent = "Subscription checkout error: " + String(err);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
     if (!inputEl || !runBtn) return;
 
     function downloadTokensJson(tokens, bucketId) {
@@ -839,35 +867,7 @@ PLAYGROUND_JS = r"""(function (root) {
       });
     }
 
-    // 1-Click B2B Monthly Subscription Checkout Buttons ($19/mo Starter & $79/mo Team)
-    const subStatus = document.getElementById("sub-status");
-    document.querySelectorAll("[data-stripe-plan]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const planId = btn.getAttribute("data-stripe-plan");
-        btn.disabled = true;
-        if (subStatus) subStatus.textContent = "Creating secure Stripe Subscription checkout session...";
-        try {
-          const resp = await fetch("/api/v1/billing/subscribe", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ plan_id: planId })
-          });
-          const data = await resp.json();
-          if (resp.ok && data.checkout_url) {
-            if (subStatus) subStatus.textContent = "Redirecting to Stripe Subscription Checkout (" + data.monthly_credits + " monthly calls)...";
-            window.location.href = data.checkout_url;
-          } else {
-            if (subStatus) subStatus.textContent = data.error || "Stripe Subscription Checkout unavailable.";
-          }
-        } catch (err) {
-          if (subStatus) subStatus.textContent = "Subscription checkout error: " + String(err);
-        } finally {
-          btn.disabled = false;
-        }
-      });
-    });
-
-    // Auto-Claim One-Time agz_live_... API Key after Stripe Subscription Return (?sub_session=cs_...)
+    // Self-service subscription session recovery (?sub_session=cs_... or manual cs_live_... input)
     const subSession = params.get("sub_session");
     const subBanner = document.getElementById("sub-claim-banner");
     const subSessionEl = document.getElementById("sub-claim-session");
@@ -876,12 +876,16 @@ PLAYGROUND_JS = r"""(function (root) {
     const subCopyBtn = document.getElementById("sub-claim-copy");
     const subPyBtn = document.getElementById("sub-claim-py");
     const subClaimStatus = document.getElementById("sub-claim-status");
+    const subRecoverInput = document.getElementById("sub-recover-session");
+    const subRecoverBtn = document.getElementById("sub-recover-btn");
+    const subRecoverStatus = document.getElementById("sub-recover-status");
     let claimedApiKey = "";
 
-    async function runSubClaim(sessionId) {
-      if (!subClaimBtn) return;
-      subClaimBtn.disabled = true;
-      if (subClaimStatus) subClaimStatus.textContent = "Verifying Stripe subscription & issuing one-time agz_live_ API key...";
+    async function runSubClaim(sessionId, statusTarget) {
+      const targetStatus = statusTarget || subClaimStatus;
+      if (subClaimBtn) subClaimBtn.disabled = true;
+      if (subRecoverBtn) subRecoverBtn.disabled = true;
+      if (targetStatus) targetStatus.textContent = "Verifying Stripe subscription & issuing one-time agz_live_ API key...";
       try {
         const resp = await fetch("/api/v1/billing/claim-key", {
           method: "POST",
@@ -891,25 +895,29 @@ PLAYGROUND_JS = r"""(function (root) {
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.error || ("HTTP " + resp.status));
         claimedApiKey = data.api_key || "";
+        if (subBanner) subBanner.style.display = "block";
+        if (subSessionEl) subSessionEl.textContent = sessionId;
         if (subKeyBox) {
           subKeyBox.textContent = claimedApiKey;
           subKeyBox.style.display = "block";
         }
         if (subCopyBtn) subCopyBtn.style.display = "inline-block";
         if (subPyBtn) subPyBtn.style.display = "inline-block";
-        subClaimBtn.style.display = "none";
+        if (subClaimBtn) subClaimBtn.style.display = "none";
         try {
           if (window.location.search.indexOf("sub_session=") !== -1) {
             window.history.replaceState({}, "", window.location.pathname);
           }
         } catch (_e) {}
-        if (subClaimStatus) {
-          subClaimStatus.textContent =
-            "Issued active " + data.plan_id + " key (" + data.credits_remaining + " monthly calls). Copy & store it securely now — it cannot be displayed again.";
-        }
+        const okMsg =
+          "Issued active " + data.plan_id + " key (" + data.credits_remaining + " monthly credits). Copy & store it securely now — it cannot be displayed again.";
+        if (subClaimStatus) subClaimStatus.textContent = okMsg;
+        if (targetStatus && targetStatus !== subClaimStatus) targetStatus.textContent = okMsg;
       } catch (err) {
-        if (subClaimStatus) subClaimStatus.textContent = "Claim error: " + String(err.message || err);
-        subClaimBtn.disabled = false;
+        if (targetStatus) targetStatus.textContent = "Claim error: " + String(err.message || err);
+        if (subClaimBtn) subClaimBtn.disabled = false;
+      } finally {
+        if (subRecoverBtn) subRecoverBtn.disabled = false;
       }
     }
 
@@ -917,11 +925,21 @@ PLAYGROUND_JS = r"""(function (root) {
       subSessionEl.textContent = subSession;
       subBanner.style.display = "block";
       if (/^cs_[A-Za-z0-9_]{8,128}$/.test(subSession)) {
-        runSubClaim(subSession);
+        runSubClaim(subSession, subClaimStatus);
       }
     }
     if (subClaimBtn && subSession) {
-      subClaimBtn.addEventListener("click", () => runSubClaim(subSession));
+      subClaimBtn.addEventListener("click", () => runSubClaim(subSession, subClaimStatus));
+    }
+    if (subRecoverBtn && subRecoverInput) {
+      subRecoverBtn.addEventListener("click", () => {
+        const sid = (subRecoverInput.value || "").trim();
+        if (!/^cs_[A-Za-z0-9_]{8,128}$/.test(sid)) {
+          if (subRecoverStatus) subRecoverStatus.textContent = "Enter a valid Stripe Checkout session ID starting with cs_live_ or cs_test_.";
+          return;
+        }
+        runSubClaim(sid, subRecoverStatus);
+      });
     }
     if (subCopyBtn) {
       subCopyBtn.addEventListener("click", async () => {

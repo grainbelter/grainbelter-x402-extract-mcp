@@ -46,7 +46,7 @@ class SubscriptionPlanSpec:
             "effective_price_per_call_usd": f"{(self.price_usd_cents / 100) / self.monthly_credits:.4f}",
             "description": self.description,
             "features": [
-                "All 6 Zero-Retention Privacy Cleanroom & EU AI Act Art. 12 Evidence Pack tools",
+                "All 26 active tools: 6 Privacy Cleanroom & EU AI Act Art. 12 tools (1 credit/call), 3 Anti-RE Shield tools (2/3/5 credits/call) & 17 x402/extraction tools",
                 "Zero-Debit-on-Failure (HTTP 422 never decrements credits)",
                 "Optional X25519 + XChaCha20-Poly1305 end-to-end payload encryption",
                 "Offline-verifiable, hash-chained ES256 X-Swarm-Audit-Receipt on every PASS",
@@ -58,18 +58,18 @@ class SubscriptionPlanSpec:
 SUBSCRIPTION_PLANS: dict[str, SubscriptionPlanSpec] = {
     "starter_monthly": SubscriptionPlanSpec(
         plan_id="starter_monthly",
-        name="Starter Monthly Cleanroom API Key",
+        name="Starter Monthly API Key",
         price_usd_cents=1900,
         monthly_credits=2500,
-        description="2,500 monthly zero-retention Cleanroom calls + EU AI Act Art. 12 ES256 receipts ($0.0076/call).",
+        description="2,500 monthly credits across all 26 Cleanroom, Anti-RE Shield (2/3/5 credits) & EU AI Act tools ($0.0076/credit).",
         stripe_price_env="STRIPE_PRICE_STARTER_MONTHLY",
     ),
     "team_monthly": SubscriptionPlanSpec(
         plan_id="team_monthly",
-        name="Team Monthly Cleanroom API Key",
+        name="Team Monthly API Key",
         price_usd_cents=7900,
         monthly_credits=15000,
-        description="15,000 monthly zero-retention Cleanroom calls + XChaCha20 E2E + corporate Stripe invoicing ($0.0053/call).",
+        description="15,000 monthly credits across all 26 Cleanroom, Anti-RE Shield & EU AI Act tools + XChaCha20 E2E + corporate Stripe invoicing ($0.0053/credit).",
         stripe_price_env="STRIPE_PRICE_TEAM_MONTHLY",
     ),
 }

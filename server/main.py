@@ -905,7 +905,7 @@ def create_app(
             {
                 "status": "ok",
                 "service": "x402-extract-mcp",
-                "version": "2.3.0",
+                "version": "2.3.2",
                 "phase": "4" if len(active_tools) > 8 else ("3" if len(active_tools) > 1 else "1"),
                 "transport": "stateless_http_json",
                 "active_tools": active_tools,
@@ -1153,11 +1153,21 @@ def create_app(
                 headers={"Cache-Control": "no-store, private"},
             )
 
-        settle_resp = await mw._post_facilitator(
-            "/settle",
-            {"x402Version": 2, "paymentPayload": fac_payload, "paymentRequirements": requirements},
-            pinned_url=pinned_fac_url,
-        )
+        try:
+            settle_resp = await mw._post_facilitator(
+                "/settle",
+                {"x402Version": 2, "paymentPayload": fac_payload, "paymentRequirements": requirements},
+                pinned_url=pinned_fac_url,
+            )
+        except Exception as exc:
+            await anyio.to_thread.run_sync(
+                lambda: active_ledger.fail_settlement_authorization(auth_key=auth_key)
+            )
+            return JSONResponse(
+                {"error": f"Facilitator settlement unreachable: {type(exc).__name__}"},
+                status_code=502,
+                headers={"Cache-Control": "no-store, private"},
+            )
         if not settle_resp.get("success"):
             fail_reason = str(settle_resp.get("errorReason") or "settlement_failed")
             await anyio.to_thread.run_sync(
@@ -1721,7 +1731,13 @@ def create_app(
                 )
                 handled = True
         elif event_type == "invoice.paid" and isinstance(data_obj, dict):
-            sub_id = str(data_obj.get("subscription") or "").strip()
+            parent_obj = data_obj.get("parent") if isinstance(data_obj.get("parent"), dict) else {}
+            parent_sub = (
+                parent_obj.get("subscription_details")
+                if isinstance(parent_obj.get("subscription_details"), dict)
+                else {}
+            )
+            sub_id = str(data_obj.get("subscription") or parent_sub.get("subscription") or "").strip()
             inv_id = str(data_obj.get("id") or "").strip()
             billing_reason = str(data_obj.get("billing_reason") or "").strip().lower()
             amount_paid = int(data_obj.get("amount_paid") or 0)
@@ -1735,7 +1751,7 @@ def create_app(
                         period_end = int(period["end"])
                     except (TypeError, ValueError):
                         period_end = None
-            if sub_id and billing_reason != "subscription_create":
+            if sub_id and inv_id and billing_reason != "subscription_create":
                 refilled = await anyio.to_thread.run_sync(
                     lambda: active_ledger.refill_api_credit_key_by_subscription(
                         stripe_subscription_id=sub_id,
@@ -1745,6 +1761,53 @@ def create_app(
                     )
                 )
                 handled = bool(refilled)
+        elif event_type == "customer.subscription.updated" and isinstance(data_obj, dict):
+            from server.billing import SUBSCRIPTION_PLANS
+
+            sub_id = str(data_obj.get("id") or "").strip()
+            sub_status_raw = str(data_obj.get("status") or "").strip().lower()
+            mapped_status = (
+                "active"
+                if sub_status_raw in ("active", "trialing")
+                else ("past_due" if sub_status_raw in ("past_due", "unpaid") else ("canceled" if sub_status_raw == "canceled" else None))
+            )
+            resolved_plan_id: str | None = None
+            resolved_allowance: int | None = None
+            meta = data_obj.get("metadata") if isinstance(data_obj.get("metadata"), dict) else {}
+            meta_plan = str(meta.get("plan_id") or "").strip()
+            if meta_plan in SUBSCRIPTION_PLANS:
+                resolved_plan_id = meta_plan
+                resolved_allowance = SUBSCRIPTION_PLANS[meta_plan].monthly_credits
+            # Also inspect subscription items price.id / unit_amount for Stripe Billing Portal upgrades
+            items_obj = data_obj.get("items") if isinstance(data_obj.get("items"), dict) else {}
+            items_list = items_obj.get("data") if isinstance(items_obj.get("data"), list) else []
+            if items_list and isinstance(items_list[0], dict):
+                price_obj = items_list[0].get("price") if isinstance(items_list[0].get("price"), dict) else {}
+                stripe_price_id = str(price_obj.get("id") or "").strip()
+                unit_amount = int(price_obj.get("unit_amount") or 0)
+                for pid, pspec in SUBSCRIPTION_PLANS.items():
+                    if (stripe_price_id and pspec.stripe_price_id and stripe_price_id == pspec.stripe_price_id) or (
+                        unit_amount > 0 and unit_amount == pspec.price_usd_cents
+                    ):
+                        resolved_plan_id = pid
+                        resolved_allowance = pspec.monthly_credits
+                        break
+            period_end_upd: int | None = None
+            if data_obj.get("current_period_end"):
+                try:
+                    period_end_upd = int(data_obj["current_period_end"])
+                except (TypeError, ValueError):
+                    period_end_upd = None
+            if sub_id:
+                handled = await anyio.to_thread.run_sync(
+                    lambda: active_ledger.update_api_credit_key_plan_by_subscription(
+                        stripe_subscription_id=sub_id,
+                        plan_id=resolved_plan_id,
+                        monthly_allowance=resolved_allowance,
+                        status=mapped_status,
+                        period_end_at=period_end_upd,
+                    )
+                )
         elif event_type == "customer.subscription.deleted" and isinstance(data_obj, dict):
             sub_id = str(data_obj.get("id") or "").strip()
             if sub_id:
@@ -1755,7 +1818,13 @@ def create_app(
                     )
                 )
         elif event_type == "invoice.payment_failed" and isinstance(data_obj, dict):
-            sub_id = str(data_obj.get("subscription") or "").strip()
+            parent_obj = data_obj.get("parent") if isinstance(data_obj.get("parent"), dict) else {}
+            parent_sub = (
+                parent_obj.get("subscription_details")
+                if isinstance(parent_obj.get("subscription_details"), dict)
+                else {}
+            )
+            sub_id = str(data_obj.get("subscription") or parent_sub.get("subscription") or "").strip()
             if sub_id:
                 handled = await anyio.to_thread.run_sync(
                     lambda: active_ledger.set_api_credit_key_status_by_subscription(
@@ -3336,26 +3405,52 @@ def create_app(
                     },
                     "parameters": [
                         {
+                            "name": "Authorization",
+                            "in": "header",
+                            "required": False,
+                            "description": "B2B Monthly API Credit Key (`Bearer agz_live_...`, proportional 1 credit per $0.010 unit).",
+                            "schema": {"type": "string"},
+                        },
+                        {
+                            "name": "X-API-Key",
+                            "in": "header",
+                            "required": False,
+                            "description": "Alternate header for B2B Monthly API Credit Key (`agz_live_...`).",
+                            "schema": {"type": "string"},
+                        },
+                        {
                             "name": "PAYMENT-SIGNATURE",
                             "in": "header",
                             "required": False,
                             "description": "Base64-encoded x402 v2 Base/Solana USDC payment payload.",
                             "schema": {"type": "string"},
                         },
-                        {
-                            "name": "X-Blind-x402-Token",
-                            "in": "header",
-                            "required": False,
-                            "description": "Unlinkable RFC 9474/9578 Blind-x402 token ($0.010 pack) for zero-linkage settlement.",
-                            "schema": {"type": "string"},
-                        },
-                        {
-                            "name": "X-Cleanroom-Sandbox",
-                            "in": "header",
-                            "required": False,
-                            "description": "Set 'true' on deterministic Cleanroom tools for keyless free preview (10 calls/day/IP, <=2KB).",
-                            "schema": {"type": "string", "enum": ["true"]},
-                        },
+                        *(
+                            [
+                                {
+                                    "name": "X-Blind-x402-Token",
+                                    "in": "header",
+                                    "required": False,
+                                    "description": "Unlinkable RFC 9474/9578 Blind-x402 token ($0.010 pack) for zero-linkage settlement.",
+                                    "schema": {"type": "string"},
+                                }
+                            ]
+                            if spec.price_atomic_usdc <= 10_000
+                            else []
+                        ),
+                        *(
+                            [
+                                {
+                                    "name": "X-Cleanroom-Sandbox",
+                                    "in": "header",
+                                    "required": False,
+                                    "description": "Set 'true' on deterministic Cleanroom tools for keyless free preview (10 calls/day/IP, <=2KB).",
+                                    "schema": {"type": "string", "enum": ["true"]},
+                                }
+                            ]
+                            if spec.category == "privacy-cleanroom"
+                            else []
+                        ),
                         {
                             "name": "X-Swarm-Prev-Receipt",
                             "in": "header",
@@ -3367,7 +3462,7 @@ def create_app(
                             "name": "X-X402-Referrer",
                             "in": "header",
                             "required": False,
-                            "description": "Optional 0x EVM referrer address for the 10% programmatic USDC rebate.",
+                            "description": "Optional 0x EVM referrer address for the 10% programmatic USDC rebate (x402 USDC calls).",
                             "schema": {"type": "string"},
                         },
                     ],
@@ -3641,7 +3736,7 @@ def create_app(
                 "openapi": "3.1.0",
                 "info": {
                     "title": "ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse",
-                    "version": "2.3.0",
+                    "version": "2.3.2",
                     "description": (
                         "Deterministic zero-retention Privacy Cleanroom ($0.010/call pay-as-you-go or $19/mo & $79/mo B2B API keys: "
                         "PII & Prompt Firewall, HIPAA Safe Harbor, DevSecOps Secret Scanner, Financial Policy Guardrail, "
@@ -3973,7 +4068,7 @@ def create_app(
             {
                 "name": "com.ai-agentz/x402-extract-mcp",
                 "title": "ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse",
-                "version": "2.3.0",
+                "version": "2.3.2",
                 "description": (
                     f"{len(active_specs)} x402 v2 Base & Solana Mainnet USDC MCP & REST tools: zero-retention "
                     "PII/HIPAA/Secrets/Finance/Contract Privacy Cleanroom, Anti-RE Shield (bundle/HAR audits & "
@@ -4925,8 +5020,8 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
     <div class="sec-head">
       <div>
         <p class="sec-kicker">B2B Recurring API Access</p>
-        <h2>Monthly Cleanroom API Key Subscriptions</h2>
-        <p class="sec-sub">Standard <code>Authorization: Bearer agz_live_...</code> keys for CI/CD pipelines, HIPAA gateways, and enterprise LLM proxies. Full Zero-Debit-on-Failure, optional <code>XChaCha20-Poly1305</code> E2E encryption, hash-chained EU AI Act Art. 12 receipts, and self-service Stripe Billing Portal.</p>
+        <h2>Monthly API Key Subscriptions (All {len(active_specs)} Tools)</h2>
+        <p class="sec-sub">Standard <code>Authorization: Bearer agz_live_...</code> keys for CI/CD pipelines, HIPAA gateways, Anti-RE release gates, and enterprise LLM proxies. Works across all {len(active_specs)} tools (1 credit = $0.010; Anti-RE Shield uses 2/3/5 credits/call) with Zero-Debit-on-Failure, optional <code>XChaCha20-Poly1305</code> E2E encryption, hash-chained EU AI Act Art. 12 receipts, and self-service Stripe Billing Portal.</p>
       </div>
     </div>
 
@@ -4935,10 +5030,10 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
         <div>
           <div class="pack-label">Starter Monthly &middot; Save 24%</div>
           <div class="price">$19<small> / month</small></div>
-          <p class="pack-meta"><strong>2,500 Cleanroom &amp; Evidence Pack calls / mo</strong> ($0.0076 / call)</p>
+          <p class="pack-meta"><strong>2,500 monthly credits</strong> ($0.0076 / credit &middot; up to 2,500 Cleanroom calls or 500&ndash;1,250 Shield audits)</p>
           <ul class="pack-list">
             <li>Instant SHA-256 hashed <code>agz_live_...</code> Bearer API key</li>
-            <li>All 6 Privacy Cleanroom &amp; EU AI Act Art. 12 tools included</li>
+            <li>All {len(active_specs)} tools: Privacy Cleanroom, Anti-RE Shield (2/3/5 cr), &amp; Security Audits</li>
             <li>Optional <code>X25519 + XChaCha20-Poly1305</code> E2E encryption</li>
             <li>Zero-Debit-on-Failure &amp; automatic monthly credit refill</li>
           </ul>
@@ -4950,11 +5045,11 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
         <div>
           <div class="pack-label">Team Monthly &middot; Save 47%</div>
           <div class="price">$79<small> / month</small></div>
-          <p class="pack-meta"><strong>15,000 Cleanroom &amp; Evidence Pack calls / mo</strong> ($0.0053 / call)</p>
+          <p class="pack-meta"><strong>15,000 monthly credits</strong> ($0.0053 / credit &middot; high-volume CI/CD &amp; multi-agent fleets)</p>
           <ul class="pack-list">
-            <li>High-volume production quota for multi-agent fleets</li>
-            <li>Corporate Stripe invoicing &amp; self-service Billing Portal</li>
-            <li>Offline-verifiable ES256 receipts accepted by Tool #23</li>
+            <li>All {len(active_specs)} tools: Privacy Cleanroom, Anti-RE Shield, &amp; on-chain intel</li>
+            <li>Corporate Stripe invoicing &amp; self-service Billing Portal (upgrade/downgrade anytime)</li>
+            <li>Offline-verifiable ES256 &amp; Ed25519 receipts accepted by Tool #23</li>
             <li>Usage telemetry at <code>GET /api/v1/billing/usage</code></li>
           </ul>
         </div>
@@ -4962,6 +5057,16 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
       </div>
     </div>
     <p id="sub-status" class="muted" style="margin:14px 0 0">Programmatic discovery: <code>GET /api/v1/billing/plans</code> &middot; Usage: <code>GET /api/v1/billing/usage</code> &middot; Billing Portal: <code>POST /api/v1/billing/portal</code>.</p>
+
+    <details class="recover-box">
+      <summary>Already subscribed? Claim an unclaimed Stripe session (<code>cs_live_...</code>)</summary>
+      <p class="muted" style="margin:8px 0 10px">If you closed your browser before claiming your monthly <code>agz_live_...</code> key, paste your Stripe Checkout session ID below to issue your one-time key.</p>
+      <div class="pg-actions" style="margin-top:0">
+        <input type="text" id="sub-recover-session" class="txt" placeholder="cs_live_..." aria-label="Paid Stripe subscription session ID">
+        <button type="button" id="sub-recover-btn" class="btn sec">Claim Monthly API Key</button>
+      </div>
+      <p id="sub-recover-status" class="muted" style="margin:8px 0 0"></p>
+    </details>
   </section>
 
   <section class="block" id="buy-tokens">
@@ -5228,9 +5333,10 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
       <a href="/">Cleanroom Home</a>
       <a href="#tools">Phase 1 Tools</a>
       <a href="#integrate">GitHub Action &amp; MCP</a>
+      <a href="#shield-plans">API Keys</a>
       <a href="/openapi.json">OpenAPI</a>
     </div>
-    <a href="/#b2b-subscriptions" class="btn btn-primary">Get API Key</a>
+    <a href="#shield-plans" class="btn btn-primary">Get API Key</a>
   </div>
 </nav>
 
@@ -5240,7 +5346,8 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
     <h1>Anti-RE Shield for shipped apps, APIs, and AI agents.</h1>
     <p class="sub">Defend JS/TS bundles, desktop apps, and web APIs against AI reverse-engineering MCP bridges (REA, Ghidra/HAR reconstruction, and unauthorized clones) without $50k enterprise contracts. Pay per call in Base/Solana USDC or with a monthly <code>agz_live_...</code> API key (2/3/5 credits per call). Authorized defensive use only (<code>authorized_owner: true</code>).</p>
     <div style="display:flex;flex-wrap:wrap;gap:12px">
-      <a href="#tools" class="btn btn-primary">Inspect Live Phase 1 Tools</a>
+      <button type="button" class="btn btn-primary" style="cursor:pointer" data-stripe-plan="starter_monthly">Get Starter API Key ($19/mo)</button>
+      <a href="#tools" class="btn btn-sec">Inspect Live Phase 1 Tools</a>
       <a href="/" class="btn btn-sec">Back to Live Playground</a>
     </div>
   </header>
@@ -5268,6 +5375,28 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
         <p>Injects syntax-preserving, runtime-inert deterministic canaries into JS/TS or JSON/OpenAPI payloads and returns an offline-verifiable <strong>Ed25519 ownership receipt</strong> (key published in <code>/.well-known/agent-card.json</code>).</p>
       </div>
     </div>
+  </section>
+
+  <section class="block" id="shield-plans">
+    <p class="eyebrow">1-Click Card Billing &middot; Instant Bearer API Key</p>
+    <h2>Monthly API Key Plans (Works Across All 26 Tools)</h2>
+    <div class="grid-2">
+      <div class="card">
+        <span class="tag">Starter Monthly &middot; Save 24%</span>
+        <div class="price">$19 <small style="font-size:12px;color:var(--muted)">/ month &middot; 2,500 credits</small></div>
+        <h3>Indie Founders &amp; CI Release Gates</h3>
+        <p style="margin-bottom:14px">Up to 1,250 Bundle Audits (2 cr), 833 HAR Audits (3 cr), or 500 Ed25519 Canary Runs (5 cr) per month &mdash; plus all 23 Cleanroom &amp; Security tools with Zero-Debit-on-Failure.</p>
+        <button type="button" class="btn btn-primary" style="cursor:pointer" data-stripe-plan="starter_monthly">Get Starter API Key ($19/mo)</button>
+      </div>
+      <div class="card">
+        <span class="tag">Team Monthly &middot; Save 47%</span>
+        <div class="price">$79 <small style="font-size:12px;color:var(--muted)">/ month &middot; 15,000 credits</small></div>
+        <h3>Multi-Repo Teams &amp; Coding Agent Fleets</h3>
+        <p style="margin-bottom:14px">High-volume monthly credits across all 26 endpoints, corporate Stripe invoicing, self-service Billing Portal (upgrade/downgrade anytime), and offline ES256 + Ed25519 receipts.</p>
+        <button type="button" class="btn btn-sec" style="cursor:pointer" data-stripe-plan="team_monthly">Get Team API Key ($79/mo)</button>
+      </div>
+    </div>
+    <p id="sub-status" style="margin:14px 0 0;font-size:13.5px;color:var(--muted)">Instant live Stripe Checkout &rarr; one-time <code>Authorization: Bearer agz_live_...</code> key. Crypto agents can pay per call directly on Base or Solana USDC.</p>
   </section>
 
   <section class="block" id="integrate">

@@ -215,6 +215,8 @@ async def test_operator_sentinel_endpoints_and_colab_24x7_cycle_integration(
                 "/api/v1/validate_json_schema",
                 json={"payload": {"ok": True}, "json_schema": {"type": "object"}},
             )
+            r_shield = await async_app_client.get("/shield")
+            r_plans = await async_app_client.get("/api/v1/billing/plans")
 
             captured_ingest_payload: dict[str, Any] = {}
 
@@ -251,6 +253,10 @@ async def test_operator_sentinel_endpoints_and_colab_24x7_cycle_integration(
                     return httpx.Response(src.status_code, content=src.content, headers=src.headers)
                 if req.url.path == "/api/v1/validate_json_schema":
                     return httpx.Response(r_rest_402.status_code, content=r_rest_402.content, headers=r_rest_402.headers)
+                if req.url.path == "/shield":
+                    return httpx.Response(r_shield.status_code, content=r_shield.content, headers=r_shield.headers)
+                if req.url.path == "/api/v1/billing/plans":
+                    return httpx.Response(r_plans.status_code, content=r_plans.content, headers=r_plans.headers)
                 if req.url.path.startswith("/.well-known/"):
                     return httpx.Response(200, json={"ok": True})
                 if req.url.path == "/api/operator/sentinel/ingest":

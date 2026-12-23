@@ -23,6 +23,7 @@ from collections import defaultdict
 import hashlib
 import hmac
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -36,6 +37,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 from swarm.tool_types import ToolExecutionResult, _fail
 from swarm.verifier import verify_payload
+
+_logger = logging.getLogger(__name__)
 
 ANTI_RE_TOOL_NAMES = frozenset(
     {
@@ -83,8 +86,8 @@ def _load_or_create_ed25519_key() -> Ed25519PrivateKey:
             if isinstance(loaded, Ed25519PrivateKey):
                 _CACHED_ED25519_KEY = loaded
                 return loaded
-        except Exception:
-            pass
+        except Exception as exc:
+            _logger.warning("Failed to load existing Anti-RE Ed25519 key at %s: %s", p, exc)
 
     key = Ed25519PrivateKey.generate()
     try:
@@ -94,11 +97,19 @@ def _load_or_create_ed25519_key() -> Ed25519PrivateKey:
             format=serialization.PrivateFormat.PKCS8,
             encryption_algorithm=serialization.NoEncryption(),
         )
-        fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as fh:
             fh.write(pem)
-    except OSError:
-        pass
+    except FileExistsError:
+        try:
+            loaded = serialization.load_pem_private_key(p.read_bytes(), password=None)
+            if isinstance(loaded, Ed25519PrivateKey):
+                _CACHED_ED25519_KEY = loaded
+                return loaded
+        except Exception as exc:
+            _logger.warning("Failed to reload concurrently created Ed25519 key at %s: %s", p, exc)
+    except OSError as exc:
+        _logger.warning("Could not persist Anti-RE Ed25519 key at %s (%s); using ephemeral in-memory key.", p, exc)
     _CACHED_ED25519_KEY = key
     return key
 
@@ -138,27 +149,71 @@ def _load_or_create_canary_hmac_key() -> bytes:
             if len(raw) >= 16:
                 _CACHED_HMAC_KEY = raw
                 return raw
-        except OSError:
-            pass
+        except OSError as exc:
+            _logger.warning("Failed to read Anti-RE HMAC key at %s: %s", p, exc)
 
     generated = secrets.token_hex(32).encode("ascii")
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as fh:
             fh.write(generated)
-    except OSError:
-        pass
+    except FileExistsError:
+        try:
+            raw = p.read_bytes().strip()
+            if len(raw) >= 16:
+                _CACHED_HMAC_KEY = raw
+                return raw
+        except OSError as exc:
+            _logger.warning("Failed to reload concurrently created HMAC key at %s: %s", p, exc)
+    except OSError as exc:
+        _logger.warning("Could not persist Anti-RE HMAC key at %s (%s); using ephemeral in-memory key.", p, exc)
     _CACHED_HMAC_KEY = generated
     return generated
 
 
-def verify_ed25519_ownership_receipt(receipt: dict[str, Any]) -> bool:
-    """Offline-verify an Ed25519 ownership receipt produced by `inject_clone_canaries`."""
+def verify_ed25519_ownership_receipt(
+    receipt: dict[str, Any],
+    *,
+    expected_public_jwk: dict[str, Any] | None = None,
+    expected_public_key_b64url: str | None = None,
+    agent_card: dict[str, Any] | None = None,
+) -> bool:
+    """Offline-verify an Ed25519 ownership receipt produced by `inject_clone_canaries`.
+
+    Pass `expected_public_jwk`, `expected_public_key_b64url`, or `agent_card` (from
+    `/.well-known/agent-card.json`) to pin the issuer public key and reject self-signed forgeries.
+    """
     try:
         if receipt.get("alg") != "Ed25519":
             return False
-        pub_bytes = _b64u_decode(str(receipt["public_key_b64url"]))
+        pub_bytes = _b64u_decode(str(receipt["public_key_b64url"]).strip())
+        if len(pub_bytes) != 32:
+            return False
+
+        # Strict kid derivation check
+        expected_kid = f"ed25519-{hashlib.sha256(pub_bytes).hexdigest()[:12]}"
+        if str(receipt.get("kid") or "").strip() != expected_kid:
+            return False
+
+        # Optional issuer public-key pinning (defeats self-signed receipts)
+        pinned_jwk = expected_public_jwk
+        if pinned_jwk is None and isinstance(agent_card, dict):
+            cand = agent_card.get("antiReReceiptPublicKey")
+            if isinstance(cand, dict):
+                pinned_jwk = cand
+        if pinned_jwk is not None:
+            if pinned_jwk.get("kty") != "OKP" or pinned_jwk.get("crv") != "Ed25519":
+                return False
+            pinned_x = str(pinned_jwk.get("x") or "").strip()
+            if not pinned_x or _b64u_decode(pinned_x) != pub_bytes:
+                return False
+            if pinned_jwk.get("kid") and str(pinned_jwk["kid"]).strip() != expected_kid:
+                return False
+        if expected_public_key_b64url is not None:
+            if _b64u_decode(str(expected_public_key_b64url).strip()) != pub_bytes:
+                return False
+
         sig_bytes = _b64u_decode(str(receipt["signature_b64url"]))
         signed_fields = {
             k: receipt[k]
@@ -173,7 +228,7 @@ def verify_ed25519_ownership_receipt(receipt: dict[str, Any]) -> bool:
                 "issued_at",
             )
         }
-        canonical = json.dumps(signed_fields, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        canonical = json.dumps(signed_fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         pub = Ed25519PublicKey.from_public_bytes(pub_bytes)
         pub.verify(sig_bytes, canonical)
         return True
@@ -976,10 +1031,16 @@ def _find_safe_js_insertion_lines(lines: list[str]) -> list[int]:
                 return s
         return ""
 
+    regex_preceders = frozenset(
+        {"", "(", "[", "{", ",", ";", "=", ":", "!", "?", "&", "|", "^", "+", "-", "*", "%", "~", "<", ">"}
+    )
+    regex_keywords = frozenset({"return", "case", "throw", "in", "of", "typeof", "void", "delete", "new", "yield", "await"})
+
     for line_idx, raw_line in enumerate(lines):
         i = 0
         n = len(raw_line)
         last_code_char = ""
+        last_word = ""
         while i < n:
             ch = raw_line[i]
             nxt = raw_line[i + 1] if i + 1 < n else ""
@@ -1007,9 +1068,37 @@ def _find_safe_js_insertion_lines(lines: list[str]) -> list[int]:
                 in_block_comment = True
                 i += 2
                 continue
+            if ch == "/" and (last_code_char in regex_preceders or last_word in regex_keywords):
+                # Scan JS regex literal `/.../[flags]` (skipping escaped chars and `[...]` classes)
+                j = i + 1
+                in_char_class = False
+                closed = False
+                while j < n:
+                    rc = raw_line[j]
+                    if rc == "\\":
+                        j += 2
+                        continue
+                    if rc == "[":
+                        in_char_class = True
+                    elif rc == "]":
+                        in_char_class = False
+                    elif rc == "/" and not in_char_class:
+                        j += 1
+                        while j < n and raw_line[j].isalpha():
+                            j += 1
+                        closed = True
+                        break
+                    j += 1
+                if closed:
+                    last_code_char = "/"
+                    last_word = ""
+                    i = j
+                    continue
+
             if ch in ("'", '"', "`"):
                 in_string = ch
                 last_code_char = ch
+                last_word = ""
                 i += 1
                 continue
 
@@ -1026,8 +1115,18 @@ def _find_safe_js_insertion_lines(lines: list[str]) -> list[int]:
             elif ch == "]":
                 bracket = max(0, bracket - 1)
 
+            if ch.isalpha() or ch == "_":
+                k = i
+                while k < n and (raw_line[k].isalnum() or raw_line[k] == "_"):
+                    k += 1
+                last_word = raw_line[i:k]
+                last_code_char = raw_line[k - 1]
+                i = k
+                continue
+
             if not ch.isspace():
                 last_code_char = ch
+                last_word = ""
             i += 1
 
         if (
@@ -1132,8 +1231,8 @@ def run_inject_clone_canaries(
         watermarked_payload = json.dumps(parsed_json, indent=2, ensure_ascii=False)
     else:
         # Runtime-inert, syntax-valid JS/TS opaque-predicate dead branches inserted strictly
-        # at verified top-level statement boundaries (zero nesting depth, outside strings/comments)
-        # so object literals, import blocks, template literals, and call expressions are never broken.
+        # at verified top-level statement boundaries (zero nesting depth, outside strings/regex/comments)
+        # so object literals, class bodies, regexes, template literals, and imports are never broken.
         lines = payload.splitlines()
         safe_positions = _find_safe_js_insertion_lines(lines)
         out_lines = list(lines)
@@ -1145,26 +1244,29 @@ def run_inject_clone_canaries(
                 idx_choice = max(0, min(len(safe_positions) - 1, idx_choice))
                 insert_positions.append(safe_positions[idx_choice])
         else:
-            # Spread across available safe boundaries (including EOF) without ever splitting syntax
             pool = safe_positions or [len(out_lines)]
             for i in range(n_canaries):
                 insert_positions.append(pool[min(i, len(pool) - 1)])
 
-        # Sort paired insertions from bottom to top so line indices remain accurate
-        paired = sorted(
+        # Compute exact final 1-based line numbers accounting for earlier insertions above each slot
+        ordered_asc = sorted(
             [(insert_positions[i], i) for i in range(n_canaries)],
             key=lambda x: (x[0], x[1]),
-            reverse=True,
         )
-        for pos, i in paired:
-            marker = canary_tokens[i]
+        final_line_for_idx: dict[int, int] = {}
+        for rank, (pos, orig_i) in enumerate(ordered_asc):
+            final_line_for_idx[orig_i] = pos + rank + 1
+
+        # Insert bottom-to-top so original line offsets stay stable
+        for pos, orig_i in reversed(ordered_asc):
+            marker = canary_tokens[orig_i]
             hex_a = hashlib.sha256(f"a:{marker}".encode()).hexdigest()[:6]
             hex_b = hashlib.sha256(f"b:{marker}".encode()).hexdigest()[:6]
             if hex_a == hex_b:
                 hex_b = f"{(int(hex_b, 16) ^ 1):06x}"
             stmt = f'if (false && 0x{hex_a} === 0x{hex_b}) {{ void "{marker}"; }}'
             out_lines.insert(pos, stmt)
-            canary_fingerprints[i]["location_hint"] = f"line_{pos + 1}"
+            canary_fingerprints[orig_i]["location_hint"] = f"line_{final_line_for_idx[orig_i]}"
         watermarked_payload = "\n".join(out_lines) + ("\n" if payload.endswith("\n") else "")
 
     watermarked_sha256 = hashlib.sha256(watermarked_payload.encode("utf-8")).hexdigest()
@@ -1190,7 +1292,7 @@ def run_inject_clone_canaries(
         "canary_count": n_canaries,
         "issued_at": issued_at,
     }
-    canonical_bytes = json.dumps(signed_fields, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    canonical_bytes = json.dumps(signed_fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     sig_b64u = _b64u_encode(priv_key.sign(canonical_bytes))
 
     receipt = {
