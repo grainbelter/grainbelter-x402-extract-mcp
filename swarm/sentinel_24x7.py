@@ -143,12 +143,20 @@ _SELF_DECLARED_UNPAID_UA_PHRASES = (
     "directory-bot",
     "status/",
     "check/",
+    "healthcheck",
+    "/bot",
+    "ispettore",
+    "x402-collector",
+    "bazaar",
+    "catalog",
 )
 
 
 def _is_synthetic_or_unpaid_scanner_ua(ua: str) -> bool:
     """Return True for internal probes and self-declared unpaid x402 directory/uptime monitors."""
-    ua_lower = (ua or "").lower()
+    ua_lower = (ua or "").strip().lower()
+    if not ua_lower or ua_lower == "unknown":
+        return True
     if any(tok in ua_lower for tok in _SYNTHETIC_UA_TOKENS):
         return True
     if any(phrase in ua_lower for phrase in _SELF_DECLARED_UNPAID_UA_PHRASES):
