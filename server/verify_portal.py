@@ -454,8 +454,7 @@ VERIFY_JS = r"""(function () {
           "X-Cleanroom-Sandbox": "true"
         },
         body: JSON.stringify({
-          text: "Verify receipt demo for Jane Doe (jane@acme.example, SSN 123-45-6789).",
-          mode: "redact"
+          text: "Verify receipt demo for Jane Doe (jane@acme.example, SSN 123-45-6789)."
         })
       });
       var jws = resp.headers.get("X-Swarm-Audit-Receipt");
@@ -537,7 +536,7 @@ pre{{margin:0;font-family:var(--font-mono);font-size:12px;line-height:1.55;white
 .jwks-row{{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid var(--line);font-size:12.5px}}
 .jwks-row:last-child{{border-bottom:none}}
 .mono{{font-family:var(--font-mono)}}
-.pill{{font-family:var(--font-mono);font-size:11px;padding:2px 8px;border-radius:6px;background:var(--surface-alt);border:1px solid var(--line);color:var(--ink-2)}}
+.pill{{font-family:var(--font-mono);font-size:11px;padding:2px 8px;border-radius:6px;background:var(--surface-alt);border:1px solid var(--line);color:var(--ink-2);white-space:nowrap;flex-shrink:0}}
 .muted{{color:var(--muted);font-size:13px}}
 .note{{margin-top:16px;padding:12px 14px;border-radius:10px;background:var(--surface-alt);border:1px solid var(--line);font-size:12.5px;color:var(--ink-2)}}
 </style>

@@ -61,8 +61,7 @@ MCPMULTITOOL_JS = r"""(function () {
             "X-Cleanroom-Sandbox": "true"
           },
           body: JSON.stringify({
-            text: "Patient Alice Smith (alice@clinic.example, SSN 123-45-6789) approved wire transfer $4,200.",
-            mode: "redact"
+            text: "Patient Alice Smith (alice@clinic.example, SSN 123-45-6789) approved wire transfer $4,200."
           })
         });
       } else if (kind === "escrow-402") {
