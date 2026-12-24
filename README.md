@@ -1,5 +1,6 @@
 # x402-extract-mcp (`https://mcpmultitool.com` · `https://ai-agentz.com`)
 
+[![mcpmultitool.com MCP connector](https://glama.ai/mcp/connectors/com.mcpmultitool/mcp/badges/score.svg)](https://glama.ai/mcp/connectors/com.mcpmultitool/mcp)
 [![x402-extract-mcp MCP connector](https://glama.ai/mcp/connectors/com.ai-agentz/x402-extract-mcp/badges/score.svg)](https://glama.ai/mcp/connectors/com.ai-agentz/x402-extract-mcp)
 [![grainbelter/grainbelter-x402-extract-mcp MCP server](https://glama.ai/mcp/servers/grainbelter/grainbelter-x402-extract-mcp/badges/score.svg)](https://glama.ai/mcp/servers/grainbelter/grainbelter-x402-extract-mcp)
 [![Settled Verified Seller](https://settled.tools/badge/seller/0xf3e5e55b49f7b00c7c40147208ceb49b8333fa6e.svg)](https://settled.tools/claim?wallet=0xf3e5e55b49f7b00c7c40147208ceb49b8333fa6e)
