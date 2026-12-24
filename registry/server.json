@@ -3,7 +3,7 @@
   "name": "com.mcpmultitool/mcp",
   "title": "mcpmultitool.com — Deterministic Trust, Verification & Compliance Layer for Autonomous Agents",
   "description": "32 MCP/REST tools: KYA, spend co-signer, View-Key audit packs, Ootle linter, ERC-8183 & Cleanroom.",
-  "version": "2.5.0",
+  "version": "2.5.1",
   "websiteUrl": "https://mcpmultitool.com",
   "repository": {
     "url": "https://github.com/grainbelter/grainbelter-x402-extract-mcp",

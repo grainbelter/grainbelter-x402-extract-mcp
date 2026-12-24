@@ -1312,7 +1312,7 @@ def test_v242_stripe_webhook_hardening_disputes_and_b2b_telemetry(
         assert r_tool.status_code == 200
 
         h = client.get("/health", headers={"Host": "mcpmultitool.com"}).json()
-        assert h["version"] == "2.5.0"
+        assert h["version"] == "2.5.1"
         b2b = h["b2b_subscriptions"]
         assert b2b["active_keys"] == 2
         assert b2b["by_plan"]["agency_monthly"] == 1

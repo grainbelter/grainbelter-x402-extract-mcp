@@ -17,11 +17,11 @@ Every paid request enforces **Zero-Debit-on-Failure**, **Privacy-Preserving Exec
 2. Output is validated against strict **Draft 2020-12 JSON Schema** and deterministic financial/compliance invariants, with **`Cache-Control: no-store, private`** on all 402 and paid responses.
 3. On-chain `/settle` (or atomic SQLite WAL blind nullifier burn / API key credit decrement) executes **strictly AFTER deterministic PASS** (and on deterministic evaluation verdicts for Tools #27–#32; pre-eval 400/413/422 errors never debit credits).
 4. Every PASS/verdict response attaches an offline-verifiable, **hash-chainable** (`X-Swarm-Prev-Receipt` → `prev_receipt_sha256`) **`X-Swarm-Audit-Receipt`** compact **ES256 JWS** (and Ed25519 receipt for Anti-RE Shield, Trust Oracles & Confidential A2A tools) over **RFC 8785 canonical JSON**, verifiable offline in the browser at [`https://mcpmultitool.com/verify`](https://mcpmultitool.com/verify) against `/.well-known/receipt-jwks.json` or compiled into an auditor-ready **EU AI Act Art. 12 / HIPAA / CFO Selective-Disclosure Audit Pack** via Tools #23 & #30.
-5. Monthly B2B Stripe API keys (**`$19/mo` Starter = 5,000 credits · `$79/mo` Team = 25,000 credits · `$349/mo` Agency & Compliance = 125,000 credits**, 1-click self-serve Checkout with automatic `?sub_session=...` key claim), **Blind-x402 (`RFC 9578`)** anonymous tokens (`$1=100`, `$5=500`, `$25=2,500`), **`X25519 + XChaCha20-Poly1305`** end-to-end encrypted envelopes (`$0.010` floor), and **Tari Ootle Stealth & View-Key Selective Disclosure** (`X-X402-Referrer-Stealth`) are all live out of the box.
+5. Monthly B2B Stripe API keys (**`$19/mo` Starter = 5,000 credits · `$79/mo` Team = 25,000 credits · `$349/mo` Agency & Compliance = 125,000 credits** — **10 Audit Packs/mo on x402 = `$20.00`; Starter = `$19/mo` for 25 Audit Packs, save 62%**), **Blind-x402 (`RFC 9578`)** anonymous tokens (`$1=100`, `$5=500`, `$25=2,500`), **`X25519 + XChaCha20-Poly1305`** end-to-end encrypted envelopes (`$0.010` floor), and **Tari Ootle Stealth & View-Key Selective Disclosure** (`X-X402-Referrer-Stealth`) are all live out of the box.
 
 ---
 
-## 3-Line Quickstart SDKs (Python & TypeScript)
+## 3-Line Quickstart SDKs, Starter Kit & Offline Verifier
 
 Try the Privacy Cleanroom **free right now** (no wallet or API key required — up to 10 keyless sandbox calls/day/IP with real ES256 `X-Swarm-Audit-Receipt` chaining):
 
@@ -37,6 +37,9 @@ res = guard.scrub_pii("Email alice@acme.com, SSN 123-45-6789")
 assert res.receipt_verified and "[REDACTED:SSN]" in res.data["redacted_text"]
 ```
 
+- **MIT Spend-Guard Starter Kit (Tool #32 KYA + Tool #29 Co-Signer):** [`examples/x402-spend-guard-starter/`](examples/x402-spend-guard-starter/README.md) (`spend_guard.py` + zero-dep `spend_guard.mjs`)
+- **Offline Audit Pack Verifier (Merkle Root + ES256 JWS):** [`examples/verify_audit_pack_offline.py`](examples/verify_audit_pack_offline.py)
+- **Tari Ootle Sample Templates (Good + Bad Fixtures for Tool #31):** [`examples/ootle_templates/`](examples/ootle_templates/)
 - **Python SDK:** [`sdk/python/README.md`](sdk/python/README.md) (`ai-agentz-cleanroom`)
 - **TypeScript / Node 22 SDK:** [`sdk/ts/README.md`](sdk/ts/README.md) (`@ai-agentz/cleanroom`, zero runtime dependencies)
 
@@ -45,10 +48,11 @@ assert res.receipt_verified and "[REDACTED:SSN]" in res.data["redacted_text"]
 ## Try Online on Glama & Verify Receipts Offline
 
 Browse our live listings and verification tools:
-- **Flagship A2A Trust Layer Storefront:** [https://mcpmultitool.com](https://mcpmultitool.com) (`com.mcpmultitool/mcp`)
+- **Canonical Flagship A2A Trust Layer Storefront:** [https://mcpmultitool.com](https://mcpmultitool.com) (`com.mcpmultitool/mcp`)
+- **Live Zero-PII KYA Showcase Card:** [https://mcpmultitool.com/api/v1/kya/official-mcpmultitool](https://mcpmultitool.com/api/v1/kya/official-mcpmultitool)
 - **Offline Browser Receipt Verifier (Zero-CDN ES256 + Ed25519):** [https://mcpmultitool.com/verify](https://mcpmultitool.com/verify)
 - **Open-Source MCP Server Listing:** [grainbelter/grainbelter-x402-extract-mcp on Glama](https://glama.ai/mcp/servers/grainbelter/grainbelter-x402-extract-mcp)
-- **Hosted MCP Connector (`https://ai-agentz.com/mcp`):** [com.ai-agentz/x402-extract-mcp on Glama](https://glama.ai/mcp/connectors/com.ai-agentz/x402-extract-mcp)
+- **Hosted MCP Connector (`https://mcpmultitool.com/mcp`):** [com.mcpmultitool/mcp on Glama](https://glama.ai/mcp/connectors/com.mcpmultitool/mcp)
 
 You can browse all 32 tool definitions, inspect their quality score, and test the server online using [Glama MCP Inspector](https://glama.ai/mcp/inspector).
 
@@ -59,6 +63,7 @@ You can browse all 32 tool definitions, inspect their quality score, and test th
 | Surface | URL | Auth / Payment |
 |---|---|---|
 | Flagship Trust Layer Storefront | `GET https://mcpmultitool.com/` | Free |
+| Live Zero-PII KYA Showcase Card | `GET https://mcpmultitool.com/api/v1/kya/official-mcpmultitool` | Free (`Cache-Control: no-store`) |
 | Static Browser Receipt Verifier | `GET https://mcpmultitool.com/verify` | Free |
 | Public Zero-PII KYA Card Status | `GET https://mcpmultitool.com/api/v1/kya/{card_id}` | Free (`Cache-Control: no-store`) |
 | Unified Receipt JWKS (ES256 + Ed25519) | `GET https://mcpmultitool.com/.well-known/receipt-jwks.json` | Free |
@@ -109,16 +114,16 @@ You can browse all 32 tool definitions, inspect their quality score, and test th
 | 20 | `x402_cleanroom_hipaa_phi_scrubber` | `POST /api/v1/x402_cleanroom_hipaa_phi_scrubber` | `$0.0100` | **Zero-Retention Cleanroom** HIPAA Safe Harbor (12 deterministic text PHI classes + ages >89) clinical de-identifier |
 | 21 | `x402_cleanroom_secret_scanner` | `POST /api/v1/x402_cleanroom_secret_scanner` | `$0.0100` | **Zero-Retention Cleanroom** DevSecOps & AI agent code/config/prompt secret leak scanner |
 | 22 | `x402_cleanroom_contract_risk_audit` | `POST /api/v1/x402_cleanroom_contract_risk_audit` | `$0.0100` | **Zero-Retention Cleanroom** confidential legal/NDA/SaaS contract risk clause auditor |
-| 23 | `x402_compliance_evidence_pack` | `POST /api/v1/x402_compliance_evidence_pack` | `$0.0100` | **Zero-Retention Compliance** verifies hash-chained ES256 `X-Swarm-Audit-Receipt` tokens into an auditor-ready EU AI Act Art. 12 / HIPAA / SOC2 Evidence Pack |
+| 23 | `x402_compliance_evidence_pack` | `POST /api/v1/x402_compliance_evidence_pack` | `$0.0100` | **Zero-Retention Compliance** verifies hash-chained ES256 `X-Swarm-Audit-Receipt` tokens into a technical recordkeeping evidence pack |
 | 24 | `audit_re_exposure` | `POST /api/v1/audit_re_exposure` | `$0.0150` | **Anti-RE Shield (Phase 1)** scans JS/TS bundles, `package.json`, and manifests (<=1.5 MB) for source-map leaks, secrets, Electron/Tauri IPC risks & `cloneability_score` |
 | 25 | `har_clone_surface_audit` | `POST /api/v1/har_clone_surface_audit` | `$0.0250` | **Anti-RE Shield (Phase 1)** audits HAR captures against REA network-capture API reconstruction, banner/traceback/timing oracles & emits Caddy hardening fixes |
 | 26 | `inject_clone_canaries` | `POST /api/v1/inject_clone_canaries` | `$0.0500` | **Anti-RE Shield (Phase 1)** injects syntax-preserving, runtime-inert JS/TS/JSON clone canaries & signs an offline-verifiable **Ed25519 ownership receipt** |
 | 27 | `evaluate_agent_deliverable` | `POST /api/v1/evaluate_agent_deliverable` | `$0.0500` | **A2A Trust Oracle (ERC-8183 / ERC-8004)** deterministic escrow deliverable evaluator (`COMPLETE` \| `REJECT`) with exact-`Decimal` invariants, locked JSON Schema, SHA-256 + Keccak-256 digests & dual ES256 + Ed25519 receipts |
 | 28 | `verify_intent_mandate` | `POST /api/v1/verify_intent_mandate` | `$0.0250` | **A2A Trust Oracle (Google AP2)** deterministic `IntentMandate` vs. `CartMandate` verifier (`ALLOW` \| `BLOCK`) with Ed25519 signature check, bidi/zero-width spoofing defense & dual ES256 + Ed25519 receipts |
-| 29 | `agent_spend_policy_cosigner` | `POST /api/v1/agent_spend_policy_cosigner` | `$0.0500` | **Confidential A2A Loop (SPEND)** stateless non-custodial spend firewall & co-signer oracle (`APPROVE` \| `DENY`) enforcing single-tx cap, rolling-window velocity, allow/blocklists, prompt-injection drain heuristics & optional Tari Ootle confidential budget proof (`5 cr`) |
-| 30 | `selective_disclosure_audit_pack` | `POST /api/v1/selective_disclosure_audit_pack` | `$2.0000` | **Confidential A2A Loop (AUDIT)** RAM-only EU AI Act / CFO / tax compliance evidence pack verifying ES256 JWS receipts, Base/Solana/x402 events & optional read-only Tari Ootle View Keys (overwritten with zeroes in RAM) with redaction filters & Merkle root (`200 cr`) |
-| 31 | `ootle_template_privacy_auditor` | `POST /api/v1/ootle_template_privacy_auditor` | `$0.2500` | **Confidential A2A Loop (BUILD)** static-first Tari Ootle Rust template & pure-Python WASM binary privacy/security linter (`PASS` \| `WARN` \| `FAIL`, `A+`–`F`, zero host code execution, `25 cr`) |
-| 32 | `agent_kya_attestation` | `POST /api/v1/agent_kya_attestation` | `$0.1000` | **Confidential A2A Loop (WHO)** revocable, expiring (`1..90d`), zero-PII selective-disclosure Know-Your-Agent (KYA) Trust Card (`issue_card` \| `verify` \| `revoke`) with BYO signed proofs & public status route `GET /api/v1/kya/{card_id}` (`10 cr`) |
+| 29 | `agent_spend_policy_cosigner` | `POST /api/v1/agent_spend_policy_cosigner` | `$0.0500` | **Confidential A2A Loop (SPEND)** non-custodial (`custody: "none"`) spend firewall & co-signer oracle for `$1–$500+` agent payouts & procurement (`APPROVE_COSIGN` \| `DENY`) with `window_enforcement_mode: "caller_attested"`, replay `nonce` + `120s` `exp`, structured `rule_codes` & optional Ootle budget proof (`5 cr` = `$0.019` on Starter) |
+| 30 | `selective_disclosure_audit_pack` | `POST /api/v1/selective_disclosure_audit_pack` | `$2.0000` | **Confidential A2A Loop (AUDIT)** RAM-only technical recordkeeping aid (not legal advice) verifying ES256 receipts, Base/Solana/x402 events & optional read-only Tari Ootle View Keys (best-effort in-process bytearray zeroization, non-TEE) with redaction filters, Merkle root & offline verifier (`200 cr` = `$0.76` on Starter) |
+| 31 | `ootle_template_privacy_auditor` | `POST /api/v1/ootle_template_privacy_auditor` | `$0.2500` | **Confidential A2A Loop (BUILD)** static-first (`static_analysis_only_zero_rce`) Tari Ootle Rust template & pure-Python WASM binary privacy/security linter (`PASS` \| `WARN` \| `FAIL`, `A+`–`F`, sample fixtures in `examples/ootle_templates/`, `25 cr`) |
+| 32 | `agent_kya_attestation` | `POST /api/v1/agent_kya_attestation` | `$0.1000` | **Confidential A2A Loop (WHO)** revocable, expiring (`1..90d`), 128-bit zero-PII Know-Your-Agent Trust Card (`issue_card` \| `verify` \| `revoke`) with explicit per-proof `verification_tier` & public status route `GET /api/v1/kya/{card_id}` ([live showcase](https://mcpmultitool.com/api/v1/kya/official-mcpmultitool), `10 cr`) |
 
 ---
 

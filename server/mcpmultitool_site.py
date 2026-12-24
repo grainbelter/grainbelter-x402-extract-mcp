@@ -106,6 +106,9 @@ MCPMULTITOOL_JS = r"""(function () {
             proposed_spend: { merchant_domain: "mcpmultitool.com", amount: "19.00" }
           })
         });
+      } else if (kind === "kya-showcase") {
+        label = "GET /api/v1/kya/official-mcpmultitool (Live Zero-PII KYA Card)";
+        resp = await fetch("/api/v1/kya/official-mcpmultitool", { method: "GET" });
       } else if (kind === "jwks") {
         label = "GET /.well-known/receipt-jwks.json";
         resp = await fetch("/.well-known/receipt-jwks.json", { method: "GET" });
@@ -622,7 +625,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
           </div>
           <div class="micro-trust">
             <span>&bull; Issuer-pinned ES256 + Ed25519 receipts</span>
-            <span>&bull; RAM-only zero retention &amp; View-Key zeroization</span>
+            <span>&bull; RAM-only zero retention (best-effort bytearray zeroization, non-TEE)</span>
             <span>&bull; Stripe B2B + Base/Solana x402</span>
           </div>
         </div>
@@ -635,7 +638,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
           <div class="spec-row"><span class="spec-k">Health Endpoint</span><span id="spec-health-val" class="spec-v ok">200 OK</span></div>
           <div class="spec-row"><span class="spec-k">MCP Namespace</span><span class="spec-v">com.mcpmultitool/mcp</span></div>
           <div class="spec-row"><span class="spec-k">Active Surface</span><span id="spec-tools-val" class="spec-v">{tool_count} Stateless MCP + REST Tools</span></div>
-          <div class="spec-row"><span class="spec-k">Canonicalization</span><span class="spec-v">jcs-rfc8785-v1-strdec</span></div>
+          <div class="spec-row"><span class="spec-k">Live KYA Showcase</span><span class="spec-v"><a href="/api/v1/kya/official-mcpmultitool">/api/v1/kya/official-mcpmultitool</a></span></div>
           <div class="spec-row"><span class="spec-k">Receipt JWKS</span><span class="spec-v">/.well-known/receipt-jwks.json</span></div>
           <div class="spec-row"><span class="spec-k">Billing Rails</span><span class="spec-v">Stripe API Keys + x402 USDC</span></div>
         </aside>
@@ -655,24 +658,27 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
           <div>
             <div class="card-num">PILLAR 01 / CONFIDENTIAL A2A TRUST LOOP</div>
             <h3>Trust Oracles, Policy Co-Signer &amp; KYA</h3>
-            <p>Complete compliant A2A loop (<code>WHO &rarr; SPEND &rarr; AUDIT &rarr; BUILD</code>): neutral ERC-8183 escrow evaluation, AP2 mandate verification, revocable zero-PII KYA Trust Cards (<code>/api/v1/kya/&#123;card_id&#125;</code>), non-custodial spend policy co-signing, RAM-only selective-disclosure audit packs (with Tari Ootle View-Key zeroization), and static Rust/WASM Ootle privacy linting.</p>
+            <p>Complete compliant A2A loop (<code>WHO &rarr; SPEND &rarr; AUDIT &rarr; BUILD</code>): revocable zero-PII KYA Trust Cards (<a href="/api/v1/kya/official-mcpmultitool">live showcase</a>), non-custodial spend co-signing for <strong>$1&ndash;$500+</strong> payouts &amp; procurement, RAM-only selective-disclosure technical recordkeeping packs, static zero-RCE Tari Ootle Rust/WASM privacy linting, plus ERC-8183 &amp; AP2 oracles.</p>
             <div class="tool-tags">
-              <span class="pill em">evaluate_agent_deliverable &middot; 5cr</span>
-              <span class="pill em">verify_intent_mandate &middot; 3cr</span>
               <span class="pill em">agent_kya_attestation &middot; 10cr</span>
               <span class="pill em">agent_spend_policy_cosigner &middot; 5cr</span>
               <span class="pill em">ootle_template_privacy_auditor &middot; 25cr</span>
               <span class="pill em">selective_disclosure_audit_pack &middot; 200cr</span>
+              <span class="pill">evaluate_agent_deliverable &middot; 5cr</span>
+              <span class="pill">verify_intent_mandate &middot; 3cr</span>
             </div>
           </div>
-          <a href="#quickstart">Inspect JSON-RPC &amp; cURL &rarr;</a>
+          <div style="display:flex;gap:14px">
+            <a href="/api/v1/kya/official-mcpmultitool">Inspect Live KYA Card &rarr;</a>
+            <a href="#quickstart">Quickstart &rarr;</a>
+          </div>
         </article>
 
         <article class="card">
           <div>
             <div class="card-num">PILLAR 02 / REGULATED CLEANROOM</div>
             <h3>Zero-Retention Compliance Cleanroom</h3>
-            <p>Scrub PII, HIPAA Safe Harbor PHI, leaked credentials, financial payloads, and contract risks in RAM with optional X25519 + XChaCha20-Poly1305 envelope encryption and hash-chained EU AI Act Art. 12 ES256 audit receipts.</p>
+            <p>Scrub PII, HIPAA Safe Harbor PHI, leaked credentials, financial payloads, and contract risks in RAM with optional X25519 + XChaCha20-Poly1305 envelope encryption and hash-chained ES256 technical recordkeeping receipts.</p>
             <div class="tool-tags">
               <span class="pill">6 Cleanroom Tools &middot; $0.010 / 1cr</span>
               <span class="pill">10/day Keyless Sandbox</span>
@@ -706,13 +712,14 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
     <div class="wrap">
       <div class="block-head">
         <div class="eyebrow">Live Protocol Verification</div>
-        <h2>Test the Cleanroom sandbox, x402 quotes &amp; Receipt JWKS live.</h2>
+        <h2>Test the live KYA card, Cleanroom sandbox, x402 quotes &amp; Receipt JWKS.</h2>
         <p>Every button calls this production server directly. Verify returned ES256 receipts offline in <a href="/verify">/verify</a>.</p>
       </div>
       <div class="console-shell">
         <div class="console-bar">
           <div class="probe-btns">
             <button class="probe-btn active" type="button" data-probe="jwks">Receipt JWKS</button>
+            <button class="probe-btn" type="button" data-probe="kya-showcase">Live KYA Showcase Card</button>
             <button class="probe-btn" type="button" data-probe="cleanroom-sandbox">Run PII Cleanroom Sandbox</button>
             <button class="probe-btn" type="button" data-probe="escrow-402">Quote Tool #27 Escrow</button>
             <button class="probe-btn" type="button" data-probe="mandate-402">Quote Tool #28 AP2 Mandate</button>
@@ -731,7 +738,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
       <div class="block-head">
         <div class="eyebrow">Predictable B2B &amp; Agent Billing</div>
         <h2>Monthly Stripe API keys for teams. Pay-per-call x402 for autonomous agents.</h2>
-        <p>Tools #27–#32 bill cleanly on every deterministic evaluation (<code>COMPLETE</code>/<code>REJECT</code>, <code>ALLOW</code>/<code>BLOCK</code>, <code>APPROVE</code>/<code>DENY</code>, <code>PASS</code>/<code>FAIL</code>, <code>VALID</code>/<code>REVOKED</code>); pre-eval malformed inputs (400/413/422) never debit credits.</p>
+        <p><strong>10 Audit Packs/mo on x402 = $20.00. Starter = $19/mo for 25 Audit Packs (save 62%).</strong> Tool #29 ($0.050 x402 / $0.019 Starter) is purpose-built for $1&ndash;$500+ agent payouts, SaaS/API procurement, and batch agency budgets. Pre-eval malformed inputs (400/413/422) never debit credits.</p>
       </div>
       <div id="sub-claim-banner" class="claim-banner" role="status" aria-live="polite" hidden>
         <div id="sub-claim-title" class="claim-title">Claiming your API key...</div>
@@ -747,9 +754,9 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
           <h3 style="margin:0">Starter</h3>
           <div class="price-val">$19<span> / month</span></div>
           <ul class="price-list">
-            <li><strong>5,000 credits/mo</strong> ($0.0038/credit &middot; flat key, zero seat fees)</li>
-            <li>All {tool_count} MCP &amp; REST tools (1–25cr standard · 200cr Audit Pack)</li>
-            <li>Hashed <code>agz_live_...</code> Bearer API key</li>
+            <li><strong>5,000 credits/mo</strong> ($0.0038/credit &middot; save 62% vs x402)</li>
+            <li>Up to 25 Audit Packs or 1,000 Co-Signer calls/mo</li>
+            <li>Hashed <code>agz_live_...</code> Bearer API key (zero seat fees)</li>
             <li>Offline-verifiable ES256 + Ed25519 receipts</li>
           </ul>
           {starter_btn}
@@ -774,7 +781,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
           <div class="price-val">$349<span> / month</span></div>
           <ul class="price-list">
             <li><strong>125,000 credits/mo</strong> ($0.0028/credit &middot; best volume rate)</li>
-            <li>Selective-Disclosure EU AI Act Art. 12 &amp; CFO Audit Packs</li>
+            <li>Selective-Disclosure CFO &amp; technical recordkeeping packs</li>
             <li>High-volume KYA cards, Spend Co-Signer &amp; ERC-8183 escrow</li>
             <li>Instant 1-click Stripe Checkout &amp; corporate invoicing</li>
           </ul>
@@ -850,9 +857,9 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
         <div class="footer-title">Verification &amp; Discovery</div>
         <ul class="footer-list">
           <li><a href="/verify">/verify (Browser Receipt Verifier)</a></li>
+          <li><a href="/api/v1/kya/official-mcpmultitool">/api/v1/kya/official-mcpmultitool (Live KYA Card)</a></li>
           <li><a href="/.well-known/receipt-jwks.json">/.well-known/receipt-jwks.json</a></li>
           <li><a href="/.well-known/mcp-registry-auth">/.well-known/mcp-registry-auth</a></li>
-          <li><a href="/.well-known/agent-card.json">/.well-known/agent-card.json</a></li>
           <li><a href="/openapi.json">/openapi.json</a> &middot; <a href="/llms.txt">/llms.txt</a></li>
         </ul>
       </div>
@@ -868,12 +875,12 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
     </div>
     <div class="footer-bottom">
       <span>mcpmultitool.com &middot; com.mcpmultitool/mcp &middot; Off-chain ES256 + Ed25519 receipts (not Solidity ecrecover)</span>
-      <span>RAM-only zero payload retention &middot; Strict human-approval spend policy</span>
+      <span>RAM-only processing (non-TEE) &middot; Technical recordkeeping aids only &middot; Non-custodial</span>
     </div>
   </div>
 </footer>
 
-<script src="/mcpmultitool.js?v=2.5.0" defer></script>
+<script src="/mcpmultitool.js?v=2.5.1" defer></script>
 </body>
 </html>
 """

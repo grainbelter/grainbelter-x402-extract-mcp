@@ -99,8 +99,10 @@ KYA_REGULATORY_DISCLAIMER = (
     "and NOT a legal Certificate Authority. Does not substitute for relying-party BSA/AML/OFAC duties."
 )
 AUDIT_PACK_DISCLAIMER = (
-    "Deterministic cryptographic evidence bundle only. NOT certified tax, accounting (CPA), "
-    "or legal advice. All optional read-only View Keys are zeroized in RAM immediately after execution."
+    "Deterministic technical recordkeeping aid only — NOT legal advice, conformity assessment, "
+    "or certified tax/accounting (CPA) advice. Optional read-only View Keys undergo best-effort "
+    "in-process zeroization of working bytearray buffers with RAM-only processing and zero "
+    "application-level logging/persistence (not hardware TEE/SGX isolation)."
 )
 
 # Prompt-injection / drain heuristics for Tool #29 memo & prompt_context inspection
@@ -435,7 +437,7 @@ def run_agent_spend_policy_cosigner(
     _record(
         prompt_risk_score <= max_prompt_risk,
         "PROMPT_INJECTION_DRAIN_RISK",
-        f"Prompt risk score {prompt_risk_score} exceeds max_prompt_risk_score {max_prompt_risk} (rules: {', '.join(matched_injection_rules)}).",
+        "Prompt-injection or treasury-drain risk policy triggered; transaction denied.",
     )
 
     # 7. Optional Confidential Budget Proof (absorbs Tool #1: Pedersen commitment + Bulletproofs+ range proof binding)
@@ -497,6 +499,26 @@ def run_agent_spend_policy_cosigner(
 
     verdict = "APPROVE_COSIGN" if not failure_reasons else "DENY"
 
+    _RULE_CODE_MAP = {
+        "MAX_SINGLE_TX_EXCEEDED": "RULE_TX_CAP",
+        "VELOCITY_SPEND_CAP_EXCEEDED": "RULE_VELOCITY_CAP",
+        "VELOCITY_TX_COUNT_EXCEEDED": "RULE_VELOCITY_CAP",
+        "MERCHANT_BLOCKED": "RULE_MERCHANT_BLOCK",
+        "MERCHANT_NOT_ALLOWLISTED": "RULE_MERCHANT_ALLOWLIST",
+        "CHAIN_NOT_ALLOWED": "RULE_CHAIN_BLOCK",
+        "TOKEN_NOT_ALLOWED": "RULE_TOKEN_BLOCK",
+        "PROMPT_INJECTION_DRAIN_RISK": "RULE_INJECTION_RISK",
+        "CONFIDENTIAL_BUDGET_PROOF_FAILED": "RULE_CONFIDENTIAL_PROOF",
+        "CONFIDENTIAL_BUDGET_PROOF_REQUIRED": "RULE_CONFIDENTIAL_PROOF",
+    }
+    structured_rule_codes = sorted({_RULE_CODE_MAP.get(f["code"], f"RULE_{f['code']}") for f in failure_reasons})
+
+    receipt_nonce = secrets.token_hex(16)
+    receipt_ttl_seconds = 120
+    receipt_exp_unix = int(eval_dt.timestamp()) + receipt_ttl_seconds
+    receipt_exp_utc = datetime.fromtimestamp(receipt_exp_unix, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    window_enforcement_mode = "caller_attested"
+
     policy_bytes = canonicalize_jcs_strdec(policy)
     spend_bytes = canonicalize_jcs_strdec(proposed_spend)
     policy_hash_keccak = keccak256_hex(policy_bytes)
@@ -505,10 +527,14 @@ def run_agent_spend_policy_cosigner(
         "canonicalization_version": CANONICALIZATION_VERSION,
         "tool": tool_name,
         "verdict": verdict,
+        "custody": "none",
+        "window_enforcement_mode": window_enforcement_mode,
+        "nonce": receipt_nonce,
+        "exp": receipt_exp_unix,
         "policy_hash_keccak256": policy_hash_keccak,
         "spend_hash_keccak256": spend_hash_keccak,
-        "prompt_risk_score": prompt_risk_score,
         "confidential_budget_status": confidential_budget_status,
+        "rule_codes": structured_rule_codes,
         "failure_codes": [f["code"] for f in failure_reasons],
         "evaluation_time": eval_iso,
     }
@@ -531,7 +557,12 @@ def run_agent_spend_policy_cosigner(
     out_data = {
         "verdict": verdict,
         "billing_status": "billed",
+        "custody": "none",
         "custody_notice": NON_CUSTODIAL_DISCLAIMER,
+        "window_enforcement_mode": window_enforcement_mode,
+        "nonce": receipt_nonce,
+        "exp": receipt_exp_unix,
+        "expires_at_utc": receipt_exp_utc,
         "canonicalization_version": CANONICALIZATION_VERSION,
         "attestation_hash_sha256": att_sha,
         "attestation_hash_keccak256": att_keccak,
@@ -539,8 +570,10 @@ def run_agent_spend_policy_cosigner(
         "spend_hash_keccak256": spend_hash_keccak,
         "prompt_risk_score": prompt_risk_score,
         "matched_prompt_risk_rules": matched_injection_rules,
+        "rule_codes": structured_rule_codes,
         "confidential_budget_status": confidential_budget_status,
         "velocity_summary": {
+            "window_enforcement_mode": window_enforcement_mode,
             "window_seconds": window_seconds,
             "prior_window_spend": str(window_spent),
             "projected_window_spend": str(projected_window_spend),
@@ -694,6 +727,7 @@ def run_agent_kya_attestation(
         claim_bitmask = 0
         proof_types: list[str] = []
         verified_proof_digests: list[str] = []
+        proof_verifications: list[dict[str, Any]] = []
         for idx, pr in enumerate(proofs_raw):
             if not isinstance(pr, dict):
                 return _fail(tool_name, f"proofs[{idx}] must be an object.", error_code="invalid_input")
@@ -707,6 +741,7 @@ def run_agent_kya_attestation(
             p_digest = str(pr.get("digest_sha256") or pr.get("uid") or pr.get("commitment_hex") or pr.get("record") or "").strip()
             if not p_digest:
                 return _fail(tool_name, f"proofs[{idx}] requires digest_sha256, uid, commitment_hex, or record.", error_code="invalid_input")
+            ver_tier = "format_commitment_only"
             if ptype == "ed25519_sig":
                 sig_b64 = str(pr.get("signature_b64url") or "").strip()
                 msg_str = str(pr.get("signed_message") or "").strip()
@@ -716,9 +751,18 @@ def run_agent_kya_attestation(
                     issuer_pub_obj.verify(_b64u_decode(sig_b64), msg_str.encode("utf-8"))
                 except Exception:
                     return _fail(tool_name, "BYO ed25519_sig proof failed signature verification.", error_code="invalid_proof_signature")
+                ver_tier = "cryptographic"
             claim_bitmask |= _KYA_CLAIM_BITS[ptype]
             proof_types.append(ptype)
-            verified_proof_digests.append(sha256_hex(f"{ptype}:{p_digest}".encode("utf-8")))
+            digest_hash = sha256_hex(f"{ptype}:{p_digest}".encode("utf-8"))
+            verified_proof_digests.append(digest_hash)
+            proof_verifications.append(
+                {
+                    "type": ptype,
+                    "verification_tier": ver_tier,
+                    "proof_digest_sha256": digest_hash,
+                }
+            )
 
         # Optional caller proof-of-possession signature over canonical issue request
         issuer_sig_b64 = str(payload.get("issuer_signature_b64url") or "").strip()
@@ -732,7 +776,7 @@ def run_agent_kya_attestation(
         issuer_key_id = f"kya-ed25519-{sha256_hex(pub_bytes)[:12]}"
         agent_id_hash = sha256_hex(agent_id.encode("utf-8"))
         expires_at = now_ts + ttl_days * 86_400
-        card_id = f"kya_{secrets.token_hex(10)}"
+        card_id = f"kya_{secrets.token_hex(16)}"
 
         commitment_obj = {
             "card_id": card_id,
@@ -873,6 +917,19 @@ def run_agent_kya_attestation(
         es256_signing_bundle=es256_signing_bundle,
     )
 
+    # Derive per-proof verification tiers for verify/revoke from stored proof_types when not issuing
+    derived_proof_verifications = (
+        proof_verifications
+        if op == "issue_card"
+        else [
+            {
+                "type": str(pt),
+                "verification_tier": "cryptographic" if str(pt) == "ed25519_sig" else "format_commitment_only",
+            }
+            for pt in (card_record.get("proof_types") or [])
+        ]
+    )
+
     out_data = {
         "operation": op,
         "verdict": verdict,
@@ -882,6 +939,7 @@ def run_agent_kya_attestation(
         "card_id": card_id,
         "verify_url": f"{base}/verify?kya_card={card_id}" if card_id else f"{base}/verify",
         "status_endpoint": f"{base}/api/v1/kya/{card_id}" if card_id else "",
+        "proof_verifications": derived_proof_verifications,
         "card_record": card_record,
         "failure_reasons": failure_reasons,
         "attestation_hash_sha256": att_sha,
@@ -1195,6 +1253,8 @@ def run_selective_disclosure_audit_pack(
         "verdict": verdict,
         "billing_status": "billed",
         "compliance_disclaimer": AUDIT_PACK_DISCLAIMER,
+        "regulatory_scope": "technical_recordkeeping_aid_not_legal_advice",
+        "memory_handling_scope": "best_effort_in_process_bytearray_zeroization_non_tee",
         "canonicalization_version": CANONICALIZATION_VERSION,
         "auditor_label": auditor_label,
         "view_key_zeroized": view_key_zeroized,

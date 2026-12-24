@@ -1107,7 +1107,7 @@ def create_app(
             {
                 "status": "ok",
                 "service": "x402-extract-mcp",
-                "version": "2.5.0",
+                "version": "2.5.1",
                 "phase": "4" if len(active_tools) > 8 else ("3" if len(active_tools) > 1 else "1"),
                 "transport": "stateless_http_json",
                 "active_tools": active_tools,
@@ -2423,6 +2423,77 @@ def create_app(
                 status_code=400,
                 headers={"Cache-Control": "no-store"},
             )
+        base, _ = _resolve_request_host_info(request)
+
+        # Permanent live zero-PII showcase Trust Card for visitors, evaluators & Tari RFS reviewers
+        if card_id == "official-mcpmultitool":
+            from datetime import datetime, timezone
+            from swarm.tools_trust_oracle import (
+                CANONICALIZATION_VERSION,
+                canonicalize_jcs_strdec,
+                keccak256_hex,
+                sha256_hex,
+                sign_trust_oracle_receipt,
+            )
+
+            eval_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            showcase_core = {
+                "card_id": "official-mcpmultitool",
+                "org_domain": "mcpmultitool.com",
+                "mcp_namespace": "com.mcpmultitool/mcp",
+                "status": "active",
+                "capabilities": [
+                    "agent_kya_attestation",
+                    "agent_spend_policy_cosigner",
+                    "selective_disclosure_audit_pack",
+                    "ootle_template_privacy_auditor",
+                    "evaluate_agent_deliverable",
+                    "verify_intent_mandate",
+                ],
+                "proof_types": ["ed25519_sig", "dns_txt"],
+                "zero_pii_commitment_only": True,
+            }
+            core_bytes = canonicalize_jcs_strdec(showcase_core)
+            commit_sha = sha256_hex(core_bytes)
+            commit_keccak = keccak256_hex(core_bytes)
+            receipt = sign_trust_oracle_receipt(
+                tool="agent_kya_attestation",
+                verdict="VALID",
+                attestation_hash_sha256=commit_sha,
+                attestation_hash_keccak256=commit_keccak,
+                input_hash_keccak256=commit_keccak,
+                subject_hash_keccak256=commit_keccak,
+                evaluation_time=eval_iso,
+                billing_status="showcase_public",
+                es256_signing_bundle=signing_bundle,
+            )
+            return JSONResponse(
+                {
+                    "card_id": "official-mcpmultitool",
+                    "showcase": True,
+                    "status": "active",
+                    "commitment_sha256": commit_sha,
+                    "commitment_keccak256": commit_keccak,
+                    "canonicalization_version": CANONICALIZATION_VERSION,
+                    "issuer_key_id": signing_bundle[1],
+                    "org_domain": "mcpmultitool.com",
+                    "mcp_namespace": "com.mcpmultitool/mcp",
+                    "claim_bitmask": 3,
+                    "capabilities": showcase_core["capabilities"],
+                    "proof_types": showcase_core["proof_types"],
+                    "proof_verifications": [
+                        {"type": "ed25519_sig", "verification_tier": "cryptographic"},
+                        {"type": "dns_txt", "verification_tier": "format_commitment_only"},
+                    ],
+                    "jwks_url": f"{base}/.well-known/receipt-jwks.json",
+                    "verify_url": f"{base}/verify?kya_card=official-mcpmultitool",
+                    "zero_pii_commitment_only": True,
+                    "evaluation_time": eval_iso,
+                    "receipt": receipt,
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+
         rec = await anyio.to_thread.run_sync(active_ledger.get_kya_attestation, card_id)
         if rec is None:
             return JSONResponse(
@@ -2430,7 +2501,13 @@ def create_app(
                 status_code=404,
                 headers={"Cache-Control": "no-store"},
             )
-        base, _ = _resolve_request_host_info(request)
+        proof_verifications = [
+            {
+                "type": str(pt),
+                "verification_tier": "cryptographic" if str(pt) == "ed25519_sig" else "format_commitment_only",
+            }
+            for pt in (rec.get("proof_types") or [])
+        ]
         return JSONResponse(
             {
                 "card_id": rec["card_id"],
@@ -2441,6 +2518,7 @@ def create_app(
                 "claim_bitmask": rec["claim_bitmask"],
                 "capabilities": rec["capabilities"],
                 "proof_types": rec["proof_types"],
+                "proof_verifications": proof_verifications,
                 "issued_at": rec["issued_at"],
                 "expires_at": rec["expires_at"],
                 "revoked_at": rec["revoked_at"],
@@ -4140,24 +4218,25 @@ def create_app(
         if is_mcp_host:
             active_specs = active_registry.list_active()
             mcp_lines = [
-                f"# mcpmultitool.com — The Deterministic Trust, Verification & Compliance Layer for Autonomous Agents (v2.5.0 · {len(active_specs)} Tools)",
+                f"# mcpmultitool.com — The Deterministic Trust, Verification & Compliance Layer for Autonomous Agents (v2.5.1 · {len(active_specs)} Tools)",
                 "",
-                "> Compliant Confidential A2A Commerce Suite (KYA Attestations, Non-Custodial Spend Policy Co-Signer, Selective-Disclosure Audit Packs, Static Tari Ootle Privacy Auditor), ERC-8183 Escrow Evaluator, AP2 Intent Oracle, Zero-Retention Privacy Cleanroom (EU AI Act Art. 12), and Anti-RE Shield over stateless Streamable HTTP MCP and REST.",
+                "> Compliant Confidential A2A Commerce Suite (KYA Attestations, Non-Custodial Spend Policy Co-Signer for $1-$500+ agent payouts, Selective-Disclosure Audit Packs as technical recordkeeping aids, Static Tari Ootle Privacy Auditor), ERC-8183 Escrow Evaluator, AP2 Intent Oracle, Zero-Retention Privacy Cleanroom, and Anti-RE Shield over stateless Streamable HTTP MCP and REST.",
                 "",
                 "## Flagship Pillars",
-                f"1. **Compliant Confidential A2A Loop (WHO -> SPEND -> AUDIT -> BUILD)**: `POST {base}/api/v1/agent_kya_attestation` ($0.100 / 10 cr), `POST {base}/api/v1/agent_spend_policy_cosigner` ($0.050 / 5 cr), `POST {base}/api/v1/selective_disclosure_audit_pack` ($2.00 / 200 cr, RAM-only Ootle View-Key support), and `POST {base}/api/v1/ootle_template_privacy_auditor` ($0.250 / 25 cr, static-first Rust/WASM linter).",
+                f"1. **Compliant Confidential A2A Loop (WHO -> SPEND -> AUDIT -> BUILD)**: `POST {base}/api/v1/agent_kya_attestation` ($0.100 / 10 cr), `POST {base}/api/v1/agent_spend_policy_cosigner` ($0.050 / 5 cr, non-custodial advisory oracle for $1-$500+ payouts & procurement), `POST {base}/api/v1/selective_disclosure_audit_pack` ($2.00 / 200 cr, RAM-only best-effort bytearray zeroization, non-TEE), and `POST {base}/api/v1/ootle_template_privacy_auditor` ($0.250 / 25 cr, static-first zero-RCE Rust/WASM linter).",
                 f"2. **A2A Escrow Evaluator & Intent Oracle**: `POST {base}/api/v1/evaluate_agent_deliverable` ($0.050 / 5 cr) and `POST {base}/api/v1/verify_intent_mandate` ($0.025 / 3 cr) with `jcs-rfc8785-v1-strdec` canonicalization, SHA-256 + Keccak-256 hashes, and issuer-pinned off-chain ES256 + Ed25519 receipts.",
                 f"3. **Zero-Retention Compliance Cleanroom & Anti-RE Shield**: 6 deterministic PII/PHI/Secrets/Finance/Contract tools ($0.010 / 1 cr, 10/day keyless sandbox), `{base}/shield` CI gate, and static client-side receipt verifier at `{base}/verify`.",
                 "",
                 "## Endpoints & Discovery",
                 f"- Streamable HTTP MCP (`com.mcpmultitool/mcp`): {base}{active_x402.mcp_path}",
                 f"- REST Tool Index: {base}/api/v1",
+                f"- Live Showcase KYA Trust Card: {base}/api/v1/kya/official-mcpmultitool",
                 f"- KYA Revocation Status Lookup: {base}/api/v1/kya/{{card_id}}",
                 f"- Client-Side Receipt Verifier: {base}/verify",
                 f"- Receipt JWKS (EC P-256 ES256 + OKP Ed25519): {base}/.well-known/receipt-jwks.json",
                 f"- MCP Registry Domain Verification: {base}/.well-known/mcp-registry-auth",
                 f"- OpenAPI 3.1: {base}/openapi.json",
-                f"- Billing Plans ($19/mo Starter 5k cr, $79/mo Team 25k cr, $349/mo Agency 125k cr): {base}/api/v1/billing/plans",
+                f"- Billing Plans ($19/mo Starter 5k cr = 25 Audit Packs vs $20 for 10 on x402 — save 62%; $79/mo Team 25k cr; $349/mo Agency 125k cr): {base}/api/v1/billing/plans",
                 "- Sister x402 Bazaar Clearinghouse: https://ai-agentz.com",
                 "",
             ]
