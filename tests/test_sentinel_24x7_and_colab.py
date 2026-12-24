@@ -427,3 +427,54 @@ def test_sentinel_filters_x402station_uptime_probe_quotes() -> None:
     assert summary["quotes_402_by_ua"] == {}
     assert summary["quotes_402_by_uri"] == {}
 
+
+def test_sentinel_filters_paidbybots_and_x402apis_probes_but_keeps_real_buyers() -> None:
+    from swarm.sentinel_24x7 import _is_synthetic_or_unpaid_scanner_ua
+
+    assert _is_synthetic_or_unpaid_scanner_ua("PaidByBotsProbe/1.0 (+https://paidbybots.com/contact)") is True
+    assert _is_synthetic_or_unpaid_scanner_ua("x402apis-probe/0.1 (+https://x402apis.com)") is True
+    assert _is_synthetic_or_unpaid_scanner_ua("python-requests/2.32.3") is False
+
+
+def test_repair_agent_auto_triages_unpaid_root_404_burst_but_escalates_api_404_burst(tmp_path: Path) -> None:
+    import time
+    from swarm.repair_agent import AutonomousRepairAgent
+
+    def _health_mock(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(404)
+
+    agent = AutonomousRepairAgent(db_path=tmp_path / "ledger.db")
+    with httpx.Client(transport=httpx.MockTransport(_health_mock)) as client:
+        # 45x unpaid GET /:404 root web scanner burst -> L1 auto-triage
+        dec_root = agent._handle_caddy_error(
+            fingerprint="caddy_http_error:GET /:404",
+            evidence="Caddy access log recorded 45 response(s) with HTTP 404 on `GET /` (paid_attempt=False, sample User-Agent='Mozilla/5.0').",
+            repair_history={},
+            client=client,
+            now=int(time.time()),
+        )
+        assert dec_root.auto_fixed is True
+        assert dec_root.escalation_level == "NONE"
+        assert dec_root.tier == "L1_AUTO"
+
+        # 45x unpaid POST /api/v1/*:404 API burst -> STILL escalates to L3_ANTIGRAVITY
+        dec_api = agent._handle_caddy_error(
+            fingerprint="caddy_http_error:POST /api/v1/*:404",
+            evidence="Caddy access log recorded 45 response(s) with HTTP 404 on `POST /api/v1/*` (paid_attempt=False, sample User-Agent='python-requests/2.32.3').",
+            repair_history={},
+            client=client,
+            now=int(time.time()),
+        )
+        assert dec_api.auto_fixed is False
+        assert dec_api.escalation_level == "L3_ANTIGRAVITY"
+
+
+def test_sentinel_gha_heartbeat_uses_6h_stale_threshold(tmp_path: Path) -> None:
+    from swarm.sentinel_24x7 import DEFAULT_COLAB_STALE_SECONDS, DEFAULT_GHA_STALE_SECONDS
+
+    assert DEFAULT_GHA_STALE_SECONDS == 21_600
+    assert DEFAULT_COLAB_STALE_SECONDS == 2_700
+
+

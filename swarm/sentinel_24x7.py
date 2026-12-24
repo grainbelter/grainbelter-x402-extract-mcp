@@ -65,6 +65,7 @@ DEFAULT_ALERT_COOLDOWN_SECONDS = 14_400  # 4h dedup cooldown per fingerprint
 DEFAULT_MARKETPLACE_AUDIT_INTERVAL_SECONDS = 1_800  # 30m marketplace catalog check
 DEFAULT_SLOW_REQUEST_SECONDS = 20.0
 DEFAULT_COLAB_STALE_SECONDS = 2_700  # 45m stale threshold once Colab sentinel connects
+DEFAULT_GHA_STALE_SECONDS = 21_600  # 6h stale threshold for GitHub Actions free-tier cron jitter
 MAX_RETAINED_EVENTS = 200
 
 _MONITORED_PATH_PREFIXES = (
@@ -120,6 +121,8 @@ _SYNTHETIC_UA_TOKENS = (
     "agents-trust-probe",
     "toolassay",
     "api-hub-observer",
+    "paidbybotsprobe",
+    "x402apis-probe",
 )
 
 # Self-declared unpaid bots, uptime monitors, crawlers, and directory indexers.
@@ -1002,25 +1005,37 @@ class Sentinel24x7:
         prev_state["known_unmet_hits"] = known_unmet
 
         # ------------------------------------------------------------------
-        # 5. External 24/7 Google Colab Heartbeat Freshness Check
+        # 5. External 24/7 Sentinel Heartbeat Freshness Check (Colab or GitHub Actions)
         # ------------------------------------------------------------------
         current_queue = self.queue_store.load()
         colab_hb = current_queue.get("colab_heartbeat")
         if isinstance(colab_hb, dict) and colab_hb.get("last_seen_at"):
             age_s = ts - int(colab_hb["last_seen_at"])
-            if age_s > DEFAULT_COLAB_STALE_SECONDS:
+            rt_tier = str(colab_hb.get("runtime_tier") or "").strip().lower()
+            is_gha = rt_tier == "github-actions"
+            stale_limit = DEFAULT_GHA_STALE_SECONDS if is_gha else DEFAULT_COLAB_STALE_SECONDS
+            if age_s > stale_limit:
                 findings.append(
                     SentinelEvent(
                         fingerprint="colab_24x7_heartbeat_stale",
                         kind="ISSUE",
                         severity="MEDIUM",
                         source="vps_sentinel",
-                        title=f"External 24/7 Colab Sentinel Heartbeat Stale ({age_s // 60}m since last check-in)",
-                        evidence=(
-                            f"Last Colab sentinel check-in was {age_s // 60} minutes ago "
-                            f"(tier={colab_hb.get('runtime_tier')}). Google Colab recycles VMs after ~24h."
+                        title=(
+                            f"External 24/7 GitHub Actions Sentinel Heartbeat Stale ({age_s // 60}m since last check-in)"
+                            if is_gha
+                            else f"External 24/7 Colab Sentinel Heartbeat Stale ({age_s // 60}m since last check-in)"
                         ),
-                        recommended_action="Re-run `colab/x402_24x7_colab_sentinel.ipynb` (1 click in Colab) to resume external black-box & GPU market monitoring.",
+                        evidence=(
+                            f"Last GitHub Actions sentinel check-in was {age_s // 60} minutes ago (tier=github-actions, threshold={stale_limit // 60}m)."
+                            if is_gha
+                            else f"Last Colab sentinel check-in was {age_s // 60} minutes ago (tier={colab_hb.get('runtime_tier')}). Google Colab recycles VMs after ~24h."
+                        ),
+                        recommended_action=(
+                            "Inspect GitHub Actions workflow `.github/workflows/external-sentinel.yml` runs or trigger a manual `workflow_dispatch`."
+                            if is_gha
+                            else "Re-run `colab/x402_24x7_colab_sentinel.ipynb` (1 click in Colab) to resume external black-box & GPU market monitoring."
+                        ),
                         created_at=ts,
                     )
                 )
