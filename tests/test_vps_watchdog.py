@@ -214,3 +214,68 @@ def test_watchdog_systemd_units_are_valid() -> None:
     tmr_parser.read_string(tmr_path.read_text(encoding="utf-8"))
     assert tmr_parser["Timer"]["OnUnitActiveSec"] == "2min"
     assert tmr_parser["Timer"]["Persistent"] == "true"
+    assert "/etc/agy-bridge.env" in svc_parser["Service"]["InaccessiblePaths"]
+
+
+def test_watchdog_dual_domain_bridge_auto_heal_and_disk_vacuum(tmp_path: Path) -> None:
+    state_path = tmp_path / "watchdog_dual.json"
+    posted: list[tuple[str, Any]] = []
+    restarted: list[str] = []
+    disk_state = {"pct": 89.0, "vacuumed": 0}
+
+    routes: dict[str, tuple[int, Any]] = {
+        "http://127.0.0.1:11434/api/tags": (200, {"models": []}),
+        "http://127.0.0.1:8000/health": (200, {"status": "ok"}),
+        "https://ai-agentz.com/health": (200, {"status": "ok"}),
+        "http://127.0.0.1:8005/health": (503, "bridge_down"),
+        "https://mcpmultitool.com/bridge/health": (502, "bad_gateway"),
+    }
+    cfg = WatchdogConfig(
+        state_path=state_path,
+        public_base_url="https://ai-agentz.com",
+        bridge_local_health_url="http://127.0.0.1:8005/health",
+        bridge_public_base_url="https://mcpmultitool.com",
+        bridge_data_dir=tmp_path / "bridge_data",
+        pay_to_address="",
+        consecutive_strikes=2,
+        check_bridge=True,
+    )
+
+    def fake_vacuum() -> tuple[bool, str]:
+        disk_state["vacuumed"] += 1
+        disk_state["pct"] = 45.0
+        return True, "freed 200M"
+
+    with _make_mock_client(routes, posted) as client:
+        # Strike 1: bridge down -> disk auto-vacuums from 89% to 45% immediately, bridge not restarted yet, caddy strikes=0
+        s1 = run_watchdog_cycle(
+            cfg,
+            auto_heal=True,
+            now=4_000_000,
+            http_client=client,
+            restarter=lambda u: (restarted.append(u) or True, "restarted"),
+            disk_pct_reader=lambda _p: disk_state["pct"],
+            mem_mb_reader=lambda: 2048,
+            disk_vacuumer=fake_vacuum,
+        )
+        assert disk_state["vacuumed"] == 1
+        assert s1["resources"]["disk_used_pct"] == 45.0
+        assert s1["warnings"] == []
+        assert s1["consecutive_failures"]["agy-bridge-mcp.service"] == 1
+        assert s1["consecutive_failures"]["caddy.service"] == 0
+        assert restarted == []
+
+        # Strike 2: restarts ONLY agy-bridge-mcp.service (NOT caddy.service or x402-extract-mcp.service)
+        s2 = run_watchdog_cycle(
+            cfg,
+            auto_heal=True,
+            now=4_000_120,
+            http_client=client,
+            restarter=lambda u: (restarted.append(u) or True, "restarted"),
+            disk_pct_reader=lambda _p: disk_state["pct"],
+            mem_mb_reader=lambda: 2048,
+            disk_vacuumer=fake_vacuum,
+        )
+        assert restarted == ["agy-bridge-mcp.service"]
+        assert s2["probes"]["bridge_local"]["ok"] is False
+        assert s2["probes"]["mcp_local"]["ok"] is True

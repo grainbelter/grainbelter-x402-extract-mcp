@@ -260,6 +260,98 @@ def run_external_e2e_probe(
             http.close()
 
 
+def run_bridge_e2e_probe(
+    bridge_base_url: str,
+    *,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Run an external black-box E2E health, OAuth 2.1 discovery & zero-301 auth probe against mcpmultitool.com."""
+    base = bridge_base_url.rstrip("/")
+    owns = client is None
+    http = client or httpx.Client(timeout=15.0, follow_redirects=False)
+    failures: list[str] = []
+    t0 = time.perf_counter()
+    journal_mode = "unknown"
+
+    try:
+        # 1. /bridge/health check
+        try:
+            rh = http.get(f"{base}/bridge/health", headers=UA_HEADER)
+            if rh.status_code != 200:
+                failures.append(f"bridge_health_http_{rh.status_code}")
+            else:
+                hj = rh.json()
+                journal_mode = str(hj.get("journal_mode") or "unknown")
+                if hj.get("status") != "ok" or hj.get("service") != "agy-bridge-mcp":
+                    failures.append("bridge_health_invalid_payload")
+                if journal_mode.lower() != "wal":
+                    failures.append(f"bridge_journal_mode_{journal_mode}")
+        except Exception as exc:
+            failures.append(f"bridge_health_unreachable:{type(exc).__name__}")
+
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+
+        # 2. RFC 8414 OAuth Authorization Server metadata
+        try:
+            r_as = http.get(f"{base}/.well-known/oauth-authorization-server", headers=UA_HEADER)
+            if r_as.status_code != 200:
+                failures.append(f"bridge_oauth_as_http_{r_as.status_code}")
+            else:
+                as_json = r_as.json()
+                if not as_json.get("authorization_endpoint") or not as_json.get("token_endpoint"):
+                    failures.append("bridge_oauth_as_missing_endpoints")
+        except Exception as exc:
+            failures.append(f"bridge_oauth_as_err:{type(exc).__name__}")
+
+        # 3. RFC 9728 OAuth Protected Resource metadata
+        try:
+            r_pr = http.get(
+                f"{base}/.well-known/oauth-protected-resource/bridge/mcp", headers=UA_HEADER
+            )
+            if r_pr.status_code != 200:
+                failures.append(f"bridge_oauth_pr_http_{r_pr.status_code}")
+            else:
+                pr_json = r_pr.json()
+                if not pr_json.get("authorization_servers"):
+                    failures.append("bridge_oauth_pr_missing_auth_servers")
+        except Exception as exc:
+            failures.append(f"bridge_oauth_pr_err:{type(exc).__name__}")
+
+        # 4. Unauthenticated POST /bridge/mcp/ & /bridge/mcp must return 401 (NEVER 200 or 301 redirect!)
+        mcp_probe_body = {"jsonrpc": "2.0", "id": "sentinel-auth-check", "method": "tools/list", "params": {}}
+        for suffix, label in (("/bridge/mcp/", "slash"), ("/bridge/mcp", "noslash")):
+            try:
+                r_mcp = http.post(
+                    f"{base}{suffix}",
+                    headers={
+                        **UA_HEADER,
+                        "Accept": "application/json, text/event-stream",
+                        "Content-Type": "application/json",
+                    },
+                    json=mcp_probe_body,
+                    follow_redirects=False,
+                )
+                if r_mcp.status_code != 401:
+                    failures.append(f"bridge_mcp_{label}_expected_401_got_{r_mcp.status_code}")
+                else:
+                    www_auth = (r_mcp.headers.get("www-authenticate") or "").lower()
+                    if "bearer" not in www_auth:
+                        failures.append(f"bridge_mcp_{label}_missing_www_authenticate")
+            except Exception as exc:
+                failures.append(f"bridge_mcp_{label}_err:{type(exc).__name__}")
+
+        return {
+            "ok": len(failures) == 0,
+            "failures": failures,
+            "latency_ms": latency_ms,
+            "journal_mode": journal_mode,
+            "bridge_base_url": base,
+        }
+    finally:
+        if owns:
+            http.close()
+
+
 def scan_external_bazaars_and_opportunities(
     base_url: str,
     *,
@@ -441,6 +533,7 @@ def run_sentinel_cycle(
     *,
     base_url: str,
     operator_token: str,
+    bridge_base_url: str = "",
     run_market_scan: bool = False,
     checks_completed: int = 1,
     runtime_tier: str | None = None,
@@ -448,8 +541,9 @@ def run_sentinel_cycle(
     buffered_events: list[dict[str, Any]] | None = None,
     client: httpx.Client | None = None,
 ) -> dict[str, Any]:
-    """Execute 1 Colab check cycle and push `{heartbeat, events}` to `/api/operator/sentinel/ingest`."""
+    """Execute 1 external check cycle across ai-agentz.com (+ optional mcpmultitool.com) and push `{heartbeat, events}` to `/api/operator/sentinel/ingest`."""
     base = base_url.rstrip("/")
+    bridge_base = bridge_base_url.strip().rstrip("/")
     owns = client is None
     http = client or httpx.Client(timeout=20.0, follow_redirects=True)
     tier = runtime_tier or detect_colab_runtime_tier()
@@ -457,6 +551,9 @@ def run_sentinel_cycle(
 
     try:
         probe = run_external_e2e_probe(base, client=http)
+        bridge_probe: dict[str, Any] | None = (
+            run_bridge_e2e_probe(bridge_base, client=http) if bridge_base else None
+        )
         events: list[dict[str, Any]] = list(buffered_events or [])
 
         if not probe["ok"]:
@@ -466,9 +563,22 @@ def run_sentinel_cycle(
                     "kind": "PROBLEM",
                     "severity": "CRITICAL",
                     "source": "colab_24x7",
-                    "title": f"External Colab Black-Box E2E Probe Failed ({', '.join(probe['failures'][:3])})",
-                    "evidence": f"From Google Cloud ({tier}), E2E checks failed: {probe['failures']} (latency={probe['latency_ms']}ms).",
+                    "title": f"External Black-Box E2E Probe Failed on ai-agentz.com ({', '.join(probe['failures'][:3])})",
+                    "evidence": f"From external runner ({tier}), ai-agentz.com E2E checks failed: {probe['failures']} (latency={probe['latency_ms']}ms).",
                     "recommended_action": "Inspect Caddy, x402-extract-mcp.service, TLS, and public routes on https://ai-agentz.com.",
+                }
+            )
+
+        if bridge_probe is not None and not bridge_probe["ok"]:
+            events.append(
+                {
+                    "fingerprint": f"bridge_external_probe_failed:{','.join(sorted(bridge_probe['failures']))[:80]}",
+                    "kind": "PROBLEM",
+                    "severity": "CRITICAL",
+                    "source": "colab_24x7",
+                    "title": f"External Black-Box E2E Probe Failed on mcpmultitool.com ({', '.join(bridge_probe['failures'][:3])})",
+                    "evidence": f"From external runner ({tier}), mcpmultitool.com checks failed: {bridge_probe['failures']} (latency={bridge_probe['latency_ms']}ms).",
+                    "recommended_action": "Restart agy-bridge-mcp.service, validate Caddyfile & reload Caddy on mcpmultitool.com.",
                 }
             )
 
@@ -487,15 +597,22 @@ def run_sentinel_cycle(
             payai_count = market_info["payai_our_count"]
             events.extend(market_info["events"])
 
+        bridge_ok_overall = True if bridge_probe is None else bool(bridge_probe["ok"])
+        notes = f"facilitator_mode={probe['facilitator_mode']}"
+        if bridge_probe is not None:
+            notes += f"; bridge_ok={bridge_probe['ok']}; bridge_ms={bridge_probe['latency_ms']}"
+
         heartbeat = {
             "runtime_tier": tier,
             "ollama_model": model or "none",
-            "external_e2e_ok": probe["ok"],
+            "external_e2e_ok": bool(probe["ok"] and bridge_ok_overall),
             "external_latency_ms": probe["latency_ms"],
+            "bridge_e2e_ok": bridge_ok_overall,
+            "bridge_latency_ms": bridge_probe["latency_ms"] if bridge_probe is not None else None,
             "cdp_indexed_count": cdp_count,
             "payai_indexed_count": payai_count,
             "checks_completed": checks_completed,
-            "notes": f"facilitator_mode={probe['facilitator_mode']}",
+            "notes": notes,
         }
 
         ingest_result: dict[str, Any] | None = None
@@ -519,6 +636,7 @@ def run_sentinel_cycle(
         return {
             "timestamp_utc": dt.datetime.now(tz=dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
             "probe": probe,
+            "bridge_probe": bridge_probe,
             "market_scan": market_info,
             "heartbeat": heartbeat,
             "ingest_ok": ingest_ok,
@@ -530,8 +648,10 @@ def run_sentinel_cycle(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="24/7 External Sentinel (GitHub Actions / Google Colab) for x402-extract-mcp")
+    parser = argparse.ArgumentParser(description="24/7 External Sentinel (GitHub Actions / Google Colab) for ai-agentz.com & mcpmultitool.com")
     parser.add_argument("--base-url", default=os.getenv("PUBLIC_BASE_URL", "https://ai-agentz.com"))
+    parser.add_argument("--bridge-url", default=os.getenv("BRIDGE_PUBLIC_BASE_URL", "https://mcpmultitool.com"))
+    parser.add_argument("--skip-bridge", action="store_true", help="Skip external black-box probe of mcpmultitool.com")
     parser.add_argument("--token", default=os.getenv("X402_OPERATOR_TOKEN", os.getenv("METRICS_AUTH_TOKEN", "")))
     parser.add_argument("--interval-seconds", type=int, default=300, help="E2E probe interval (default: 300s = 5m)")
     parser.add_argument(
@@ -552,29 +672,39 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--once", action="store_true", help="Run a single E2E + optional market scan cycle and exit")
     args = parser.parse_args(argv)
 
+    bridge_target = "" if args.skip_bridge else args.bridge_url
+
     if args.once:
         out = run_sentinel_cycle(
             base_url=args.base_url,
             operator_token=args.token,
+            bridge_base_url=bridge_target,
             run_market_scan=not args.skip_market_scan,
             checks_completed=max(1, int(args.checks_completed)),
             runtime_tier=(args.runtime_tier or None),
         )
-        if not out["probe"]["ok"]:
-            msg = (
-                f"[x402 CRITICAL] {args.base_url} failed external probe "
-                f"({out['heartbeat']['runtime_tier']}): {out['probe']['failures']}"
-            )
+        bridge_ok = True if out["bridge_probe"] is None else bool(out["bridge_probe"]["ok"])
+        if not out["probe"]["ok"] or not bridge_ok:
+            bad_parts: list[str] = []
+            if not out["probe"]["ok"]:
+                bad_parts.append(f"{args.base_url}: {out['probe']['failures']}")
+            if not bridge_ok and out["bridge_probe"] is not None:
+                bad_parts.append(f"{bridge_target}: {out['bridge_probe']['failures']}")
+            msg = f"[x402 CRITICAL] External probe failed ({out['heartbeat']['runtime_tier']}): " + " | ".join(bad_parts)
             send_out_of_band_alert(msg, webhook_url=args.webhook_url, ntfy_topic=args.ntfy_topic)
         print(json.dumps(out, indent=2, sort_keys=True))
         ingest_required_ok = (not args.token.strip()) or bool(out.get("ingest_ok"))
-        return 0 if (out["probe"]["ok"] and ingest_required_ok) else 1
+        return 0 if (out["probe"]["ok"] and bridge_ok and ingest_required_ok) else 1
 
     cycle = 0
     consecutive_unreachable = 0
     buffered_outage_events: list[dict[str, Any]] = []
 
-    print(f"[x402 Colab 24/7 Sentinel] Monitoring {args.base_url} every {args.interval_seconds}s...")
+    print(
+        f"[x402 24/7 Sentinel] Monitoring {args.base_url}"
+        + (f" + {bridge_target}" if bridge_target else "")
+        + f" every {args.interval_seconds}s..."
+    )
     while True:
         cycle += 1
         do_market = (cycle == 1) or (cycle % max(1, args.market_scan_every) == 0)
@@ -582,6 +712,7 @@ def main(argv: list[str] | None = None) -> int:
             out = run_sentinel_cycle(
                 base_url=args.base_url,
                 operator_token=args.token,
+                bridge_base_url=bridge_target,
                 run_market_scan=do_market,
                 checks_completed=cycle,
                 buffered_events=buffered_outage_events,
@@ -589,12 +720,13 @@ def main(argv: list[str] | None = None) -> int:
             if out["ingest_ok"]:
                 buffered_outage_events.clear()
 
-            if not out["probe"]["ok"]:
+            bridge_ok = True if out["bridge_probe"] is None else bool(out["bridge_probe"]["ok"])
+            if not out["probe"]["ok"] or not bridge_ok:
                 consecutive_unreachable += 1
                 if consecutive_unreachable == 2:
                     msg = (
-                        f"[x402 CRITICAL] {args.base_url} failed 2 consecutive external Colab probes: "
-                        f"{out['probe']['failures']}"
+                        f"[x402 CRITICAL] External sentinel failed 2 consecutive probes: "
+                        f"ai-agentz={out['probe']['failures']} bridge={(out['bridge_probe'] or {}).get('failures', [])}"
                     )
                     send_out_of_band_alert(msg, webhook_url=args.webhook_url, ntfy_topic=args.ntfy_topic)
                     buffered_outage_events.append(
@@ -603,7 +735,7 @@ def main(argv: list[str] | None = None) -> int:
                             "kind": "PROBLEM",
                             "severity": "CRITICAL",
                             "source": "colab_24x7",
-                            "title": "External Colab Sentinel Detected Multi-Cycle Outage Window",
+                            "title": "External Sentinel Detected Multi-Cycle Outage Window",
                             "evidence": msg,
                             "recommended_action": "Review systemd / Caddy / VPS network logs around outage timestamp.",
                         }
@@ -617,7 +749,8 @@ def main(argv: list[str] | None = None) -> int:
                 mkt_str = f" | CDP={ms['cdp_our_count']}/52 PayAI={ms['payai_our_count']}/26"
             print(
                 f"[{out['timestamp_utc']}] cycle={cycle} e2e_ok={out['probe']['ok']} "
-                f"latency={out['probe']['latency_ms']}ms ingest={out['ingest_ok']}{mkt_str}",
+                f"bridge_ok={bridge_ok} latency={out['probe']['latency_ms']}ms "
+                f"ingest={out['ingest_ok']}{mkt_str}",
                 flush=True,
             )
         except Exception as exc:

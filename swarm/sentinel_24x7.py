@@ -35,6 +35,10 @@ import hashlib
 import json
 import os
 import pwd
+import shutil
+import socket
+import sqlite3
+import ssl
 import subprocess
 import sys
 import time
@@ -43,6 +47,7 @@ from dataclasses import dataclass, field
 from html import escape as _esc
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 import httpx
 from dotenv import load_dotenv
@@ -66,6 +71,8 @@ DEFAULT_MARKETPLACE_AUDIT_INTERVAL_SECONDS = 1_800  # 30m marketplace catalog ch
 DEFAULT_SLOW_REQUEST_SECONDS = 20.0
 DEFAULT_COLAB_STALE_SECONDS = 2_700  # 45m stale threshold once Colab sentinel connects
 DEFAULT_GHA_STALE_SECONDS = 21_600  # 6h stale threshold for GitHub Actions free-tier cron jitter
+DEFAULT_DISK_WARN_PCT = 80.0
+DEFAULT_TLS_WARN_DAYS = 14
 MAX_RETAINED_EVENTS = 200
 
 _MONITORED_PATH_PREFIXES = (
@@ -82,6 +89,27 @@ _MONITORED_PATH_PREFIXES = (
     "/llms.txt",
     "/agents.json",
     "/health",
+)
+
+_BRIDGE_MONITORED_PATH_PREFIXES = (
+    "/bridge/mcp",
+    "/bridge/health",
+    "/.well-known/oauth-",
+    "/authorize",
+    "/oauth/",
+    "/token",
+    "/register",
+    "/revoke",
+    "/health",
+)
+
+_CRITICAL_SYSTEMD_UNITS = (
+    "x402-extract-mcp.service",
+    "agy-bridge-mcp.service",
+    "caddy.service",
+    "ollama.service",
+    "x402-watchdog.timer",
+    "x402-sentinel.timer",
 )
 
 _SYNTHETIC_UA_TOKENS = (
@@ -504,8 +532,9 @@ def analyze_caddy_json_logs(
     *,
     slow_threshold_seconds: float = DEFAULT_SLOW_REQUEST_SECONDS,
 ) -> dict[str, Any]:
-    """Extract empirical error clusters, latency spikes, and conversion funnel metrics from Caddy JSON logs."""
+    """Extract empirical error clusters, latency spikes, and conversion funnel metrics from Caddy JSON logs across both ai-agentz.com and mcpmultitool.com."""
     monitored_requests = 0
+    bridge_requests = 0
     quotes_402_by_ua: dict[str, int] = {}
     quotes_402_by_uri: dict[str, int] = {}
     paid_attempts = 0
@@ -526,8 +555,16 @@ def analyze_caddy_json_logs(
             continue
         raw_uri = str(req.get("uri") or "")
         path = raw_uri.split("?", 1)[0]
-        if not (path == "/" or path.startswith(_MONITORED_PATH_PREFIXES)):
-            continue
+        host = str(req.get("host") or "").strip().lower().split(":")[0]
+        is_bridge_host = host == "mcpmultitool.com" or path.startswith("/bridge/")
+
+        if is_bridge_host:
+            if not path.startswith(_BRIDGE_MONITORED_PATH_PREFIXES):
+                continue
+            bridge_requests += 1
+        else:
+            if not (path == "/" or path.startswith(_MONITORED_PATH_PREFIXES)):
+                continue
 
         monitored_requests += 1
         method = str(req.get("method") or "GET").upper()
@@ -538,7 +575,7 @@ def analyze_caddy_json_logs(
         ua = str(ua_list[0] if isinstance(ua_list, list) and ua_list else (ua_list or "unknown"))[:120]
         is_synthetic = _is_synthetic_or_unpaid_scanner_ua(ua)
 
-        has_payment_sig = bool(
+        has_payment_sig = (not is_bridge_host) and bool(
             hdrs.get("Payment-Signature")
             or hdrs.get("payment-signature")
             or hdrs.get("X-Payment")
@@ -559,13 +596,14 @@ def analyze_caddy_json_logs(
             if status == 200:
                 settled_200_paid += 1
 
-        if status == 402 and not is_synthetic:
+        if not is_bridge_host and status == 402 and not is_synthetic:
             quotes_402_by_ua[ua] = quotes_402_by_ua.get(ua, 0) + 1
             quotes_402_by_uri[path] = quotes_402_by_uri.get(path, 0) + 1
 
         if duration >= slow_threshold_seconds:
             slow_requests.append(
                 {
+                    "host": host or "ai-agentz.com",
                     "method": method,
                     "path": path,
                     "status": status,
@@ -574,24 +612,48 @@ def analyze_caddy_json_logs(
                 }
             )
 
-        # Benign expected statuses:
+        # Benign expected statuses across both domains:
         # - 200, 201, 204, 304
         # - 402 (x402 quote challenge)
         # - 405 on GET /mcp (Streamable HTTP stateless SSE probe per MCP spec)
         # - 422 on paid deterministic rejection (zero-debit-on-failure working as designed)
         # - 401 on API-key-gated billing endpoints (/api/v1/billing/usage, /api/v1/billing/portal)
-        is_expected = (
-            status in (200, 201, 204, 304, 402, 422)
-            or (status == 405 and path.rstrip("/") == "/mcp" and method == "GET")
-            or (status == 404 and method == "GET" and "/.well-known/oauth-" in path)
-            or (status == 401 and path.rstrip("/") in ("/api/v1/billing/usage", "/api/v1/billing/portal"))
-        )
+        # - On mcpmultitool.com:
+        #   - 302/303 on /authorize or /oauth/* (OAuth 2.1 redirect flow)
+        #   - 401 on /bridge/mcp* (expected OAuth/Bearer discovery challenge for unauthenticated probes)
+        #   - 405 on GET/HEAD /bridge/mcp* (Streamable HTTP stateless probe)
+        if is_bridge_host:
+            is_expected = (
+                status in (200, 201, 204, 304)
+                or (status in (302, 303) and (path.startswith("/authorize") or path.startswith("/oauth/")))
+                or (status == 401 and path.startswith("/bridge/mcp"))
+                or (status == 405 and path.startswith("/bridge/mcp") and method in ("GET", "HEAD"))
+            )
+        else:
+            is_expected = (
+                status in (200, 201, 204, 304, 402, 422)
+                or (status == 405 and path.rstrip("/") == "/mcp" and method == "GET")
+                or (status == 404 and method == "GET" and "/.well-known/oauth-" in path)
+                or (status == 401 and path.rstrip("/") in ("/api/v1/billing/usage", "/api/v1/billing/portal"))
+            )
         if not is_expected and status >= 400:
             norm_path = "/api/v1/*" if path.startswith("/api/v1/") else path
-            key = (f"{method} {norm_path}", status)
+            route_label = (
+                f"mcpmultitool.com:{method} {norm_path}"
+                if is_bridge_host
+                else f"{method} {norm_path}"
+            )
+            key = (route_label, status)
             bucket = error_buckets.setdefault(
                 key,
-                {"route": key[0], "status": status, "count": 0, "sample_ua": ua, "paid_attempt": False},
+                {
+                    "route": key[0],
+                    "host": host or ("mcpmultitool.com" if is_bridge_host else "ai-agentz.com"),
+                    "status": status,
+                    "count": 0,
+                    "sample_ua": ua,
+                    "paid_attempt": False,
+                },
             )
             bucket["count"] += 1
             if has_payment_sig:
@@ -599,6 +661,7 @@ def analyze_caddy_json_logs(
 
     return {
         "monitored_requests": monitored_requests,
+        "bridge_requests": bridge_requests,
         "external_402_quotes": sum(quotes_402_by_ua.values()),
         "quotes_402_by_ua": quotes_402_by_ua,
         "quotes_402_by_uri": quotes_402_by_uri,
@@ -634,8 +697,96 @@ def _default_caddy_log_fetcher(window_minutes: int = 12) -> list[str]:
     return []
 
 
+def _check_tls_cert_days_remaining(hostname: str, *, port: int = 443, timeout: float = 5.0) -> int | None:
+    """Return remaining validity days for a live HTTPS certificate, or None if unreachable."""
+    host = (hostname or "").strip()
+    if not host or host in ("localhost", "127.0.0.1", "::1"):
+        return None
+    ctx = ssl.create_default_context()
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host) as ssock:
+                cert = ssock.getpeercert()
+        not_after = cert.get("notAfter") if isinstance(cert, dict) else None
+        if not not_after:
+            return None
+        expiry_dt = dt.datetime.strptime(str(not_after), "%b %d %H:%M:%S %Y %Z").replace(
+            tzinfo=dt.timezone.utc
+        )
+        delta = expiry_dt - dt.datetime.now(tz=dt.timezone.utc)
+        return int(delta.total_seconds() // 86400)
+    except Exception:
+        return None
+
+
+def _check_systemd_unit_active(unit_name: str) -> tuple[bool, str]:
+    try:
+        res = subprocess.run(
+            ["systemctl", "is-active", unit_name],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        state = (res.stdout or res.stderr or "").strip() or f"rc={res.returncode}"
+        return (res.returncode == 0 and state == "active"), state
+    except Exception as exc:
+        return False, f"err:{type(exc).__name__}"
+
+
+def _inspect_bridge_db_health(bridge_db_path: Path, *, now: int) -> dict[str, Any]:
+    """Read-only health inspection of `/opt/agy-bridge-mcp/data/bridge.db` (WAL size, ownership, expired OAuth bloat)."""
+    info: dict[str, Any] = {
+        "exists": bridge_db_path.is_file(),
+        "wal_mb": 0.0,
+        "ownership_drift": False,
+        "expired_oauth_rows": 0,
+    }
+    if not info["exists"]:
+        return info
+    wal_p = Path(f"{bridge_db_path}-wal")
+    if wal_p.is_file():
+        try:
+            info["wal_mb"] = round(wal_p.stat().st_size / (1024 * 1024), 2)
+        except OSError:
+            pass
+    if os.geteuid() == 0:
+        try:
+            pw = pwd.getpwnam("x402swarm")
+            for p in (bridge_db_path.parent, bridge_db_path, wal_p):
+                if p.exists():
+                    st = p.stat()
+                    if st.st_uid != pw.pw_uid or st.st_gid != pw.pw_gid:
+                        info["ownership_drift"] = True
+                        break
+        except (KeyError, OSError):
+            pass
+    try:
+        conn = sqlite3.connect(f"file:{bridge_db_path}?mode=ro", uri=True, timeout=5.0)
+        try:
+            cutoff = now - 3600
+            total_exp = 0
+            for tbl, sql in (
+                ("oauth_pending_auth", "SELECT COUNT(*) FROM oauth_pending_auth WHERE expires_at < ?"),
+                ("oauth_codes", "SELECT COUNT(*) FROM oauth_codes WHERE expires_at < ?"),
+                ("oauth_access_tokens", "SELECT COUNT(*) FROM oauth_access_tokens WHERE expires_at < ?"),
+            ):
+                exists = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)
+                ).fetchone()
+                if exists:
+                    row = conn.execute(sql, (cutoff,)).fetchone()
+                    total_exp += int(row[0] or 0) if row else 0
+            info["expired_oauth_rows"] = total_exp
+        finally:
+            conn.close()
+    except Exception as exc:
+        info["db_error"] = f"{type(exc).__name__}: {exc}"
+    return info
+
+
 class Sentinel24x7:
-    """Continuous empirical monitor & opportunity detector for x402-extract-mcp."""
+    """Continuous empirical monitor & autonomous self-healing sentinel for ai-agentz.com and mcpmultitool.com."""
 
     def __init__(
         self,
@@ -646,6 +797,11 @@ class Sentinel24x7:
         x402_config: X402Config | None = None,
         ollama_base_url: str | None = None,
         ollama_model: str | None = None,
+        bridge_local_url: str | None = None,
+        bridge_public_url: str | None = None,
+        bridge_db_path: str | Path | None = None,
+        check_bridge: bool | None = None,
+        check_system_health: bool | None = None,
     ) -> None:
         self.db_path = Path(db_path or os.getenv("LEDGER_DB_PATH", "finance/ledger.db"))
         self.queue_store = SentinelQueueStore(
@@ -657,6 +813,32 @@ class Sentinel24x7:
             ollama_base_url or os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
         ).rstrip("/")
         self.ollama_model = (ollama_model or os.getenv("OLLAMA_MODEL", "qwen2.5:3b")).strip()
+        self.bridge_local_url = (
+            bridge_local_url or os.getenv("BRIDGE_LOCAL_BASE_URL", "http://127.0.0.1:8005")
+        ).rstrip("/")
+        self.bridge_public_url = (
+            bridge_public_url or os.getenv("BRIDGE_PUBLIC_BASE_URL", "https://mcpmultitool.com")
+        ).rstrip("/")
+        self.bridge_db_path = Path(
+            bridge_db_path or os.getenv("BRIDGE_DB_PATH", "/opt/agy-bridge-mcp/data/bridge.db")
+        )
+        in_pytest = "PYTEST_CURRENT_TEST" in os.environ
+        if check_bridge is None:
+            env_flag = os.getenv("SENTINEL_CHECK_BRIDGE", "").strip().lower()
+            if env_flag in ("0", "false", "no"):
+                self.check_bridge = False
+            elif env_flag in ("1", "true", "yes"):
+                self.check_bridge = True
+            else:
+                self.check_bridge = (not in_pytest) and (
+                    self.bridge_db_path.is_file() or bool(os.getenv("BRIDGE_PUBLIC_BASE_URL"))
+                )
+        else:
+            self.check_bridge = bool(check_bridge)
+        if check_system_health is None:
+            self.check_system_health = not in_pytest
+        else:
+            self.check_system_health = bool(check_system_health)
 
     def _load_state(self) -> dict[str, Any]:
         if not self.state_path.is_file():
@@ -918,6 +1100,260 @@ class Sentinel24x7:
                             created_at=ts,
                         )
                     )
+
+            # ------------------------------------------------------------------
+            # 3b. mcpmultitool.com (`agy-bridge-mcp`) Health, OAuth 2.1 & DB Audit
+            # ------------------------------------------------------------------
+            bridge_snapshot: dict[str, Any] = {"enabled": self.check_bridge}
+            if self.check_bridge:
+                bridge_local_ok = False
+                bridge_pub_ok = False
+                bridge_oauth_ok = False
+                try:
+                    rl = client.get(f"{self.bridge_local_url}/health", timeout=6.0)
+                    bridge_local_ok = (
+                        rl.status_code == 200
+                        and isinstance(rl.json(), dict)
+                        and rl.json().get("status") == "ok"
+                    )
+                except Exception as exc:
+                    bridge_snapshot["local_error"] = f"{type(exc).__name__}: {exc}"
+
+                if not bridge_local_ok:
+                    findings.append(
+                        SentinelEvent(
+                            fingerprint="bridge_service_unhealthy",
+                            kind="PROBLEM",
+                            severity="CRITICAL",
+                            source="vps_sentinel",
+                            title="mcpmultitool.com Local Bridge (`agy-bridge-mcp`) Unhealthy",
+                            evidence=f"`GET {self.bridge_local_url}/health` failed ({bridge_snapshot.get('local_error', 'non-200')}).",
+                            recommended_action="Restart `agy-bridge-mcp.service` and verify `127.0.0.1:8005/health` 200 OK.",
+                            created_at=ts,
+                        )
+                    )
+
+                try:
+                    rp = client.get(
+                        f"{self.bridge_public_url}/bridge/health",
+                        headers={"User-Agent": "x402-watchdog/sentinel"},
+                        timeout=8.0,
+                    )
+                    bridge_pub_ok = (
+                        rp.status_code == 200
+                        and isinstance(rp.json(), dict)
+                        and rp.json().get("status") == "ok"
+                    )
+                except Exception as exc:
+                    bridge_snapshot["public_error"] = f"{type(exc).__name__}: {exc}"
+
+                if bridge_local_ok and not bridge_pub_ok:
+                    findings.append(
+                        SentinelEvent(
+                            fingerprint="external_https_unreachable:mcpmultitool.com",
+                            kind="PROBLEM",
+                            severity="CRITICAL",
+                            source="vps_sentinel",
+                            title="mcpmultitool.com Public HTTPS `/bridge/health` Unreachable",
+                            evidence=(
+                                f"Local `{self.bridge_local_url}/health` is 200 OK, but "
+                                f"`{self.bridge_public_url}/bridge/health` failed ({bridge_snapshot.get('public_error', 'non-200')})."
+                            ),
+                            recommended_action="Validate `/etc/caddy/Caddyfile` and reload/restart `caddy.service`.",
+                            created_at=ts,
+                        )
+                    )
+
+                try:
+                    ro1 = client.get(
+                        f"{self.bridge_public_url}/.well-known/oauth-authorization-server",
+                        headers={"User-Agent": "x402-watchdog/sentinel"},
+                        timeout=8.0,
+                    )
+                    ro2 = client.get(
+                        f"{self.bridge_public_url}/.well-known/oauth-protected-resource/bridge/mcp",
+                        headers={"User-Agent": "x402-watchdog/sentinel"},
+                        timeout=8.0,
+                    )
+                    bridge_oauth_ok = (
+                        ro1.status_code == 200
+                        and "authorization_endpoint" in ro1.text
+                        and ro2.status_code == 200
+                        and "authorization_servers" in ro2.text
+                    )
+                except Exception as exc:
+                    bridge_snapshot["oauth_error"] = f"{type(exc).__name__}: {exc}"
+
+                if bridge_pub_ok and not bridge_oauth_ok:
+                    findings.append(
+                        SentinelEvent(
+                            fingerprint="bridge_oauth_discovery_degraded",
+                            kind="PROBLEM",
+                            severity="HIGH",
+                            source="vps_sentinel",
+                            title="mcpmultitool.com OAuth 2.1 Discovery Metadata Degraded",
+                            evidence="One or more RFC 8414 / RFC 9728 OAuth discovery endpoints on mcpmultitool.com failed.",
+                            recommended_action="Restart `agy-bridge-mcp.service` and re-verify OAuth metadata.",
+                            created_at=ts,
+                        )
+                    )
+
+                bdb = _inspect_bridge_db_health(self.bridge_db_path, now=ts)
+                if bdb.get("ownership_drift"):
+                    findings.append(
+                        SentinelEvent(
+                            fingerprint="bridge_db_ownership_drift",
+                            kind="ISSUE",
+                            severity="HIGH",
+                            source="vps_sentinel",
+                            title="mcpmultitool.com `bridge.db` Ownership Drifted From x402swarm",
+                            evidence=f"`{self.bridge_db_path.parent}` contains files not owned by `x402swarm:x402swarm`.",
+                            recommended_action="Repair ownership to `x402swarm:x402swarm` and verify bridge health.",
+                            created_at=ts,
+                        )
+                    )
+                if float(bdb.get("wal_mb", 0.0)) >= 32.0:
+                    findings.append(
+                        SentinelEvent(
+                            fingerprint="bridge_db_wal_pressure",
+                            kind="ISSUE",
+                            severity="MEDIUM",
+                            source="vps_sentinel",
+                            title=f"mcpmultitool.com `bridge.db` WAL Grew Large ({bdb['wal_mb']} MB)",
+                            evidence=f"`{self.bridge_db_path}-wal` is {bdb['wal_mb']} MB (threshold 32 MB).",
+                            recommended_action="Run online `PRAGMA wal_checkpoint(TRUNCATE)` on `bridge.db`.",
+                            created_at=ts,
+                        )
+                    )
+                if int(bdb.get("expired_oauth_rows", 0)) >= 20:
+                    findings.append(
+                        SentinelEvent(
+                            fingerprint="bridge_oauth_expired_bloat",
+                            kind="ISSUE",
+                            severity="INFO",
+                            source="vps_sentinel",
+                            title=f"mcpmultitool.com `bridge.db` Has {bdb['expired_oauth_rows']} Expired OAuth Rows",
+                            evidence=f"Found {bdb['expired_oauth_rows']} expired OAuth pending/code/token rows older than 1h.",
+                            recommended_action="Prune expired OAuth rows and checkpoint `bridge.db` WAL.",
+                            created_at=ts,
+                        )
+                    )
+
+                bridge_snapshot.update(
+                    {
+                        "local_ok": bridge_local_ok,
+                        "public_ok": bridge_pub_ok,
+                        "oauth_discovery_ok": bridge_oauth_ok,
+                        "db": bdb,
+                    }
+                )
+
+            # ------------------------------------------------------------------
+            # 3c. Host System, Public HTTPS & Dual-Domain TLS Certificate Audit
+            # ------------------------------------------------------------------
+            system_health: dict[str, Any] = {"enabled": self.check_system_health}
+            if self.check_system_health:
+                # Public HTTPS reachability on ai-agentz.com
+                x402_pub = (self.cfg.public_base_url or "").rstrip("/")
+                if x402_pub.startswith("https://"):
+                    try:
+                        rxp = client.get(
+                            f"{x402_pub}/health",
+                            headers={"User-Agent": "x402-watchdog/sentinel"},
+                            timeout=8.0,
+                        )
+                        x402_pub_ok = rxp.status_code == 200 and rxp.json().get("status") == "ok"
+                    except Exception:
+                        x402_pub_ok = False
+                    system_health["ai_agentz_https_ok"] = x402_pub_ok
+                    if not x402_pub_ok:
+                        findings.append(
+                            SentinelEvent(
+                                fingerprint="external_https_unreachable:ai-agentz.com",
+                                kind="PROBLEM",
+                                severity="CRITICAL",
+                                source="vps_sentinel",
+                                title="ai-agentz.com Public HTTPS `/health` Unreachable",
+                                evidence=f"`GET {x402_pub}/health` failed from VPS sentinel.",
+                                recommended_action="Verify `x402-extract-mcp.service`, validate Caddyfile, and reload Caddy.",
+                                created_at=ts,
+                            )
+                        )
+
+                # Disk pressure check
+                try:
+                    usage = shutil.disk_usage(self.db_path.parent if self.db_path.parent.exists() else Path("/"))
+                    disk_pct = round((usage.used / usage.total) * 100.0, 2) if usage.total > 0 else 0.0
+                except OSError:
+                    disk_pct = 0.0
+                system_health["disk_used_pct"] = disk_pct
+                if disk_pct >= DEFAULT_DISK_WARN_PCT:
+                    findings.append(
+                        SentinelEvent(
+                            fingerprint="disk_pressure_high",
+                            kind="PROBLEM" if disk_pct >= 90.0 else "ISSUE",
+                            severity="CRITICAL" if disk_pct >= 90.0 else "HIGH",
+                            source="vps_sentinel",
+                            title=f"VPS Root Disk Usage High ({disk_pct:.1f}%)",
+                            evidence=f"Root filesystem usage is {disk_pct:.1f}% (warning threshold {DEFAULT_DISK_WARN_PCT:.0f}%).",
+                            recommended_action="Vacuum systemd journal, checkpoint SQLite WALs, and verify disk drops below 90%.",
+                            created_at=ts,
+                        )
+                    )
+
+                # TLS certificate validity check on both domains (every 30m or when forced)
+                last_tls_at = int(prev_state.get("last_tls_audit_at", 0))
+                tls_days: dict[str, int | None] = dict(prev_state.get("tls_days_remaining") or {})
+                if force_marketplace_audit or (ts - last_tls_at) >= DEFAULT_MARKETPLACE_AUDIT_INTERVAL_SECONDS:
+                    domains_to_check: list[str] = []
+                    for url_val in (self.cfg.public_base_url, self.bridge_public_url if self.check_bridge else ""):
+                        host = (urlparse(url_val).hostname or "").strip().lower()
+                        if host and host not in ("localhost", "127.0.0.1", "::1") and host not in domains_to_check:
+                            domains_to_check.append(host)
+                    tls_days = {}
+                    for dom in domains_to_check:
+                        days_rem = _check_tls_cert_days_remaining(dom)
+                        tls_days[dom] = days_rem
+                        if days_rem is not None and days_rem < DEFAULT_TLS_WARN_DAYS:
+                            findings.append(
+                                SentinelEvent(
+                                    fingerprint=f"tls_cert_expiring_soon:{dom}",
+                                    kind="PROBLEM",
+                                    severity="CRITICAL" if days_rem < 7 else "HIGH",
+                                    source="vps_sentinel",
+                                    title=f"TLS Certificate for {dom} Expires in {days_rem} Day(s)",
+                                    evidence=f"Live HTTPS certificate on `{dom}:443` has {days_rem} days remaining (threshold {DEFAULT_TLS_WARN_DAYS}d).",
+                                    recommended_action="Reload Caddy to trigger ACME renewal and verify certificate expiry.",
+                                    created_at=ts,
+                                )
+                            )
+                    prev_state["last_tls_audit_at"] = ts
+                    prev_state["tls_days_remaining"] = tls_days
+                system_health["tls_days_remaining"] = tls_days
+
+                # Critical systemd unit/timer health check
+                unit_states: dict[str, str] = {}
+                units_to_check = list(_CRITICAL_SYSTEMD_UNITS)
+                if not self.check_bridge and "agy-bridge-mcp.service" in units_to_check:
+                    units_to_check.remove("agy-bridge-mcp.service")
+                for unit in units_to_check:
+                    is_act, st_str = _check_systemd_unit_active(unit)
+                    unit_states[unit] = st_str
+                    if not is_act:
+                        prefix = "systemd_timer_inactive" if unit.endswith(".timer") else "systemd_unit_inactive"
+                        findings.append(
+                            SentinelEvent(
+                                fingerprint=f"{prefix}:{unit}",
+                                kind="PROBLEM",
+                                severity="CRITICAL" if unit.endswith(".service") else "HIGH",
+                                source="vps_sentinel",
+                                title=f"Critical Systemd Unit Inactive: {unit} ({st_str})",
+                                evidence=f"`systemctl is-active {unit}` returned `{st_str}`.",
+                                recommended_action=f"Reset-failed and restart/start `{unit}` autonomously.",
+                                created_at=ts,
+                            )
+                        )
+                system_health["systemd_units"] = unit_states
         finally:
             if owns_client:
                 client.close()
@@ -1076,6 +1512,9 @@ class Sentinel24x7:
         active_repair_agent = repair_agent or AutonomousRepairAgent(
             db_path=self.db_path,
             public_base_url=self.cfg.public_base_url,
+            bridge_local_base_url=self.bridge_local_url,
+            bridge_public_base_url=self.bridge_public_url,
+            bridge_db_path=self.bridge_db_path,
             ollama_base_url=self.ollama_base_url,
             ollama_model=self.ollama_model,
             http_client=http_client,
@@ -1108,12 +1547,60 @@ class Sentinel24x7:
                     if decision.resolution_note:
                         ev.resolution_note = decision.resolution_note
                     l3_escalated_count += 1
+
+            # Also attempt autonomous self-healing on any open externally ingested PROBLEM events
+            # (e.g., from GitHub Actions external-sentinel.yml) before escalating to L3!
+            ext_changed = False
+            for ext_ev in current_queue.get("events", []):
+                if (
+                    not isinstance(ext_ev, dict)
+                    or ext_ev.get("status") != "open"
+                    or ext_ev.get("kind") != "PROBLEM"
+                    or ext_ev.get("source") == "vps_sentinel"
+                    or ext_ev.get("escalation_level") == "L3_ANTIGRAVITY"
+                ):
+                    continue
+                ext_fp = str(ext_ev.get("fingerprint") or "").strip()
+                if not ext_fp:
+                    continue
+                ext_dec = active_repair_agent.evaluate_and_repair(
+                    fingerprint=ext_fp,
+                    kind=str(ext_ev.get("kind") or "PROBLEM"),
+                    severity=str(ext_ev.get("severity") or "HIGH"),
+                    evidence=str(ext_ev.get("evidence") or ""),
+                    repair_history=repair_history,
+                    now=ts,
+                )
+                if ext_dec.outcome in ("resolved", "suppressed_benign"):
+                    ext_ev["auto_fixed"] = True
+                    ext_ev["status"] = "acknowledged"
+                    ext_ev["acknowledged_at"] = ts
+                    ext_ev["updated_at"] = ts
+                    ext_ev["resolution_note"] = ext_dec.resolution_note
+                    ext_ev["repair_playbook"] = ext_dec.playbook_id
+                    ext_ev["repair_log"] = ext_dec.repair_log
+                    auto_repaired_count += 1
+                    ext_changed = True
+                elif ext_dec.outcome == "escalated_l3":
+                    ext_ev["escalation_level"] = "L3_ANTIGRAVITY"
+                    ext_ev["updated_at"] = ts
+                    ext_ev["repair_playbook"] = ext_dec.playbook_id
+                    ext_ev["repair_log"] = ext_dec.repair_log
+                    ext_ev["diagnostic_bundle"] = ext_dec.diagnostic_bundle
+                    if ext_dec.resolution_note:
+                        ext_ev["resolution_note"] = ext_dec.resolution_note
+                    l3_escalated_count += 1
+                    ext_changed = True
+            if ext_changed:
+                current_queue["updated_at"] = ts
+                self.queue_store.save(current_queue)
         prev_state["repair_history"] = repair_history
 
         # Persist merged queue + scan summary
         scan_summary = {
             "scanned_at": ts,
             "monitored_requests_12m": log_forensics["monitored_requests"],
+            "bridge_requests_12m": log_forensics["bridge_requests"],
             "external_402_quotes_12m": log_forensics["external_402_quotes"],
             "paid_attempts_12m": log_forensics["paid_attempts"],
             "error_clusters_12m": len(log_forensics["error_clusters"]),
@@ -1125,6 +1612,8 @@ class Sentinel24x7:
             "organic_settled_by_network": summary.get("organic_settled_by_network", {}),
             "organic_settled_transactions": cur_organic_calls,
             "marketplace_snapshot": marketplace_snapshot,
+            "bridge_snapshot": bridge_snapshot,
+            "system_health": system_health,
         }
 
         queue_data, newly_notifiable = self.queue_store.upsert_events(findings, now=ts)

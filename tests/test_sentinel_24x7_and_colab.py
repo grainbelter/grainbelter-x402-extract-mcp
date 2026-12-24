@@ -478,3 +478,54 @@ def test_sentinel_gha_heartbeat_uses_6h_stale_threshold(tmp_path: Path) -> None:
     assert DEFAULT_COLAB_STALE_SECONDS == 2_700
 
 
+def test_sentinel_dual_domain_mcpmultitool_forensics_and_external_bridge_probe(tmp_path: Path) -> None:
+    from scripts.colab_24x7_sentinel import run_bridge_e2e_probe
+    from swarm.sentinel_24x7 import analyze_caddy_json_logs
+
+    # 1. Host-aware Caddy JSON log forensics on mcpmultitool.com
+    lines = [
+        # Expected 401 unauth OAuth challenge on /bridge/mcp/ -> must be ignored
+        json.dumps({"status": 401, "duration": 0.005, "request": {"host": "mcpmultitool.com", "method": "POST", "uri": "/bridge/mcp/", "headers": {"User-Agent": ["Gemini-Client/1.0"]}}}),
+        # Expected 405 GET probe on /bridge/mcp/ -> must be ignored
+        json.dumps({"status": 405, "duration": 0.004, "request": {"host": "mcpmultitool.com", "method": "GET", "uri": "/bridge/mcp/", "headers": {"User-Agent": ["MCP-Probe/1.0"]}}}),
+        # Expected 302 redirect on /authorize -> must be ignored
+        json.dumps({"status": 302, "duration": 0.01, "request": {"host": "mcpmultitool.com", "method": "GET", "uri": "/authorize?client_id=abc", "headers": {"User-Agent": ["Mozilla/5.0"]}}}),
+        # Genuine 502 on mcpmultitool.com -> MUST be captured with mcpmultitool.com: route prefix!
+        json.dumps({"status": 502, "duration": 0.02, "request": {"host": "mcpmultitool.com", "method": "POST", "uri": "/bridge/mcp/", "headers": {"User-Agent": ["Antigravity/1.0"]}}}),
+    ]
+    forensics = analyze_caddy_json_logs(lines)
+    assert forensics["bridge_requests"] == 4
+    assert len(forensics["error_clusters"]) == 1
+    assert forensics["error_clusters"][0]["route"] == "mcpmultitool.com:POST /bridge/mcp/"
+    assert forensics["error_clusters"][0]["status"] == 502
+
+    # 2. External black-box probe against mcpmultitool.com verifies health, OAuth metadata & zero-301 401
+    def _bridge_ok_mock(req: httpx.Request) -> httpx.Response:
+        p = req.url.path
+        if p == "/bridge/health":
+            return httpx.Response(200, json={"status": "ok", "service": "agy-bridge-mcp", "journal_mode": "wal"})
+        if p == "/.well-known/oauth-authorization-server":
+            return httpx.Response(200, json={"authorization_endpoint": "https://mcpmultitool.com/authorize", "token_endpoint": "https://mcpmultitool.com/token"})
+        if p == "/.well-known/oauth-protected-resource/bridge/mcp":
+            return httpx.Response(200, json={"authorization_servers": ["https://mcpmultitool.com"]})
+        if p in ("/bridge/mcp", "/bridge/mcp/"):
+            return httpx.Response(401, headers={"WWW-Authenticate": 'Bearer resource_metadata="https://mcpmultitool.com/.well-known/oauth-protected-resource/bridge/mcp"'})
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(_bridge_ok_mock)) as client:
+        res_ok = run_bridge_e2e_probe("https://mcpmultitool.com", client=client)
+        assert res_ok["ok"] is True
+        assert res_ok["failures"] == []
+        assert res_ok["journal_mode"] == "wal"
+
+    # 3. Verify 301 redirect on /bridge/mcp fails the external probe immediately
+    def _bridge_301_mock(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/bridge/mcp":
+            return httpx.Response(301, headers={"Location": "/bridge/mcp/"})
+        return _bridge_ok_mock(req)
+
+    with httpx.Client(transport=httpx.MockTransport(_bridge_301_mock)) as client:
+        res_bad = run_bridge_e2e_probe("https://mcpmultitool.com", client=client)
+        assert res_bad["ok"] is False
+        assert any("bridge_mcp_noslash_expected_401_got_301" in f for f in res_bad["failures"])
+

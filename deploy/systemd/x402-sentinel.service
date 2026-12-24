@@ -1,6 +1,6 @@
 [Unit]
-Description=x402-extract-mcp 24/7 Empirical Traffic, Marketplace & Opportunity Sentinel
-After=network-online.target x402-extract-mcp.service caddy.service
+Description=Dual-Domain (ai-agentz.com + mcpmultitool.com) 24/7 Self-Healing Sentinel
+After=network-online.target x402-extract-mcp.service agy-bridge-mcp.service caddy.service
 Wants=network-online.target
 
 [Service]

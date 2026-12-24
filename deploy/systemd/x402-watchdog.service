@@ -1,6 +1,6 @@
 [Unit]
-Description=x402-extract-mcp Zero-Token Health, Auto-Heal & Gas Watchdog
-After=network-online.target ollama.service x402-extract-mcp.service caddy.service
+Description=Dual-Domain (ai-agentz.com + mcpmultitool.com) Zero-Token Health, Auto-Heal & Gas Watchdog
+After=network-online.target ollama.service x402-extract-mcp.service agy-bridge-mcp.service caddy.service
 Wants=network-online.target
 
 [Service]
@@ -14,7 +14,7 @@ ExecStart=/opt/x402-extract-mcp/.venv/bin/python /opt/x402-extract-mcp/scripts/v
 PrivateTmp=true
 ProtectHome=true
 NoNewPrivileges=true
-InaccessiblePaths=-/etc/x402-treasury.env -/etc/x402-mcp-registry.pem
+InaccessiblePaths=-/etc/x402-treasury.env -/etc/x402-mcp-registry.pem -/etc/agy-bridge.env
 ReadOnlyPaths=/opt/x402-extract-mcp/benchmarks
 ProtectKernelTunables=true
 ProtectKernelModules=true

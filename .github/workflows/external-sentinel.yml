@@ -44,6 +44,7 @@ jobs:
           python scripts/colab_24x7_sentinel.py \
             --once \
             --base-url "https://ai-agentz.com" \
+            --bridge-url "https://mcpmultitool.com" \
             --runtime-tier "github-actions" \
             --checks-completed "${GITHUB_RUN_NUMBER:-1}" \
             $EXTRA_FLAGS

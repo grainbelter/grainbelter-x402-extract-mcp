@@ -281,3 +281,203 @@ def test_repair_agent_auto_triages_low_volume_unpaid_404_but_escalates_paid_or_s
         assert d_spike.outcome == "escalated_l3"
         assert d_spike.escalation_level == "L3_ANTIGRAVITY"
 
+
+def test_repair_agent_redacts_api_keys_and_client_secrets() -> None:
+    raw = (
+        "gemini=AIzaSyDummyKey1234567890abcdef "
+        "stripe=rk_live_AbCdEfGhIjKlMnOpQrStUv "
+        "pypi=pypi-AgEIcHlwaS5vcmcTestToken1234 "
+        "npm=npm_AbCdEfGhIjKlMnOpQrStUv "
+        '{"client_secret": "super_secret_oauth_val"}'
+    )
+    redacted = redact_secrets(raw)
+    assert "AIzaSyDummyKey" not in redacted
+    assert "rk_live_AbCd" not in redacted
+    assert "pypi-AgEI" not in redacted
+    assert "npm_AbCd" not in redacted
+    assert "super_secret_oauth_val" not in redacted
+
+
+def test_repair_agent_bridge_service_and_db_maintenance_playbooks(tmp_path: Path) -> None:
+    db_path = tmp_path / "ledger.db"
+    SwarmLedger(db_path)
+    bridge_db = tmp_path / "bridge.db"
+    conn = sqlite3.connect(str(bridge_db))
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("CREATE TABLE oauth_pending_auth (txn_id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)")
+    conn.execute("CREATE TABLE oauth_codes (code TEXT PRIMARY KEY, expires_at REAL NOT NULL)")
+    conn.execute("CREATE TABLE oauth_access_tokens (token TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)")
+    conn.execute("CREATE TABLE oauth_refresh_tokens (token TEXT PRIMARY KEY, expires_at INTEGER)")
+    conn.execute("INSERT INTO oauth_pending_auth VALUES ('old_txn', 100)")
+    conn.execute("INSERT INTO oauth_pending_auth VALUES ('live_txn', 2000000000)")
+    conn.execute("INSERT INTO oauth_codes VALUES ('old_code', 100.0)")
+    conn.execute("INSERT INTO oauth_access_tokens VALUES ('old_tok', 100)")
+    conn.execute("INSERT INTO oauth_access_tokens VALUES ('live_tok', 2000000000)")
+    conn.execute("INSERT INTO oauth_refresh_tokens VALUES ('forever_ref', NULL)")
+    conn.commit()
+    conn.close()
+
+    state = {"bridge_ok": False, "restarted": []}
+
+    def fake_cmd(args: list[str], timeout: float = 15.0) -> tuple[int, str, str]:
+        if args[:2] == ["systemctl", "restart"]:
+            state["restarted"].append(args[2])
+            if args[2] == "agy-bridge-mcp.service":
+                state["bridge_ok"] = True
+            return 0, "", ""
+        if args[:2] == ["systemctl", "is-active"]:
+            return 0, "active\n", ""
+        return 0, "", ""
+
+    def fake_http(req: httpx.Request) -> httpx.Response:
+        u = str(req.url)
+        if u == "http://127.0.0.1:8005/health" or u == "https://mcpmultitool.com/bridge/health":
+            if state["bridge_ok"]:
+                return httpx.Response(200, json={"status": "ok", "service": "agy-bridge-mcp", "journal_mode": "wal"})
+            return httpx.Response(503, json={"status": "down"})
+        if u.endswith("/.well-known/oauth-authorization-server"):
+            return httpx.Response(200, json={"authorization_endpoint": "https://mcpmultitool.com/authorize"})
+        return httpx.Response(200, json={"status": "ok"})
+
+    with httpx.Client(transport=httpx.MockTransport(fake_http)) as client:
+        agent = AutonomousRepairAgent(
+            db_path=db_path,
+            bridge_db_path=bridge_db,
+            cmd_runner=fake_cmd,
+            http_client=client,
+        )
+        history: dict[str, list[int]] = {}
+
+        # 1. Bridge service unhealthy -> restarts agy-bridge-mcp.service and verifies 200 OK
+        d_svc = agent.evaluate_and_repair(
+            fingerprint="bridge_service_unhealthy",
+            kind="PROBLEM",
+            severity="CRITICAL",
+            evidence="127.0.0.1:8005/health failed",
+            repair_history=history,
+            now=1_900_000_000,
+        )
+        assert d_svc.outcome == "resolved"
+        assert d_svc.auto_fixed is True
+        assert state["restarted"] == ["agy-bridge-mcp.service"]
+
+        # 2. Bridge DB expired OAuth pruning + WAL checkpoint preserves live tokens & refresh tokens!
+        d_db = agent.evaluate_and_repair(
+            fingerprint="bridge_oauth_expired_bloat",
+            kind="ISSUE",
+            severity="INFO",
+            evidence="Expired OAuth rows accumulated",
+            repair_history=history,
+            now=1_900_000_010,
+        )
+        assert d_db.outcome == "resolved"
+        assert d_db.auto_fixed is True
+
+    conn = sqlite3.connect(str(bridge_db))
+    assert conn.execute("SELECT txn_id FROM oauth_pending_auth").fetchall() == [("live_txn",)]
+    assert conn.execute("SELECT code FROM oauth_codes").fetchall() == []
+    assert conn.execute("SELECT token FROM oauth_access_tokens").fetchall() == [("live_tok",)]
+    assert conn.execute("SELECT token FROM oauth_refresh_tokens").fetchall() == [("forever_ref",)]
+    conn.close()
+
+
+def test_repair_agent_ollama_recovery_unblocks_worker_unfreeze_and_disk_systemd_playbooks(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "ollama_disk.db"
+    ledger = SwarmLedger(db_path)
+    ledger.register_worker("tier1-ollama-primary", "qwen2.5:3b", initial_balance_atomic=50_000)
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("UPDATE workers SET status = 'frozen', consecutive_error_count = 3 WHERE worker_id = 'tier1-ollama-primary'")
+    conn.commit()
+    conn.close()
+
+    state = {"ollama_up": False, "disk_pct": 88.0, "caddy_valid": True, "unit_active": False, "cmds": []}
+
+    def fake_cmd(args: list[str], timeout: float = 15.0) -> tuple[int, str, str]:
+        state["cmds"].append(args)
+        if args[:3] == ["systemctl", "restart", "ollama.service"]:
+            state["ollama_up"] = True
+            return 0, "", ""
+        if args[:2] == ["journalctl", "--vacuum-time=7d"]:
+            state["disk_pct"] = 42.0
+            return 0, "Vacuuming done, freed 500M\n", ""
+        if args[:2] == ["caddy", "validate"]:
+            return (0, "Valid configuration\n", "") if state["caddy_valid"] else (1, "", "bad config")
+        if args[:3] == ["systemctl", "start", "x402-watchdog.timer"]:
+            state["unit_active"] = True
+            return 0, "", ""
+        if args[:2] == ["systemctl", "is-active"]:
+            if args[2] == "x402-watchdog.timer":
+                return (0, "active\n", "") if state["unit_active"] else (3, "inactive\n", "")
+            return 0, "active\n", ""
+        return 0, "", ""
+
+    def fake_http(req: httpx.Request) -> httpx.Response:
+        if req.url.path in ("/api/tags", "/api/ps"):
+            if state["ollama_up"]:
+                return httpx.Response(200, json={"models": [{"name": "qwen2.5:3b"}]})
+            return httpx.Response(503)
+        if req.url.path == "/api/generate":
+            return httpx.Response(200, json={"response": "ok"})
+        return httpx.Response(200, json={"status": "ok"})
+
+    with httpx.Client(transport=httpx.MockTransport(fake_http)) as client:
+        agent = AutonomousRepairAgent(
+            db_path=db_path,
+            cmd_runner=fake_cmd,
+            http_client=client,
+            disk_pct_reader=lambda _p: state["disk_pct"],
+        )
+        history: dict[str, list[int]] = {}
+
+        # 1. Worker frozen WHILE Ollama is down -> auto-restarts Ollama, re-warms, AND unfreezes worker!
+        d_wk = agent.evaluate_and_repair(
+            fingerprint="worker_circuit_breaker_tripped",
+            kind="PROBLEM",
+            severity="CRITICAL",
+            evidence="frozen_workers=1",
+            repair_history=history,
+            now=1_900_000_000,
+        )
+        assert d_wk.outcome == "resolved"
+        assert d_wk.auto_fixed is True
+        assert ledger.get_summary()["active_workers"] == 1
+
+        # 2. Disk pressure -> runs journalctl vacuum + WAL checkpoint -> drops to 42% -> resolved!
+        d_disk = agent.evaluate_and_repair(
+            fingerprint="disk_pressure_high",
+            kind="ISSUE",
+            severity="HIGH",
+            evidence="disk=88%",
+            repair_history=history,
+            now=1_900_000_010,
+        )
+        assert d_disk.outcome == "resolved"
+        assert d_disk.auto_fixed is True
+        assert state["disk_pct"] == 42.0
+
+        # 3. Inactive whitelisted timer -> auto-started and verified active
+        d_tmr = agent.evaluate_and_repair(
+            fingerprint="systemd_timer_inactive:x402-watchdog.timer",
+            kind="PROBLEM",
+            severity="HIGH",
+            evidence="inactive",
+            repair_history=history,
+            now=1_900_000_020,
+        )
+        assert d_tmr.outcome == "resolved"
+        assert d_tmr.auto_fixed is True
+
+        # 4. Non-whitelisted financial sweep unit -> NEVER auto-restarted; MUST escalate L3!
+        d_sweep = agent.evaluate_and_repair(
+            fingerprint="systemd_unit_inactive:x402-treasury-sweep.service",
+            kind="PROBLEM",
+            severity="HIGH",
+            evidence="inactive",
+            repair_history=history,
+            now=1_900_000_030,
+        )
+        assert d_sweep.outcome == "escalated_l3"
+        assert d_sweep.escalation_level == "L3_ANTIGRAVITY"
+
