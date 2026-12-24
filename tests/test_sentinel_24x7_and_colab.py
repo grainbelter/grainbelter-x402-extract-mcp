@@ -529,3 +529,66 @@ def test_sentinel_dual_domain_mcpmultitool_forensics_and_external_bridge_probe(t
         assert res_bad["ok"] is False
         assert any("bridge_mcp_noslash_expected_401_got_301" in f for f in res_bad["failures"])
 
+
+def test_triad_sentinel_hardening_public_log_sanitization_and_race_free_queue_commit(
+    tmp_path: Path,
+) -> None:
+    from scripts.colab_24x7_sentinel import (
+        _bucket_bridge_probe_fingerprint,
+        _bucket_x402_probe_fingerprint,
+        _sanitize_public_output,
+    )
+    from swarm.sentinel_24x7 import SentinelQueueStore
+
+    # 1. x402-sentinel.service enforces strict secret & Caddyfile isolation
+    svc_text = (REPO_ROOT / "deploy" / "systemd" / "x402-sentinel.service").read_text(encoding="utf-8")
+    assert "/etc/x402-treasury.env" in svc_text
+    assert "/etc/agy-bridge.env" in svc_text
+    assert "NoNewPrivileges=true" in svc_text
+    assert "ReadOnlyPaths=/opt/x402-extract-mcp/benchmarks /etc/caddy/Caddyfile" in svc_text
+
+    # 2. Public GHA stdout strips operator email recipients & SMTP host from ingest_result
+    sanitized = _sanitize_public_output(
+        {
+            "probe": {"ok": True},
+            "ingest_result": {
+                "accepted": True,
+                "ingested_events": 1,
+                "email_delivery": {"sent": True, "delivery": {"to": ["private@example.com"], "host": "smtp.gmail.com"}},
+            },
+        }
+    )
+    assert "private@example.com" not in json.dumps(sanitized)
+    assert sanitized["ingest_result"]["email_sent"] is True
+
+    # 3. Coarse fingerprints stay stable across error-string variations
+    assert _bucket_x402_probe_fingerprint(["health_http_502", "mcp_tools_list_http_502"]) == "colab_e2e_probe_failed:health"
+    assert _bucket_x402_probe_fingerprint(["mcp_tools_list_http_403"]) == "colab_e2e_probe_failed:mcp"
+    assert _bucket_bridge_probe_fingerprint(["bridge_mcp_slash_expected_401_got_200"]) == "bridge_external_probe_failed:auth_bypass"
+
+    # 4. commit_scan_results reloads fresh queue under flock & preserves concurrent heartbeat + bridge fields!
+    store = SentinelQueueStore(tmp_path / "sentinel_queue.json")
+    store.ingest_external_report(
+        {
+            "heartbeat": {
+                "runtime_tier": "github-actions",
+                "external_e2e_ok": True,
+                "external_latency_ms": 150.0,
+                "bridge_e2e_ok": True,
+                "bridge_latency_ms": 120.5,
+                "checks_completed": 10,
+            },
+            "events": [],
+        },
+        now=1_900_000_000,
+    )
+    q_after, _ = store.commit_scan_results(
+        [],
+        ext_updates={},
+        scan_summary={"scanned_at": 1_900_000_010},
+        now=1_900_000_010,
+    )
+    assert q_after["colab_heartbeat"]["bridge_e2e_ok"] is True
+    assert q_after["colab_heartbeat"]["bridge_latency_ms"] == 120.5
+    assert q_after["colab_heartbeat"]["checks_completed"] == 10
+

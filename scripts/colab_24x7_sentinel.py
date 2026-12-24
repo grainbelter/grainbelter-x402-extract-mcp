@@ -529,6 +529,60 @@ def send_out_of_band_alert(
     return sent
 
 
+def _bucket_x402_probe_fingerprint(failures: list[str]) -> str:
+    """Collapse failure lists into stable coarse buckets so error-string churn never bypasses dedup/flap guards."""
+    buckets: set[str] = set()
+    for f in failures:
+        fl = f.lower()
+        if "solana" in fl:
+            buckets.add("solana")
+        elif fl.startswith("health_") or fl.endswith(("_502", "_503", "_504")) or "unreachable" in fl:
+            buckets.add("health")
+        elif fl.startswith("mcp_"):
+            buckets.add("mcp")
+        elif fl.startswith("rest_402"):
+            buckets.add("rest_402")
+        elif fl.startswith("well_known_") or fl.startswith("active_tools_"):
+            buckets.add("well_known")
+        else:
+            buckets.add("other")
+    return "colab_e2e_probe_failed:" + ",".join(sorted(buckets) or ["unknown"])
+
+
+def _bucket_bridge_probe_fingerprint(failures: list[str]) -> str:
+    """Collapse mcpmultitool.com probe failures into stable coarse buckets (flagging auth_bypass explicitly)."""
+    buckets: set[str] = set()
+    for f in failures:
+        fl = f.lower()
+        if "expected_401_got_200" in fl:
+            buckets.add("auth_bypass")
+        elif fl.startswith("bridge_health_") or "journal_mode" in fl:
+            buckets.add("health")
+        elif fl.startswith("bridge_oauth_"):
+            buckets.add("oauth")
+        elif fl.startswith("bridge_mcp_"):
+            buckets.add("mcp_auth")
+        else:
+            buckets.add("other")
+    return "bridge_external_probe_failed:" + ",".join(sorted(buckets) or ["unknown"])
+
+
+def _sanitize_public_output(out: dict[str, Any]) -> dict[str, Any]:
+    """Strip sensitive operator details (e.g., email recipients/SMTP host) before printing to public GHA logs."""
+    safe = dict(out)
+    ir = safe.get("ingest_result")
+    if isinstance(ir, dict):
+        email_del = ir.get("email_delivery")
+        safe["ingest_result"] = {
+            k: v
+            for k, v in ir.items()
+            if k not in ("email_delivery", "notifiable_events")
+        }
+        if isinstance(email_del, dict):
+            safe["ingest_result"]["email_sent"] = bool(email_del.get("sent"))
+    return safe
+
+
 def run_sentinel_cycle(
     *,
     base_url: str,
@@ -559,7 +613,7 @@ def run_sentinel_cycle(
         if not probe["ok"]:
             events.append(
                 {
-                    "fingerprint": f"colab_e2e_probe_failed:{','.join(sorted(probe['failures']))[:80]}",
+                    "fingerprint": _bucket_x402_probe_fingerprint(probe["failures"]),
                     "kind": "PROBLEM",
                     "severity": "CRITICAL",
                     "source": "colab_24x7",
@@ -572,7 +626,7 @@ def run_sentinel_cycle(
         if bridge_probe is not None and not bridge_probe["ok"]:
             events.append(
                 {
-                    "fingerprint": f"bridge_external_probe_failed:{','.join(sorted(bridge_probe['failures']))[:80]}",
+                    "fingerprint": _bucket_bridge_probe_fingerprint(bridge_probe["failures"]),
                     "kind": "PROBLEM",
                     "severity": "CRITICAL",
                     "source": "colab_24x7",
@@ -692,7 +746,7 @@ def main(argv: list[str] | None = None) -> int:
                 bad_parts.append(f"{bridge_target}: {out['bridge_probe']['failures']}")
             msg = f"[x402 CRITICAL] External probe failed ({out['heartbeat']['runtime_tier']}): " + " | ".join(bad_parts)
             send_out_of_band_alert(msg, webhook_url=args.webhook_url, ntfy_topic=args.ntfy_topic)
-        print(json.dumps(out, indent=2, sort_keys=True))
+        print(json.dumps(_sanitize_public_output(out), indent=2, sort_keys=True))
         ingest_required_ok = (not args.token.strip()) or bool(out.get("ingest_ok"))
         return 0 if (out["probe"]["ok"] and bridge_ok and ingest_required_ok) else 1
 

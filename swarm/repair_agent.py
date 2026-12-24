@@ -39,6 +39,8 @@ Security & Safety Invariants:
 from __future__ import annotations
 
 import base64
+import contextlib
+import fcntl
 import json
 import os
 import pwd
@@ -49,7 +51,7 @@ import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import httpx
 
@@ -61,12 +63,23 @@ _SECRET_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"0x[0-9a-fA-F]{64}"), "[REDACTED_HEX_KEY]"),
     (re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b"), "[REDACTED_API_KEY]"),
     (re.compile(r"\b[rs]k_(?:live|test)_[0-9A-Za-z]{16,}\b"), "[REDACTED_STRIPE_KEY]"),
+    (re.compile(r"\bre_[0-9A-Za-z_]{16,}\b"), "[REDACTED_RESEND_KEY]"),
     (re.compile(r"\bwhsec_[0-9A-Za-z]{16,}\b"), "[REDACTED_WEBHOOK_SECRET]"),
     (re.compile(r"\bpypi-[A-Za-z0-9_-]{16,}\b"), "[REDACTED_PYPI_TOKEN]"),
     (re.compile(r"\bnpm_[A-Za-z0-9_-]{16,}\b"), "[REDACTED_NPM_TOKEN]"),
     (
-        re.compile(r'("client_secret"\s*:\s*")[^"]+(")', re.IGNORECASE),
+        re.compile(
+            r'("(?:client_secret|access_token|refresh_token)"\s*:\s*")[^"]+(")',
+            re.IGNORECASE,
+        ),
         r"\1[REDACTED]\2",
+    ),
+    (
+        re.compile(
+            r"([?&](?:code|token|access_token|refresh_token)=)[^&\s\"']+",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED]",
     ),
     (
         re.compile(
@@ -447,27 +460,107 @@ class AutonomousRepairAgent:
     def list_knowledge_base() -> list[dict[str, Any]]:
         return [spec.as_dict() for spec in REPAIR_KNOWLEDGE_BASE]
 
+    @contextlib.contextmanager
+    def _remediation_lock(self) -> Iterator[bool]:
+        """Acquire a shared advisory flock mutex so Sentinel and Watchdog never restart daemons concurrently."""
+        lock_path = self.db_path.parent / "remediation.lock"
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o660)
+            if os.geteuid() == 0:
+                try:
+                    pw = pwd.getpwnam("x402swarm")
+                    os.chown(lock_path, pw.pw_uid, pw.pw_gid)
+                    os.chmod(lock_path, 0o660)
+                except (KeyError, OSError):
+                    pass
+        except OSError:
+            yield True
+            return
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield True
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+    def _append_audit_log(
+        self,
+        *,
+        fingerprint: str,
+        decision: RepairDecision,
+        now: int,
+        elapsed_ms: float,
+    ) -> None:
+        """Append a secret-redacted JSONL audit record for every non-trivial repair evaluation."""
+        if decision.outcome == "not_applicable":
+            return
+        audit_path = self.db_path.parent / "repair_audit.jsonl"
+        try:
+            audit_path.parent.mkdir(parents=True, exist_ok=True)
+            entry = {
+                "ts": now,
+                "fingerprint": redact_secrets(fingerprint)[:160],
+                "playbook_id": decision.playbook_id,
+                "tier": decision.tier,
+                "outcome": decision.outcome,
+                "auto_fixed": decision.auto_fixed,
+                "escalation_level": decision.escalation_level,
+                "dry_run": self.dry_run,
+                "elapsed_ms": round(elapsed_ms, 1),
+                "resolution_note": redact_secrets(decision.resolution_note)[:300],
+            }
+            fd = os.open(str(audit_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o660)
+            with os.fdopen(fd, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, sort_keys=True) + "\n")
+            if os.geteuid() == 0:
+                try:
+                    pw = pwd.getpwnam("x402swarm")
+                    os.chown(audit_path, pw.pw_uid, pw.pw_gid)
+                    os.chmod(audit_path, 0o660)
+                except (KeyError, OSError):
+                    pass
+        except OSError:
+            pass
+
     def _within_repair_budget(
         self,
         fingerprint: str,
         repair_history: dict[str, list[int]],
         now: int,
+        *,
+        unit_key: str | None = None,
     ) -> tuple[bool, int]:
         cutoff = now - self.cooldown_window_seconds
-        recent = [int(t) for t in (repair_history.get(fingerprint) or []) if int(t) >= cutoff]
-        repair_history[fingerprint] = recent
-        return len(recent) < self.max_repairs_per_window, len(recent)
+        recent_fp = [int(t) for t in (repair_history.get(fingerprint) or []) if int(t) >= cutoff]
+        repair_history[fingerprint] = recent_fp
+        max_cnt = len(recent_fp)
+        if unit_key:
+            uk = f"unit:{unit_key}"
+            recent_u = [int(t) for t in (repair_history.get(uk) or []) if int(t) >= cutoff]
+            repair_history[uk] = recent_u
+            max_cnt = max(max_cnt, len(recent_u))
+        return max_cnt < self.max_repairs_per_window, max_cnt
 
     def _record_repair_attempt(
         self,
         fingerprint: str,
         repair_history: dict[str, list[int]],
         now: int,
+        *,
+        unit_key: str | None = None,
     ) -> None:
         cutoff = now - self.cooldown_window_seconds
-        recent = [int(t) for t in (repair_history.get(fingerprint) or []) if int(t) >= cutoff]
-        recent.append(now)
-        repair_history[fingerprint] = recent[-10:]
+        recent_fp = [int(t) for t in (repair_history.get(fingerprint) or []) if int(t) >= cutoff]
+        recent_fp.append(now)
+        repair_history[fingerprint] = recent_fp[-10:]
+        if unit_key:
+            uk = f"unit:{unit_key}"
+            recent_u = [int(t) for t in (repair_history.get(uk) or []) if int(t) >= cutoff]
+            recent_u.append(now)
+            repair_history[uk] = recent_u[-10:]
 
     def _probe_local_health(self, client: httpx.Client) -> tuple[bool, dict[str, Any]]:
         try:
@@ -833,7 +926,9 @@ class AutonomousRepairAgent:
                 )
 
             # Local /health is NOT ok -> attempt bounded restart
-            allowed, recent_cnt = self._within_repair_budget(fingerprint, repair_history, now)
+            allowed, recent_cnt = self._within_repair_budget(
+                fingerprint, repair_history, now, unit_key=target_svc
+            )
             if not allowed:
                 bundle = self._collect_diagnostic_bundle(
                     client,
@@ -854,7 +949,9 @@ class AutonomousRepairAgent:
 
             log.append(f"Local `{target_svc}` `/health` failed ({health_info}); restarting `{target_svc}`.")
             if not self.dry_run:
-                self._record_repair_attempt(fingerprint, repair_history, now)
+                self._record_repair_attempt(
+                    fingerprint, repair_history, now, unit_key=target_svc
+                )
                 rc, _, err = self._run_cmd(["systemctl", "restart", target_svc], timeout=20.0)
                 if rc != 0:
                     log.append(f"`systemctl restart {target_svc}` failed (rc={rc}): {redact_secrets(err)[:160]}")
@@ -1000,42 +1097,123 @@ class AutonomousRepairAgent:
             diagnostic_bundle=bundle,
         )
 
+    def _verify_bridge_semantics(
+        self,
+        client: httpx.Client,
+        *,
+        fingerprint: str,
+        check_oauth: bool,
+        check_mcp_auth: bool,
+    ) -> tuple[bool, bool, bool, bool, dict[str, Any], dict[str, Any]]:
+        """Verify bridge local health (WAL), public health, RFC 8414+9728 OAuth, and zero-301 unauth 401."""
+        local_ok, local_info = self._probe_bridge_local_health(client)
+        if local_ok and local_info.get("journal_mode") and str(local_info.get("journal_mode")).lower() != "wal":
+            local_ok = False
+        pub_ok, pub_info = self._probe_public_health(client, target="bridge")
+        if pub_ok and pub_info.get("journal_mode") and str(pub_info.get("journal_mode")).lower() != "wal":
+            pub_ok = False
+
+        oauth_ok = True
+        if check_oauth:
+            try:
+                ro1 = client.get(
+                    f"{self.bridge_public_base_url}/.well-known/oauth-authorization-server",
+                    timeout=8.0,
+                )
+                ro2 = client.get(
+                    f"{self.bridge_public_base_url}/.well-known/oauth-protected-resource/bridge/mcp",
+                    timeout=8.0,
+                )
+                oauth_ok = (
+                    ro1.status_code == 200
+                    and "authorization_endpoint" in ro1.text
+                    and ro2.status_code == 200
+                    and "authorization_servers" in ro2.text
+                )
+            except Exception:
+                oauth_ok = False
+
+        mcp_auth_ok = True
+        if check_mcp_auth:
+            mcp_probe = {"jsonrpc": "2.0", "id": "repair-auth-verify", "method": "tools/list", "params": {}}
+            for suffix in ("/bridge/mcp/", "/bridge/mcp"):
+                try:
+                    rm = client.post(
+                        f"{self.bridge_public_base_url}{suffix}",
+                        headers={
+                            "User-Agent": "x402-watchdog/repair-verify",
+                            "Accept": "application/json, text/event-stream",
+                            "Content-Type": "application/json",
+                        },
+                        json=mcp_probe,
+                        follow_redirects=False,
+                        timeout=8.0,
+                    )
+                    www_auth = (rm.headers.get("www-authenticate") or "").lower()
+                    if rm.status_code != 401 or "bearer" not in www_auth:
+                        mcp_auth_ok = False
+                        break
+                except Exception:
+                    mcp_auth_ok = False
+                    break
+
+        return local_ok, pub_ok, oauth_ok, mcp_auth_ok, local_info, pub_info
+
     def _handle_bridge_service_recovery(
         self,
         *,
         fingerprint: str,
+        evidence: str = "",
         repair_history: dict[str, list[int]],
         client: httpx.Client,
         now: int,
     ) -> RepairDecision:
         log: list[str] = []
-        local_ok, local_info = self._probe_bridge_local_health(client)
-        pub_ok, pub_info = self._probe_public_health(client, target="bridge")
+        fp_ev = f"{fingerprint} {evidence}".lower()
 
-        # Check OAuth discovery too when triggered by OAuth or external probe
-        oauth_ok = True
-        if "oauth" in fingerprint or "external_probe" in fingerprint:
-            try:
-                ro = client.get(
-                    f"{self.bridge_public_base_url}/.well-known/oauth-authorization-server",
-                    timeout=8.0,
-                )
-                oauth_ok = ro.status_code == 200 and "authorization_endpoint" in ro.text
-            except Exception:
-                oauth_ok = False
+        # Security hard stop: NEVER auto-resolve or restart away a potential auth bypass!
+        if "expected_401_got_200" in fp_ev or "auth_bypass" in fp_ev:
+            bundle = self._collect_diagnostic_bundle(
+                client,
+                fingerprint=fingerprint,
+                reason="CRITICAL: Unauthenticated request to mcpmultitool.com/bridge/mcp returned 200 OK (potential auth bypass).",
+                target_service=self.bridge_service_name,
+            )
+            return RepairDecision(
+                playbook_id="kb_bridge_service_recovery",
+                tier="L3_ESCALATE",
+                outcome="escalated_l3",
+                auto_fixed=False,
+                escalation_level="L3_ANTIGRAVITY",
+                resolution_note="Potential auth bypass on mcpmultitool.com; escalated immediately to L3 Antigravity.",
+                repair_log=["Refused to auto-resolve auth-bypass signal; collected L3 diagnostic bundle."],
+                diagnostic_bundle=bundle,
+            )
 
-        if local_ok and pub_ok and oauth_ok:
+        check_oauth = ("oauth" in fp_ev) or ("external_probe" in fp_ev)
+        check_mcp_auth = ("bridge_mcp_" in fp_ev) or ("mcp_auth" in fp_ev) or ("external_probe" in fp_ev)
+
+        local_ok, pub_ok, oauth_ok, mcp_auth_ok, local_info, pub_info = self._verify_bridge_semantics(
+            client,
+            fingerprint=fingerprint,
+            check_oauth=check_oauth,
+            check_mcp_auth=check_mcp_auth,
+        )
+
+        if local_ok and pub_ok and oauth_ok and mcp_auth_ok:
             return RepairDecision(
                 playbook_id="kb_bridge_service_recovery",
                 tier="L1_AUTO",
                 outcome="resolved",
                 auto_fixed=True,
                 escalation_level="NONE",
-                resolution_note="Verified `agy-bridge-mcp` local `/health`, public `mcpmultitool.com/bridge/health`, and OAuth 2.1 metadata are all 200 OK.",
-                repair_log=["Transient bridge issue already recovered; verified local + public + OAuth 200 OK."],
+                resolution_note="Verified `agy-bridge-mcp` local `/health` (WAL), public `mcpmultitool.com/bridge/health`, OAuth 2.1 RFC 8414+9728, and unauth 401 gate are all healthy.",
+                repair_log=["Transient bridge issue already recovered; verified full semantic checks."],
             )
 
-        allowed, recent_cnt = self._within_repair_budget(fingerprint, repair_history, now)
+        allowed, recent_cnt = self._within_repair_budget(
+            fingerprint, repair_history, now, unit_key=self.bridge_service_name
+        )
         if not allowed:
             bundle = self._collect_diagnostic_bundle(
                 client,
@@ -1055,15 +1233,17 @@ class AutonomousRepairAgent:
             )
 
         if not self.dry_run:
-            self._record_repair_attempt(fingerprint, repair_history, now)
+            self._record_repair_attempt(
+                fingerprint, repair_history, now, unit_key=self.bridge_service_name
+            )
             # First ensure DB directory ownership is clean before restarting bridge
             if self.bridge_db_path.parent.is_dir():
                 fixed = _repair_dir_ownership_x402swarm(self.bridge_db_path.parent)
                 if fixed:
                     log.append(f"Repaired ownership on {len(fixed)} path(s) in `{self.bridge_db_path.parent}`.")
 
-            if not local_ok or not oauth_ok:
-                log.append(f"Bridge local/OAuth unhealthy ({local_info}); restarting `{self.bridge_service_name}`.")
+            if not local_ok or not oauth_ok or not mcp_auth_ok:
+                log.append(f"Bridge local/OAuth/auth unhealthy ({local_info}); restarting `{self.bridge_service_name}`.")
                 self._run_cmd(["systemctl", "reset-failed", self.bridge_service_name], timeout=5.0)
                 rc, _, err = self._run_cmd(["systemctl", "restart", self.bridge_service_name], timeout=20.0)
                 if rc != 0:
@@ -1073,37 +1253,32 @@ class AutonomousRepairAgent:
                     local_ok, local_info = self._probe_bridge_local_health(client)
                     log.append(f"Post-restart local bridge `/health` ok={local_ok}.")
 
-            if local_ok and not pub_ok:
-                log.append(f"Local bridge healthy but public `{self.bridge_public_base_url}` failed ({pub_info}); validating & reloading Caddy.")
+            if local_ok and (not pub_ok or not mcp_auth_ok):
+                log.append(f"Local bridge healthy but public `{self.bridge_public_base_url}` degraded ({pub_info}); validating & reloading Caddy.")
                 if self._validate_and_reload_caddy(log):
                     time.sleep(0.1 if "PYTEST_CURRENT_TEST" in os.environ else 1.5)
 
-            pub_ok, pub_info = self._probe_public_health(client, target="bridge")
-            if local_ok and pub_ok:
-                if "oauth" in fingerprint or "external_probe" in fingerprint:
-                    try:
-                        ro = client.get(
-                            f"{self.bridge_public_base_url}/.well-known/oauth-authorization-server",
-                            timeout=8.0,
-                        )
-                        oauth_ok = ro.status_code == 200 and "authorization_endpoint" in ro.text
-                    except Exception:
-                        oauth_ok = False
-                if oauth_ok:
-                    return RepairDecision(
-                        playbook_id="kb_bridge_service_recovery",
-                        tier="L1_AUTO",
-                        outcome="resolved",
-                        auto_fixed=True,
-                        escalation_level="NONE",
-                        resolution_note="Autonomously recovered `agy-bridge-mcp` and verified `mcpmultitool.com` 200 OK.",
-                        repair_log=log,
-                    )
+            local_ok, pub_ok, oauth_ok, mcp_auth_ok, local_info, pub_info = self._verify_bridge_semantics(
+                client,
+                fingerprint=fingerprint,
+                check_oauth=check_oauth,
+                check_mcp_auth=check_mcp_auth,
+            )
+            if local_ok and pub_ok and oauth_ok and mcp_auth_ok:
+                return RepairDecision(
+                    playbook_id="kb_bridge_service_recovery",
+                    tier="L1_AUTO",
+                    outcome="resolved",
+                    auto_fixed=True,
+                    escalation_level="NONE",
+                    resolution_note="Autonomously recovered `agy-bridge-mcp` and verified `mcpmultitool.com` health, OAuth 2.1, and 401 gate.",
+                    repair_log=log,
+                )
 
         bundle = self._collect_diagnostic_bundle(
             client,
             fingerprint=fingerprint,
-            reason=f"Bridge recovery verification failed (local_ok={local_ok}, pub_ok={pub_ok}, oauth_ok={oauth_ok}).",
+            reason=f"Bridge recovery verification failed (local_ok={local_ok}, pub_ok={pub_ok}, oauth_ok={oauth_ok}, mcp_auth_ok={mcp_auth_ok}).",
             target_service=self.bridge_service_name,
         )
         return RepairDecision(
@@ -1219,6 +1394,28 @@ class AutonomousRepairAgent:
             diagnostic_bundle=bundle,
         )
 
+    @staticmethod
+    def _is_connectivity_only_external_probe(fingerprint: str) -> bool:
+        """Return True ONLY when an external probe failure reflects connectivity/502/503/504/health faults, not protocol/contract/500 regressions."""
+        if not fingerprint.startswith("colab_e2e_probe_failed:"):
+            return True
+        suffix = fingerprint.split(":", 1)[1].strip().lower()
+        if not suffix:
+            return False
+        tokens = [t.strip() for t in suffix.split(",") if t.strip()]
+        if not tokens:
+            return False
+        for tok in tokens:
+            is_conn_tok = (
+                tok == "health"
+                or tok.startswith("health_")
+                or tok.endswith(("_502", "_503", "_504", "_connecterror", "_connecttimeout", "_readtimeout", "_timeout"))
+                or "unreachable" in tok
+            )
+            if not is_conn_tok:
+                return False
+        return True
+
     def _handle_caddy_multidomain_recovery(
         self,
         *,
@@ -1235,6 +1432,25 @@ class AutonomousRepairAgent:
         probe_local = (
             self._probe_bridge_local_health if is_bridge else self._probe_local_health
         )
+
+        # NEVER falsely auto-resolve protocol/contract/500 external E2E failures based solely on /health 200!
+        if fingerprint.startswith("colab_e2e_probe_failed:") and not self._is_connectivity_only_external_probe(fingerprint):
+            bundle = self._collect_diagnostic_bundle(
+                client,
+                fingerprint=fingerprint,
+                reason="External E2E probe failed a protocol/contract/500 check; requires L3 root-cause triage (never suppressed by /health 200).",
+                target_service=target_svc,
+            )
+            return RepairDecision(
+                playbook_id="kb_l3_code_or_500_bug",
+                tier="L3_ESCALATE",
+                outcome="escalated_l3",
+                auto_fixed=False,
+                escalation_level="L3_ANTIGRAVITY",
+                resolution_note=f"Escalated external E2E contract/protocol failure (`{fingerprint}`) directly to Antigravity.",
+                repair_log=["Non-connectivity external probe failure cannot be verified by `/health` alone; escalating L3."],
+                diagnostic_bundle=bundle,
+            )
 
         # For TLS expiry warnings, check days remaining in evidence; reload Caddy to nudge ACME,
         # but always escalate L3 if critically close (< 7 days) after reload.
@@ -1259,7 +1475,9 @@ class AutonomousRepairAgent:
                 repair_log=[f"Post-check confirmed both local `{target_svc}` and public HTTPS are healthy."],
             )
 
-        allowed, recent_cnt = self._within_repair_budget(fingerprint, repair_history, now)
+        allowed, recent_cnt = self._within_repair_budget(
+            fingerprint, repair_history, now, unit_key=self.caddy_service_name
+        )
         if not allowed:
             bundle = self._collect_diagnostic_bundle(
                 client,
@@ -1279,13 +1497,24 @@ class AutonomousRepairAgent:
             )
 
         if not self.dry_run:
-            self._record_repair_attempt(fingerprint, repair_history, now)
+            self._record_repair_attempt(
+                fingerprint, repair_history, now, unit_key=self.caddy_service_name
+            )
             if not local_ok:
-                log.append(f"Upstream `{target_svc}` unhealthy; restarting upstream before Caddy reload.")
-                self._run_cmd(["systemctl", "restart", target_svc], timeout=20.0)
-                time.sleep(0.1 if "PYTEST_CURRENT_TEST" in os.environ else 2.5)
-                local_ok, _ = probe_local(client)
-                log.append(f"Post-restart `{target_svc}` local health ok={local_ok}.")
+                up_allowed, _ = self._within_repair_budget(
+                    fingerprint, repair_history, now, unit_key=target_svc
+                )
+                if up_allowed:
+                    self._record_repair_attempt(
+                        fingerprint, repair_history, now, unit_key=target_svc
+                    )
+                    log.append(f"Upstream `{target_svc}` unhealthy; restarting upstream before Caddy reload.")
+                    self._run_cmd(["systemctl", "restart", target_svc], timeout=20.0)
+                    time.sleep(0.1 if "PYTEST_CURRENT_TEST" in os.environ else 2.5)
+                    local_ok, _ = probe_local(client)
+                    log.append(f"Post-restart `{target_svc}` local health ok={local_ok}.")
+                else:
+                    log.append(f"Skipped upstream `{target_svc}` restart (unit flap budget exhausted).")
 
             caddy_reloaded = self._validate_and_reload_caddy(log)
             if caddy_reloaded:
@@ -1360,46 +1589,58 @@ class AutonomousRepairAgent:
 
         before_pct = self._disk_pct_reader(self.db_path.parent)
         log.append(f"Disk usage before reclaim: {before_pct:.1f}%.")
-        if not self.dry_run:
-            self._record_repair_attempt(fingerprint, repair_history, now)
-            rc_v, out_v, err_v = self._run_cmd(
-                ["journalctl", "--vacuum-time=7d", "--vacuum-size=250M"], timeout=20.0
+        if self.dry_run:
+            log.append("Dry-run enabled; skipping journalctl vacuum and WAL checkpoints.")
+            return RepairDecision(
+                playbook_id="kb_disk_and_journal_reclaim",
+                tier="L2_AUTO",
+                outcome="not_applicable",
+                auto_fixed=False,
+                escalation_level="NONE",
+                resolution_note="Dry-run: disk reclaim skipped.",
+                repair_log=log,
             )
-            log.append(
-                f"journalctl vacuum rc={rc_v}: {redact_secrets((out_v or err_v).strip())[:140]}"
-            )
-            # Online WAL checkpoint on both SQLite DBs if present
-            for label, dbp in (("ledger.db", self.db_path), ("bridge.db", self.bridge_db_path)):
-                if dbp.is_file():
+
+        self._record_repair_attempt(fingerprint, repair_history, now)
+        rc_v, out_v, err_v = self._run_cmd(
+            ["journalctl", "--vacuum-time=7d", "--vacuum-size=250M"], timeout=20.0
+        )
+        log.append(
+            f"journalctl vacuum rc={rc_v}: {redact_secrets((out_v or err_v).strip())[:140]}"
+        )
+        # Online WAL checkpoint on both SQLite DBs if present
+        for label, dbp in (("ledger.db", self.db_path), ("bridge.db", self.bridge_db_path)):
+            if dbp.is_file():
+                try:
+                    conn = sqlite3.connect(str(dbp), timeout=10.0)
                     try:
-                        conn = sqlite3.connect(str(dbp), timeout=10.0)
-                        try:
-                            conn.execute("PRAGMA busy_timeout = 10000;")
-                            res = conn.execute("PRAGMA wal_checkpoint(TRUNCATE);").fetchone()
-                            log.append(f"{label} WAL checkpoint: {res}")
-                        finally:
-                            conn.close()
-                        _repair_dir_ownership_x402swarm(dbp.parent)
-                    except Exception as exc:
-                        log.append(f"{label} WAL checkpoint warning: {exc}")
+                        conn.execute("PRAGMA busy_timeout = 10000;")
+                        res = conn.execute("PRAGMA wal_checkpoint(TRUNCATE);").fetchone()
+                        log.append(f"{label} WAL checkpoint: {res}")
+                    finally:
+                        conn.close()
+                    _repair_dir_ownership_x402swarm(dbp.parent)
+                except Exception as exc:
+                    log.append(f"{label} WAL checkpoint warning: {exc}")
 
         after_pct = self._disk_pct_reader(self.db_path.parent)
         log.append(f"Disk usage after reclaim: {after_pct:.1f}%.")
-        if after_pct < 90.0:
+        reclaimed_meaningfully = (after_pct < 80.0) or (after_pct < 90.0 and after_pct < before_pct)
+        if reclaimed_meaningfully:
             return RepairDecision(
                 playbook_id="kb_disk_and_journal_reclaim",
                 tier="L2_AUTO",
                 outcome="resolved",
                 auto_fixed=True,
                 escalation_level="NONE",
-                resolution_note=f"Reclaimed journal/WAL space (disk {before_pct:.1f}% -> {after_pct:.1f}% < 90%).",
+                resolution_note=f"Reclaimed journal/WAL space (disk {before_pct:.1f}% -> {after_pct:.1f}%).",
                 repair_log=log,
             )
 
         bundle = self._collect_diagnostic_bundle(
             client,
             fingerprint=fingerprint,
-            reason=f"Disk usage remains critical ({after_pct:.1f}% >= 90%) after journal & WAL cleanup.",
+            reason=f"Disk usage did not drop below threshold ({before_pct:.1f}% -> {after_pct:.1f}%) after journal & WAL cleanup.",
         )
         return RepairDecision(
             playbook_id="kb_disk_and_journal_reclaim",
@@ -1407,7 +1648,7 @@ class AutonomousRepairAgent:
             outcome="escalated_l3",
             auto_fixed=False,
             escalation_level="L3_ANTIGRAVITY",
-            resolution_note=f"Disk remains critical ({after_pct:.1f}%) after autonomous cleanup; escalated to Antigravity.",
+            resolution_note=f"Disk remains elevated ({after_pct:.1f}%) after autonomous cleanup; escalated to Antigravity.",
             repair_log=log,
             diagnostic_bundle=bundle,
         )
@@ -1438,7 +1679,9 @@ class AutonomousRepairAgent:
                 diagnostic_bundle=bundle,
             )
 
-        allowed, recent_cnt = self._within_repair_budget(fingerprint, repair_history, now)
+        allowed, recent_cnt = self._within_repair_budget(
+            fingerprint, repair_history, now, unit_key=unit
+        )
         if not allowed:
             bundle = self._collect_diagnostic_bundle(
                 client,
@@ -1459,7 +1702,7 @@ class AutonomousRepairAgent:
 
         log: list[str] = []
         if not self.dry_run:
-            self._record_repair_attempt(fingerprint, repair_history, now)
+            self._record_repair_attempt(fingerprint, repair_history, now, unit_key=unit)
             if unit == self.caddy_service_name:
                 ok_caddy = self._validate_and_reload_caddy(log)
                 if not ok_caddy:
@@ -1637,6 +1880,16 @@ class AutonomousRepairAgent:
             )
 
         if unfrozen_ids:
+            if self.dry_run:
+                return RepairDecision(
+                    playbook_id="kb_worker_unfreeze_verified",
+                    tier="L2_AUTO",
+                    outcome="not_applicable",
+                    auto_fixed=False,
+                    escalation_level="NONE",
+                    resolution_note=f"Dry-run: would unfreeze worker(s): {', '.join(unfrozen_ids)}.",
+                    repair_log=log + [f"Dry-run: skipped unfreezing {unfrozen_ids}."],
+                )
             return RepairDecision(
                 playbook_id="kb_worker_unfreeze_verified",
                 tier="L2_AUTO",
@@ -1664,7 +1917,9 @@ class AutonomousRepairAgent:
         now: int,
     ) -> RepairDecision:
         log: list[str] = []
-        allowed, recent_cnt = self._within_repair_budget(fingerprint, repair_history, now)
+        allowed, recent_cnt = self._within_repair_budget(
+            fingerprint, repair_history, now, unit_key=self.service_name
+        )
         if not allowed:
             bundle = self._collect_diagnostic_bundle(
                 client,
@@ -1683,7 +1938,9 @@ class AutonomousRepairAgent:
             )
 
         if not self.dry_run:
-            self._record_repair_attempt(fingerprint, repair_history, now)
+            self._record_repair_attempt(
+                fingerprint, repair_history, now, unit_key=self.service_name
+            )
             rc, _, err = self._run_cmd(["systemctl", "restart", self.service_name], timeout=20.0)
             if rc == 0:
                 time.sleep(0.1 if "PYTEST_CURRENT_TEST" in os.environ else 2.5)
@@ -1767,6 +2024,16 @@ class AutonomousRepairAgent:
                 repair_log=["Repair budget exceeded for kb_sqlite_wal_checkpoint."],
                 diagnostic_bundle=bundle,
             )
+        if self.dry_run:
+            return RepairDecision(
+                playbook_id="kb_sqlite_wal_checkpoint",
+                tier="L2_AUTO",
+                outcome="not_applicable",
+                auto_fixed=False,
+                escalation_level="NONE",
+                resolution_note="Dry-run: WAL checkpoint skipped.",
+                repair_log=["Dry-run enabled; skipped ownership repair and WAL checkpoint."],
+            )
         self._record_repair_attempt(fingerprint, repair_history, now)
         log: list[str] = []
         fixed = _repair_dir_ownership_x402swarm(self.db_path.parent)
@@ -1823,6 +2090,168 @@ class AutonomousRepairAgent:
                 diagnostic_bundle=bundle,
             )
 
+    def _dispatch_repair(
+        self,
+        *,
+        fp: str,
+        kind: str,
+        severity: str,
+        evidence: str,
+        repair_history: dict[str, list[int]],
+        client: httpx.Client,
+        ts: int,
+    ) -> RepairDecision:
+        if fp.startswith("caddy_http_error:") or fp.startswith("caddy_error:"):
+            return self._handle_caddy_error(
+                fingerprint=fp,
+                evidence=evidence,
+                repair_history=repair_history,
+                client=client,
+                now=ts,
+            )
+
+        if fp in ("ollama_ps_unreachable", "ollama_evicted_from_ram", "ollama_service_down") or fp.startswith(
+            "caddy_slow_latency:"
+        ):
+            return self._handle_ollama_recovery(
+                fingerprint=fp,
+                repair_history=repair_history,
+                client=client,
+                now=ts,
+            )
+
+        if fp in ("bridge_service_unhealthy", "bridge_oauth_discovery_degraded") or fp.startswith(
+            "bridge_external_probe_failed:"
+        ):
+            return self._handle_bridge_service_recovery(
+                fingerprint=fp,
+                evidence=evidence,
+                repair_history=repair_history,
+                client=client,
+                now=ts,
+            )
+
+        if fp in (
+            "bridge_db_wal_pressure",
+            "bridge_db_ownership_drift",
+            "bridge_oauth_expired_bloat",
+            "bridge_db_readonly_or_locked",
+        ):
+            return self._handle_bridge_db_maintenance(
+                fingerprint=fp,
+                repair_history=repair_history,
+                client=client,
+                now=ts,
+            )
+
+        if fp.startswith("colab_e2e_probe_failed:") and "solana" in fp.lower():
+            return self._handle_solana_rail_refresh(
+                fingerprint=fp,
+                repair_history=repair_history,
+                client=client,
+                now=ts,
+            )
+
+        if (
+            fp.startswith("external_https_unreachable")
+            or fp == "caddy_tls_or_proxy_degraded"
+            or fp.startswith("colab_e2e_probe_failed:")
+            or fp.startswith("tls_cert_expiring_soon:")
+        ):
+            return self._handle_caddy_multidomain_recovery(
+                fingerprint=fp,
+                evidence=evidence,
+                repair_history=repair_history,
+                client=client,
+                now=ts,
+            )
+
+        if fp in ("disk_pressure_high", "journal_disk_pressure"):
+            return self._handle_disk_and_journal_reclaim(
+                fingerprint=fp,
+                repair_history=repair_history,
+                client=client,
+                now=ts,
+            )
+
+        if fp.startswith("systemd_unit_inactive:") or fp.startswith("systemd_timer_inactive:"):
+            return self._handle_systemd_unit_recovery(
+                fingerprint=fp,
+                repair_history=repair_history,
+                client=client,
+                now=ts,
+            )
+
+        if fp == "worker_circuit_breaker_tripped":
+            return self._handle_worker_circuit_breaker(
+                fingerprint=fp,
+                repair_history=repair_history,
+                client=client,
+                now=ts,
+            )
+
+        if fp.startswith("solana_rail_degraded") or fp.startswith("rest_402_missing_solana"):
+            return self._handle_solana_rail_refresh(
+                fingerprint=fp,
+                repair_history=repair_history,
+                client=client,
+                now=ts,
+            )
+
+        if fp == "wal_or_disk_pressure" or fp.startswith("db_ownership_drift:") or fp.startswith("sqlite_readonly:"):
+            return self._handle_wal_checkpoint(
+                fingerprint=fp,
+                repair_history=repair_history,
+                client=client,
+                now=ts,
+            )
+
+        if fp in (
+            "cdp_facilitator_auth_degraded",
+            "cdp_bazaar_partial_delisting",
+            "payai_bazaar_partial_delisting",
+        ):
+            bundle = self._collect_diagnostic_bundle(
+                client,
+                fingerprint=fp,
+                reason="Facilitator auth or Bazaar listing drop is outside L1/L2 scope.",
+            )
+            return RepairDecision(
+                playbook_id="kb_l3_facilitator_or_bazaar",
+                tier="L3_ESCALATE",
+                outcome="escalated_l3",
+                auto_fixed=False,
+                escalation_level="L3_ANTIGRAVITY",
+                resolution_note="Escalated facilitator/Bazaar incident to Antigravity with diagnostic bundle.",
+                repair_log=[f"Matched L3 playbook for `{fp}`."],
+                diagnostic_bundle=bundle,
+            )
+
+        # Default for any unhandled PROBLEM -> escalate L3_ANTIGRAVITY with diagnostics
+        if kind == "PROBLEM":
+            bundle = self._collect_diagnostic_bundle(
+                client,
+                fingerprint=fp,
+                reason="No matching L1/L2 autonomous repair playbook.",
+            )
+            return RepairDecision(
+                playbook_id="kb_l3_unknown_problem",
+                tier="L3_ESCALATE",
+                outcome="escalated_l3",
+                auto_fixed=False,
+                escalation_level="L3_ANTIGRAVITY",
+                resolution_note="Incident is beyond autonomous L1/L2 scope; escalated to Antigravity.",
+                repair_log=[f"No L1/L2 runbook matched `{fp}`; collected L3 diagnostic bundle."],
+                diagnostic_bundle=bundle,
+            )
+
+        # Non-problem ISSUE (e.g. stale Colab heartbeat) stays informational without L3 escalation
+        return RepairDecision(
+            playbook_id="none",
+            tier="L1_AUTO",
+            outcome="not_applicable",
+        )
+
     def evaluate_and_repair(
         self,
         *,
@@ -1833,7 +2262,7 @@ class AutonomousRepairAgent:
         repair_history: dict[str, list[int]],
         now: int | None = None,
     ) -> RepairDecision:
-        """Match an incident against the Knowledge Base, execute safe L1/L2 repair, or escalate L3."""
+        """Match an incident against the Knowledge Base under an advisory flock mutex, execute safe L1/L2 repair, log audit trail, or escalate L3."""
         ts = int(now if now is not None else time.time())
         fp = (fingerprint or "").strip()
 
@@ -1845,150 +2274,28 @@ class AutonomousRepairAgent:
                 outcome="not_applicable",
             )
 
+        t0 = time.perf_counter()
         owns_client = self._http_client is None
         client = self._http_client or httpx.Client(timeout=10.0)
         try:
-            if fp.startswith("caddy_http_error:") or fp.startswith("caddy_error:"):
-                return self._handle_caddy_error(
-                    fingerprint=fp,
+            with self._remediation_lock():
+                decision = self._dispatch_repair(
+                    fp=fp,
+                    kind=kind,
+                    severity=severity,
                     evidence=evidence,
                     repair_history=repair_history,
                     client=client,
-                    now=ts,
+                    ts=ts,
                 )
-
-            if fp in ("ollama_ps_unreachable", "ollama_evicted_from_ram", "ollama_service_down") or fp.startswith(
-                "caddy_slow_latency:"
-            ):
-                return self._handle_ollama_recovery(
-                    fingerprint=fp,
-                    repair_history=repair_history,
-                    client=client,
-                    now=ts,
-                )
-
-            if fp in ("bridge_service_unhealthy", "bridge_oauth_discovery_degraded") or fp.startswith(
-                "bridge_external_probe_failed:"
-            ):
-                return self._handle_bridge_service_recovery(
-                    fingerprint=fp,
-                    repair_history=repair_history,
-                    client=client,
-                    now=ts,
-                )
-
-            if fp in (
-                "bridge_db_wal_pressure",
-                "bridge_db_ownership_drift",
-                "bridge_oauth_expired_bloat",
-                "bridge_db_readonly_or_locked",
-            ):
-                return self._handle_bridge_db_maintenance(
-                    fingerprint=fp,
-                    repair_history=repair_history,
-                    client=client,
-                    now=ts,
-                )
-
-            if (
-                fp.startswith("external_https_unreachable")
-                or fp == "caddy_tls_or_proxy_degraded"
-                or fp.startswith("colab_e2e_probe_failed:")
-                or fp.startswith("tls_cert_expiring_soon:")
-            ):
-                return self._handle_caddy_multidomain_recovery(
-                    fingerprint=fp,
-                    evidence=evidence,
-                    repair_history=repair_history,
-                    client=client,
-                    now=ts,
-                )
-
-            if fp in ("disk_pressure_high", "journal_disk_pressure"):
-                return self._handle_disk_and_journal_reclaim(
-                    fingerprint=fp,
-                    repair_history=repair_history,
-                    client=client,
-                    now=ts,
-                )
-
-            if fp.startswith("systemd_unit_inactive:") or fp.startswith("systemd_timer_inactive:"):
-                return self._handle_systemd_unit_recovery(
-                    fingerprint=fp,
-                    repair_history=repair_history,
-                    client=client,
-                    now=ts,
-                )
-
-            if fp == "worker_circuit_breaker_tripped":
-                return self._handle_worker_circuit_breaker(
-                    fingerprint=fp,
-                    repair_history=repair_history,
-                    client=client,
-                    now=ts,
-                )
-
-            if fp.startswith("solana_rail_degraded") or fp.startswith("rest_402_missing_solana"):
-                return self._handle_solana_rail_refresh(
-                    fingerprint=fp,
-                    repair_history=repair_history,
-                    client=client,
-                    now=ts,
-                )
-
-            if fp == "wal_or_disk_pressure" or fp.startswith("db_ownership_drift:") or fp.startswith("sqlite_readonly:"):
-                return self._handle_wal_checkpoint(
-                    fingerprint=fp,
-                    repair_history=repair_history,
-                    client=client,
-                    now=ts,
-                )
-
-            if fp in (
-                "cdp_facilitator_auth_degraded",
-                "cdp_bazaar_partial_delisting",
-                "payai_bazaar_partial_delisting",
-            ):
-                bundle = self._collect_diagnostic_bundle(
-                    client,
-                    fingerprint=fp,
-                    reason="Facilitator auth or Bazaar listing drop is outside L1/L2 scope.",
-                )
-                return RepairDecision(
-                    playbook_id="kb_l3_facilitator_or_bazaar",
-                    tier="L3_ESCALATE",
-                    outcome="escalated_l3",
-                    auto_fixed=False,
-                    escalation_level="L3_ANTIGRAVITY",
-                    resolution_note="Escalated facilitator/Bazaar incident to Antigravity with diagnostic bundle.",
-                    repair_log=[f"Matched L3 playbook for `{fp}`."],
-                    diagnostic_bundle=bundle,
-                )
-
-            # Default for any unhandled PROBLEM -> escalate L3_ANTIGRAVITY with diagnostics
-            if kind == "PROBLEM":
-                bundle = self._collect_diagnostic_bundle(
-                    client,
-                    fingerprint=fp,
-                    reason="No matching L1/L2 autonomous repair playbook.",
-                )
-                return RepairDecision(
-                    playbook_id="kb_l3_unknown_problem",
-                    tier="L3_ESCALATE",
-                    outcome="escalated_l3",
-                    auto_fixed=False,
-                    escalation_level="L3_ANTIGRAVITY",
-                    resolution_note="Incident is beyond autonomous L1/L2 scope; escalated to Antigravity.",
-                    repair_log=[f"No L1/L2 runbook matched `{fp}`; collected L3 diagnostic bundle."],
-                    diagnostic_bundle=bundle,
-                )
-
-            # Non-problem ISSUE (e.g. stale Colab heartbeat) stays informational without L3 escalation
-            return RepairDecision(
-                playbook_id="none",
-                tier="L1_AUTO",
-                outcome="not_applicable",
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            self._append_audit_log(
+                fingerprint=fp,
+                decision=decision,
+                now=ts,
+                elapsed_ms=elapsed_ms,
             )
+            return decision
         finally:
             if owns_client:
                 client.close()

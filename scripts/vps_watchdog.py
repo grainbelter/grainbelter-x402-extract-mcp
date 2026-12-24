@@ -25,6 +25,8 @@ using zero Antigravity/Gemini tokens and $0/mo extra infrastructure cost:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import json
 import os
 import pwd
@@ -34,7 +36,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from urllib.parse import urlparse
 
 import httpx
@@ -45,9 +47,11 @@ DEFAULT_MIN_GAS_WEI = 500_000_000_000_000  # 0.0005 ETH on Base L2
 DEFAULT_GAS_CHECK_INTERVAL_SECONDS = 3_600
 DEFAULT_CONSECUTIVE_STRIKES = 2
 DEFAULT_RESTART_COOLDOWN_SECONDS = 300
+DEFAULT_MAX_RESTARTS_PER_6H = 3
 DEFAULT_ALERT_COOLDOWN_SECONDS = 1_800
 DEFAULT_MAX_DISK_PCT = 85.0
 DEFAULT_MIN_AVAIL_MEM_MB = 384
+WATCHDOG_UA_HEADER = {"User-Agent": "x402-watchdog/1.0"}
 
 
 @dataclass
@@ -104,6 +108,17 @@ class WatchdogConfig:
                 os.getenv(
                     "WATCHDOG_RESTART_COOLDOWN_SECONDS",
                     str(DEFAULT_RESTART_COOLDOWN_SECONDS),
+                )
+            ),
+        )
+    )
+    max_restarts_per_6h: int = field(
+        default_factory=lambda: max(
+            1,
+            int(
+                os.getenv(
+                    "WATCHDOG_MAX_RESTARTS_PER_6H",
+                    str(DEFAULT_MAX_RESTARTS_PER_6H),
                 )
             ),
         )
@@ -170,7 +185,7 @@ def _probe_rest_and_discovery(client: httpx.Client, public_base_url: str) -> tup
         r_402 = client.post(
             f"{base}/api/v1/validate_json_schema",
             json={},
-            headers={"User-Agent": "x402-watchdog/1.0"},
+            headers=WATCHDOG_UA_HEADER,
         )
         if r_402.status_code != 402:
             issues.append(f"rest_402={r_402.status_code}")
@@ -194,7 +209,7 @@ def _probe_rest_and_discovery(client: httpx.Client, public_base_url: str) -> tup
 
     for path in ("/.well-known/x402", "/openapi.json", "/llms.txt"):
         try:
-            rd = client.get(f"{base}{path}")
+            rd = client.get(f"{base}{path}", headers=WATCHDOG_UA_HEADER)
             if rd.status_code != 200:
                 issues.append(f"{path}={rd.status_code}")
         except Exception as exc:
@@ -368,9 +383,43 @@ def _default_disk_vacuumer() -> tuple[bool, str]:
     return False, err[:160]
 
 
+@contextlib.contextmanager
+def _remediation_lock_nonblocking(state_dir: Path) -> Iterator[bool]:
+    """Try acquiring the shared remediation.lock mutex non-blockingly so Watchdog never collides with Sentinel."""
+    lock_path = state_dir / "remediation.lock"
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o660)
+        if os.geteuid() == 0:
+            try:
+                pw = pwd.getpwnam("x402swarm")
+                os.chown(lock_path, pw.pw_uid, pw.pw_gid)
+                os.chmod(lock_path, 0o660)
+            except (KeyError, OSError):
+                pass
+    except OSError:
+        yield True
+        return
+    locked = False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locked = True
+        except BlockingIOError:
+            locked = False
+        yield locked
+    finally:
+        if locked:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        os.close(fd)
+
+
 def _probe_json_ok(client: httpx.Client, url: str, *, require_status_ok: bool) -> tuple[bool, str]:
     try:
-        resp = client.get(url)
+        resp = client.get(url, headers=WATCHDOG_UA_HEADER)
         if resp.status_code != 200:
             return False, f"http_{resp.status_code}"
         if require_status_ok:
@@ -574,18 +623,31 @@ def run_watchdog_cycle(
             strikes["caddy.service"] = 0
 
         restarted: list[dict[str, Any]] = []
+        flap_quarantined: list[str] = []
         units_order = (
             "ollama.service",
             "x402-extract-mcp.service",
             "agy-bridge-mcp.service",
             "caddy.service",
         )
+        six_hours_ago = ts - (6 * 3600)
         for unit in units_order:
             unit_strikes = int(strikes.get(unit, 0))
             last_restart = int(state["last_restart_at"].get(unit, 0))
             cooldown_ready = (ts - last_restart) >= cfg.restart_cooldown_seconds
+            unit_restarts_6h = sum(
+                1
+                for ev in state["restart_events"]
+                if ev.get("unit") == unit and int(ev.get("timestamp") or 0) >= six_hours_ago
+            )
             if auto_heal and unit_strikes >= cfg.consecutive_strikes and cooldown_ready:
-                ok_restart, r_detail = restart_fn(unit)
+                if unit_restarts_6h >= cfg.max_restarts_per_6h:
+                    flap_quarantined.append(f"{unit}:{unit_restarts_6h}/{cfg.max_restarts_per_6h}_in_6h")
+                    continue
+                with _remediation_lock_nonblocking(cfg.state_path.parent) as got_lock:
+                    if not got_lock:
+                        continue
+                    ok_restart, r_detail = restart_fn(unit)
                 state["last_restart_at"][unit] = ts
                 if ok_restart:
                     state["auto_restarts_total"] = int(state.get("auto_restarts_total", 0)) + 1
@@ -619,6 +681,8 @@ def run_watchdog_cycle(
 
         mem_avail_mb = read_mem()
         warnings: list[str] = []
+        if flap_quarantined:
+            warnings.append("restart_flap_quarantine:" + ",".join(flap_quarantined))
         if check_tls and cfg.check_rest_discovery and not rest_disc_ok:
             warnings.append(f"rest_discovery_degraded:{rest_disc_detail}")
         if disk_pct >= cfg.max_disk_pct:

@@ -30,7 +30,9 @@ What Layer 1 checks every 10 minutes (zero AI token burn):
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import os
@@ -46,7 +48,7 @@ import uuid
 from dataclasses import dataclass, field
 from html import escape as _esc
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from urllib.parse import urlparse
 
 import httpx
@@ -271,10 +273,33 @@ class SentinelEvent:
 
 
 class SentinelQueueStore:
-    """File-backed unified queue shared by VPS Sentinel, 24/7 Google Colab, and Antigravity."""
+    """File-backed unified queue shared by VPS Sentinel, External Black-Box Sentinel, and Antigravity (flock-serialized)."""
 
     def __init__(self, queue_path: str | Path) -> None:
         self.queue_path = Path(queue_path)
+
+    @contextlib.contextmanager
+    def _lock(self) -> Iterator[None]:
+        lock_path = self.queue_path.with_suffix(".lock")
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o660)
+            _chown_x402swarm_if_root(lock_path)
+            try:
+                os.chmod(lock_path, 0o660)
+            except OSError:
+                pass
+        except OSError:
+            yield
+            return
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
 
     def load(self) -> dict[str, Any]:
         if not self.queue_path.is_file():
@@ -313,16 +338,14 @@ class SentinelQueueStore:
         data["events"] = events
         _atomic_write_json(self.queue_path, data)
 
-    def upsert_events(
+    def _merge_events_unlocked(
         self,
+        data: dict[str, Any],
         incoming: list[SentinelEvent],
         *,
-        now: int | None = None,
-        cooldown_seconds: int = DEFAULT_ALERT_COOLDOWN_SECONDS,
-    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        """Merge events by fingerprint; return `(queue_data, newly_notifiable_events)`."""
-        ts = int(now if now is not None else time.time())
-        data = self.load()
+        ts: int,
+        cooldown_seconds: int,
+    ) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = list(data.get("events") or [])
         last_notified: dict[str, int] = {
             str(k): int(v)
@@ -389,8 +412,77 @@ class SentinelQueueStore:
         data["events"] = events
         data["last_notified_by_fingerprint"] = last_notified
         data["updated_at"] = ts
-        self.save(data)
-        return data, notifiable
+        return notifiable
+
+    def upsert_events(
+        self,
+        incoming: list[SentinelEvent],
+        *,
+        now: int | None = None,
+        cooldown_seconds: int = DEFAULT_ALERT_COOLDOWN_SECONDS,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Merge events by fingerprint under flock; return `(queue_data, newly_notifiable_events)`."""
+        ts = int(now if now is not None else time.time())
+        with self._lock():
+            data = self.load()
+            notifiable = self._merge_events_unlocked(
+                data, incoming, ts=ts, cooldown_seconds=cooldown_seconds
+            )
+            self.save(data)
+            return data, notifiable
+
+    def commit_scan_results(
+        self,
+        incoming: list[SentinelEvent],
+        *,
+        ext_updates: dict[str, dict[str, Any]],
+        scan_summary: dict[str, Any],
+        now: int | None = None,
+        cooldown_seconds: int = DEFAULT_ALERT_COOLDOWN_SECONDS,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Atomically reload fresh queue under flock, apply external-event repair updates, merge findings, and save without clobbering concurrent ingests/ACKs."""
+        ts = int(now if now is not None else time.time())
+        with self._lock():
+            data = self.load()
+            last_notified: dict[str, int] = {
+                str(k): int(v)
+                for k, v in (data.get("last_notified_by_fingerprint") or {}).items()
+                if isinstance(v, (int, float))
+            }
+            extra_notifiable: list[dict[str, Any]] = []
+            if ext_updates:
+                for ev in data.get("events", []):
+                    if not isinstance(ev, dict) or ev.get("status") != "open":
+                        continue
+                    eid = str(ev.get("event_id") or "")
+                    patch = ext_updates.get(eid)
+                    if not patch:
+                        continue
+                    was_l3 = ev.get("escalation_level") == "L3_ANTIGRAVITY"
+                    ev.update(patch)
+                    if (
+                        not was_l3
+                        and ev.get("status") == "open"
+                        and ev.get("escalation_level") == "L3_ANTIGRAVITY"
+                    ):
+                        fp = str(ev.get("fingerprint") or "")
+                        prev_sent = last_notified.get(fp, 0)
+                        if (ts - prev_sent) >= cooldown_seconds:
+                            extra_notifiable.append(ev)
+                            last_notified[fp] = ts
+                data["last_notified_by_fingerprint"] = last_notified
+
+            notifiable = self._merge_events_unlocked(
+                data, incoming, ts=ts, cooldown_seconds=cooldown_seconds
+            )
+            seen_ids = {str(e.get("event_id") or "") for e in notifiable}
+            for ex in extra_notifiable:
+                if str(ex.get("event_id") or "") not in seen_ids:
+                    notifiable.append(ex)
+            data["latest_scan_summary"] = scan_summary
+            data["updated_at"] = ts
+            self.save(data)
+            return data, notifiable
 
     def ingest_external_report(
         self,
@@ -399,7 +491,7 @@ class SentinelQueueStore:
         now: int | None = None,
         cooldown_seconds: int = DEFAULT_ALERT_COOLDOWN_SECONDS,
     ) -> dict[str, Any]:
-        """Ingest a 24/7 Google Colab heartbeat and optional problem/opportunity events."""
+        """Ingest a 24/7 external sentinel heartbeat and optional problem/opportunity events under flock."""
         ts = int(now if now is not None else time.time())
         raw_events = payload.get("events") if isinstance(payload.get("events"), list) else []
         parsed_events: list[SentinelEvent] = []
@@ -425,7 +517,7 @@ class SentinelQueueStore:
                     severity=sev,
                     source=str(item.get("source") or "colab_24x7").strip()[:40],
                     title=title,
-                    evidence=str(item.get("evidence") or "Reported by external 24/7 Colab Sentinel.")[:1500],
+                    evidence=str(item.get("evidence") or "Reported by external 24/7 Sentinel.")[:1500],
                     recommended_action=str(
                         item.get("recommended_action") or "Inspect finding in Antigravity 24/7 sentinel queue."
                     )[:800],
@@ -434,34 +526,43 @@ class SentinelQueueStore:
                 )
             )
 
-        data, notifiable = self.upsert_events(
-            parsed_events,
-            now=ts,
-            cooldown_seconds=cooldown_seconds,
-        )
-
-        hb = payload.get("heartbeat")
-        if isinstance(hb, dict):
-            try:
-                lat_ms = float(hb.get("external_latency_ms", 0.0) or 0.0)
-            except (TypeError, ValueError):
-                lat_ms = 0.0
-            try:
-                checks_n = int(hb.get("checks_completed", 0) or 0)
-            except (TypeError, ValueError):
-                checks_n = 0
-            data["colab_heartbeat"] = {
-                "last_seen_at": ts,
-                "runtime_tier": str(hb.get("runtime_tier") or "cpu")[:32],
-                "ollama_model": str(hb.get("ollama_model") or "none")[:64],
-                "external_e2e_ok": bool(hb.get("external_e2e_ok", True)),
-                "external_latency_ms": lat_ms,
-                "cdp_indexed_count": hb.get("cdp_indexed_count"),
-                "payai_indexed_count": hb.get("payai_indexed_count"),
-                "checks_completed": checks_n,
-                "notes": str(hb.get("notes") or "")[:300],
-            }
-            data["updated_at"] = ts
+        with self._lock():
+            data = self.load()
+            notifiable = self._merge_events_unlocked(
+                data, parsed_events, ts=ts, cooldown_seconds=cooldown_seconds
+            )
+            hb = payload.get("heartbeat")
+            if isinstance(hb, dict):
+                try:
+                    lat_ms = float(hb.get("external_latency_ms", 0.0) or 0.0)
+                except (TypeError, ValueError):
+                    lat_ms = 0.0
+                try:
+                    checks_n = int(hb.get("checks_completed", 0) or 0)
+                except (TypeError, ValueError):
+                    checks_n = 0
+                bridge_lat_raw = hb.get("bridge_latency_ms")
+                try:
+                    bridge_lat_ms = float(bridge_lat_raw) if bridge_lat_raw is not None else None
+                except (TypeError, ValueError):
+                    bridge_lat_ms = None
+                hb_rec: dict[str, Any] = {
+                    "last_seen_at": ts,
+                    "runtime_tier": str(hb.get("runtime_tier") or "cpu")[:32],
+                    "ollama_model": str(hb.get("ollama_model") or "none")[:64],
+                    "external_e2e_ok": bool(hb.get("external_e2e_ok", True)),
+                    "external_latency_ms": lat_ms,
+                    "cdp_indexed_count": hb.get("cdp_indexed_count"),
+                    "payai_indexed_count": hb.get("payai_indexed_count"),
+                    "checks_completed": checks_n,
+                    "notes": str(hb.get("notes") or "")[:300],
+                }
+                if "bridge_e2e_ok" in hb:
+                    hb_rec["bridge_e2e_ok"] = bool(hb.get("bridge_e2e_ok"))
+                if bridge_lat_ms is not None:
+                    hb_rec["bridge_latency_ms"] = bridge_lat_ms
+                data["colab_heartbeat"] = hb_rec
+                data["updated_at"] = ts
             self.save(data)
 
         open_events = [e for e in data.get("events", []) if e.get("status") == "open"]
@@ -486,26 +587,27 @@ class SentinelQueueStore:
         ts = int(now if now is not None else time.time())
         fp_set = {f.strip() for f in (fingerprints or []) if f and f.strip()}
         id_set = {i.strip() for i in (event_ids or []) if i and i.strip()}
-        data = self.load()
-        acked = 0
-        for ev in data.get("events", []):
-            if not isinstance(ev, dict) or ev.get("status") != "open":
-                continue
-            if (
-                acknowledge_all
-                or str(ev.get("fingerprint") or "") in fp_set
-                or str(ev.get("event_id") or "") in id_set
-            ):
-                ev["status"] = "acknowledged"
-                ev["acknowledged_at"] = ts
-                ev["updated_at"] = ts
-                if note:
-                    ev["resolution_note"] = note[:500]
-                acked += 1
-        if acked > 0:
-            data["updated_at"] = ts
-            self.save(data)
-        return acked
+        with self._lock():
+            data = self.load()
+            acked = 0
+            for ev in data.get("events", []):
+                if not isinstance(ev, dict) or ev.get("status") != "open":
+                    continue
+                if (
+                    acknowledge_all
+                    or str(ev.get("fingerprint") or "") in fp_set
+                    or str(ev.get("event_id") or "") in id_set
+                ):
+                    ev["status"] = "acknowledged"
+                    ev["acknowledged_at"] = ts
+                    ev["updated_at"] = ts
+                    if note:
+                        ev["resolution_note"] = note[:500]
+                    acked += 1
+            if acked > 0:
+                data["updated_at"] = ts
+                self.save(data)
+            return acked
 
     def snapshot(self) -> dict[str, Any]:
         data = self.load()
@@ -1550,7 +1652,7 @@ class Sentinel24x7:
 
             # Also attempt autonomous self-healing on any open externally ingested PROBLEM events
             # (e.g., from GitHub Actions external-sentinel.yml) before escalating to L3!
-            ext_changed = False
+            ext_updates: dict[str, dict[str, Any]] = {}
             for ext_ev in current_queue.get("events", []):
                 if (
                     not isinstance(ext_ev, dict)
@@ -1561,7 +1663,8 @@ class Sentinel24x7:
                 ):
                     continue
                 ext_fp = str(ext_ev.get("fingerprint") or "").strip()
-                if not ext_fp:
+                ext_id = str(ext_ev.get("event_id") or "").strip()
+                if not ext_fp or not ext_id:
                     continue
                 ext_dec = active_repair_agent.evaluate_and_repair(
                     fingerprint=ext_fp,
@@ -1572,31 +1675,33 @@ class Sentinel24x7:
                     now=ts,
                 )
                 if ext_dec.outcome in ("resolved", "suppressed_benign"):
-                    ext_ev["auto_fixed"] = True
-                    ext_ev["status"] = "acknowledged"
-                    ext_ev["acknowledged_at"] = ts
-                    ext_ev["updated_at"] = ts
-                    ext_ev["resolution_note"] = ext_dec.resolution_note
-                    ext_ev["repair_playbook"] = ext_dec.playbook_id
-                    ext_ev["repair_log"] = ext_dec.repair_log
+                    ext_updates[ext_id] = {
+                        "auto_fixed": True,
+                        "status": "acknowledged",
+                        "acknowledged_at": ts,
+                        "updated_at": ts,
+                        "resolution_note": ext_dec.resolution_note,
+                        "repair_playbook": ext_dec.playbook_id,
+                        "repair_log": ext_dec.repair_log,
+                    }
                     auto_repaired_count += 1
-                    ext_changed = True
                 elif ext_dec.outcome == "escalated_l3":
-                    ext_ev["escalation_level"] = "L3_ANTIGRAVITY"
-                    ext_ev["updated_at"] = ts
-                    ext_ev["repair_playbook"] = ext_dec.playbook_id
-                    ext_ev["repair_log"] = ext_dec.repair_log
-                    ext_ev["diagnostic_bundle"] = ext_dec.diagnostic_bundle
+                    patch: dict[str, Any] = {
+                        "escalation_level": "L3_ANTIGRAVITY",
+                        "updated_at": ts,
+                        "repair_playbook": ext_dec.playbook_id,
+                        "repair_log": ext_dec.repair_log,
+                        "diagnostic_bundle": ext_dec.diagnostic_bundle,
+                    }
                     if ext_dec.resolution_note:
-                        ext_ev["resolution_note"] = ext_dec.resolution_note
+                        patch["resolution_note"] = ext_dec.resolution_note
+                    ext_updates[ext_id] = patch
                     l3_escalated_count += 1
-                    ext_changed = True
-            if ext_changed:
-                current_queue["updated_at"] = ts
-                self.queue_store.save(current_queue)
+        else:
+            ext_updates = {}
         prev_state["repair_history"] = repair_history
 
-        # Persist merged queue + scan summary
+        # Persist merged queue + scan summary atomically under flock without clobbering concurrent ingests/ACKs
         scan_summary = {
             "scanned_at": ts,
             "monitored_requests_12m": log_forensics["monitored_requests"],
@@ -1616,9 +1721,12 @@ class Sentinel24x7:
             "system_health": system_health,
         }
 
-        queue_data, newly_notifiable = self.queue_store.upsert_events(findings, now=ts)
-        queue_data["latest_scan_summary"] = scan_summary
-        self.queue_store.save(queue_data)
+        queue_data, newly_notifiable = self.queue_store.commit_scan_results(
+            findings,
+            ext_updates=ext_updates,
+            scan_summary=scan_summary,
+            now=ts,
+        )
         self._save_state(prev_state)
 
         # ------------------------------------------------------------------

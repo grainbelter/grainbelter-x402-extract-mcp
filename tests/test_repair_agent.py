@@ -481,3 +481,135 @@ def test_repair_agent_ollama_recovery_unblocks_worker_unfreeze_and_disk_systemd_
         assert d_sweep.outcome == "escalated_l3"
         assert d_sweep.escalation_level == "L3_ANTIGRAVITY"
 
+
+def test_triad_adversarial_fixes_no_false_green_per_unit_cap_dry_run_and_redaction(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "triad_fixes.db"
+    SwarmLedger(db_path)
+
+    # 1. Extended redaction covers Resend keys, OAuth access/refresh tokens, and ?code= query params
+    raw_secret = (
+        "resend=re_AbCdEfGhIjKlMnOpQrSt "
+        '{"access_token": "tok_live_secret_123", "refresh_token": "ref_live_secret_456"} '
+        "GET /authorize?code=authcode_9999&state=xyz"
+    )
+    cleaned = redact_secrets(raw_secret)
+    assert "re_AbCdEfGh" not in cleaned
+    assert "tok_live_secret_123" not in cleaned
+    assert "ref_live_secret_456" not in cleaned
+    assert "authcode_9999" not in cleaned
+
+    restarts: list[str] = []
+
+    def fake_cmd(args: list[str], timeout: float = 15.0) -> tuple[int, str, str]:
+        if args[:2] == ["systemctl", "restart"]:
+            restarts.append(args[2])
+        return 0, "active\n", ""
+
+    def all_ok_http(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/health" or req.url.path == "/bridge/health":
+            return httpx.Response(200, json={"status": "ok", "service": "agy-bridge-mcp", "journal_mode": "wal"})
+        if req.url.path == "/.well-known/oauth-authorization-server":
+            return httpx.Response(200, json={"authorization_endpoint": "https://mcpmultitool.com/authorize"})
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(all_ok_http)) as client:
+        agent = AutonomousRepairAgent(
+            db_path=db_path,
+            cmd_runner=fake_cmd,
+            http_client=client,
+            max_repairs_per_window=2,
+        )
+        history: dict[str, list[int]] = {}
+
+        # 2. Protocol/contract external E2E failure MUST escalate L3 even when /health is 200 OK!
+        d_contract = agent.evaluate_and_repair(
+            fingerprint="colab_e2e_probe_failed:mcp,rest_402",
+            kind="PROBLEM",
+            severity="CRITICAL",
+            evidence="mcp_tools_list_http_403",
+            repair_history=history,
+            now=1_900_000_000,
+        )
+        assert d_contract.outcome == "escalated_l3"
+        assert d_contract.auto_fixed is False
+        assert d_contract.escalation_level == "L3_ANTIGRAVITY"
+
+        # 3. Potential auth bypass on mcpmultitool.com MUST escalate L3 immediately without restart!
+        d_bypass = agent.evaluate_and_repair(
+            fingerprint="bridge_external_probe_failed:auth_bypass",
+            kind="PROBLEM",
+            severity="CRITICAL",
+            evidence="bridge_mcp_slash_expected_401_got_200",
+            repair_history=history,
+            now=1_900_000_010,
+        )
+        assert d_bypass.outcome == "escalated_l3"
+        assert d_bypass.escalation_level == "L3_ANTIGRAVITY"
+        assert restarts == []
+
+        # 4. Per-unit flap cap stops 3rd restart even across 3 DIFFERENT fingerprints for the same unit!
+        def down_http(req: httpx.Request) -> httpx.Response:
+            return httpx.Response(503)
+
+    with httpx.Client(transport=httpx.MockTransport(down_http)) as down_client:
+        agent_down = AutonomousRepairAgent(
+            db_path=db_path,
+            cmd_runner=fake_cmd,
+            http_client=down_client,
+            max_repairs_per_window=2,
+        )
+        h_unit: dict[str, list[int]] = {}
+        agent_down.evaluate_and_repair(
+            fingerprint="caddy_http_error:POST /mcp:502",
+            kind="PROBLEM",
+            severity="CRITICAL",
+            evidence="502",
+            repair_history=h_unit,
+            now=1_900_000_100,
+        )
+        agent_down.evaluate_and_repair(
+            fingerprint="caddy_http_error:POST /api/v1/*:502",
+            kind="PROBLEM",
+            severity="CRITICAL",
+            evidence="502",
+            repair_history=h_unit,
+            now=1_900_000_110,
+        )
+        d3 = agent_down.evaluate_and_repair(
+            fingerprint="caddy_http_error:POST /a2a:502",
+            kind="PROBLEM",
+            severity="CRITICAL",
+            evidence="502",
+            repair_history=h_unit,
+            now=1_900_000_120,
+        )
+        assert d3.outcome == "escalated_l3"
+        assert restarts.count("x402-extract-mcp.service") == 2
+
+        # 5. dry_run=True NEVER mutates WAL or claims auto_fixed=True
+        dry_agent = AutonomousRepairAgent(
+            db_path=db_path,
+            cmd_runner=fake_cmd,
+            http_client=down_client,
+            dry_run=True,
+        )
+        d_wal = dry_agent.evaluate_and_repair(
+            fingerprint="wal_or_disk_pressure",
+            kind="ISSUE",
+            severity="MEDIUM",
+            evidence="wal=70MB",
+            repair_history={},
+            now=1_900_000_200,
+        )
+        assert d_wal.auto_fixed is False
+        assert d_wal.outcome == "not_applicable"
+
+    # 6. Append-only redacted JSONL audit trail was recorded
+    audit_file = tmp_path / "repair_audit.jsonl"
+    assert audit_file.is_file()
+    lines = [json.loads(line) for line in audit_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(lines) >= 3
+    assert any(r["fingerprint"] == "bridge_external_probe_failed:auth_bypass" for r in lines)
+
