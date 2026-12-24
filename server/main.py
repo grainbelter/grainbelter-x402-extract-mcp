@@ -982,9 +982,10 @@ def create_app(
 
     async def health(_request: Request) -> JSONResponse:
         active_tools = [spec.tool_name for spec in active_registry.list_active()]
-        blind_stats, ledger_summary, tari_status = await anyio.to_thread.run_sync(
+        blind_stats, api_credit_stats, ledger_summary, tari_status = await anyio.to_thread.run_sync(
             lambda: (
                 active_ledger.get_blind_x402_stats(),
+                active_ledger.get_api_credit_stats(),
                 active_ledger.get_summary(),
                 __import__("server.tari_stealth", fromlist=["TariOotleWalletdClient"]).TariOotleWalletdClient().get_status_summary(),
             )
@@ -993,7 +994,7 @@ def create_app(
             {
                 "status": "ok",
                 "service": "x402-extract-mcp",
-                "version": "2.3.2",
+                "version": "2.4.2",
                 "phase": "4" if len(active_tools) > 8 else ("3" if len(active_tools) > 1 else "1"),
                 "transport": "stateless_http_json",
                 "active_tools": active_tools,
@@ -1024,6 +1025,7 @@ def create_app(
                 "blind_x402_enabled": True,
                 "blind_x402_discovery": f"{active_x402.public_base_url}/.well-known/blind-x402.json",
                 "blind_x402": blind_stats,
+                "b2b_subscriptions": api_credit_stats,
                 "tari_ootle": tari_status,
                 "ledger": ledger_summary,
             }
@@ -1863,23 +1865,50 @@ def create_app(
             resolved_allowance: int | None = None
             meta = data_obj.get("metadata") if isinstance(data_obj.get("metadata"), dict) else {}
             meta_plan = str(meta.get("plan_id") or "").strip()
+            meta_credits_raw = meta.get("monthly_credits")
+            meta_credits: int | None = None
+            if meta_credits_raw is not None:
+                try:
+                    parsed_cr = int(meta_credits_raw)
+                    if parsed_cr > 0:
+                        meta_credits = parsed_cr
+                except (TypeError, ValueError):
+                    meta_credits = None
             if meta_plan in SUBSCRIPTION_PLANS:
                 resolved_plan_id = meta_plan
-                resolved_allowance = SUBSCRIPTION_PLANS[meta_plan].monthly_credits
-            # Also inspect subscription items price.id / unit_amount for Stripe Billing Portal upgrades
+                # Preserve grandfathered/custom metadata.monthly_credits if explicitly attached
+                resolved_allowance = meta_credits if meta_credits is not None else SUBSCRIPTION_PLANS[meta_plan].monthly_credits
+
+            # Inspect subscription item price: exact stripe_price_id always wins; USD monthly unit_amount
+            # acts as a guarded fallback (and supports Stripe Billing Portal tier switches)
             items_obj = data_obj.get("items") if isinstance(data_obj.get("items"), dict) else {}
             items_list = items_obj.get("data") if isinstance(items_obj.get("data"), list) else []
             if items_list and isinstance(items_list[0], dict):
                 price_obj = items_list[0].get("price") if isinstance(items_list[0].get("price"), dict) else {}
                 stripe_price_id = str(price_obj.get("id") or "").strip()
+                price_currency = str(price_obj.get("currency") or "usd").strip().lower()
+                recurring_obj = price_obj.get("recurring") if isinstance(price_obj.get("recurring"), dict) else {}
+                price_interval = str(recurring_obj.get("interval") or "month").strip().lower()
                 unit_amount = int(price_obj.get("unit_amount") or 0)
-                for pid, pspec in SUBSCRIPTION_PLANS.items():
-                    if (stripe_price_id and pspec.stripe_price_id and stripe_price_id == pspec.stripe_price_id) or (
-                        unit_amount > 0 and unit_amount == pspec.price_usd_cents
-                    ):
-                        resolved_plan_id = pid
-                        resolved_allowance = pspec.monthly_credits
-                        break
+
+                matched_by_price_id = False
+                if stripe_price_id:
+                    for pid, pspec in SUBSCRIPTION_PLANS.items():
+                        if pspec.stripe_price_id and stripe_price_id == pspec.stripe_price_id:
+                            resolved_plan_id = pid
+                            resolved_allowance = pspec.monthly_credits
+                            matched_by_price_id = True
+                            break
+
+                if not matched_by_price_id and price_currency == "usd" and price_interval == "month" and unit_amount > 0:
+                    for pid, pspec in SUBSCRIPTION_PLANS.items():
+                        if unit_amount == pspec.price_usd_cents:
+                            # If metadata already specifies this exact plan with custom/grandfathered credits, keep them.
+                            # Otherwise apply the matched plan (covers missing metadata and Billing Portal tier upgrades).
+                            if resolved_plan_id != pid:
+                                resolved_plan_id = pid
+                                resolved_allowance = pspec.monthly_credits
+                            break
             period_end_upd: int | None = None
             if data_obj.get("current_period_end"):
                 try:
@@ -1920,17 +1949,41 @@ def create_app(
                         status="past_due",
                     )
                 )
+        elif event_type == "charge.dispute.created" and isinstance(data_obj, dict):
+            cust_id = str(data_obj.get("customer") or "").strip()
+            if not cust_id and isinstance(data_obj.get("charge"), dict):
+                cust_id = str(data_obj["charge"].get("customer") or "").strip()
+            if cust_id:
+                handled = await anyio.to_thread.run_sync(
+                    lambda: active_ledger.set_api_credit_key_status_by_customer(
+                        stripe_customer_id=cust_id,
+                        status="revoked",
+                    )
+                )
+        elif event_type == "charge.refunded" and isinstance(data_obj, dict):
+            cust_id = str(data_obj.get("customer") or "").strip()
+            is_full_refund = bool(data_obj.get("refunded")) or (
+                int(data_obj.get("amount") or 0) > 0
+                and int(data_obj.get("amount_refunded") or 0) >= int(data_obj.get("amount") or 0)
+            )
+            if cust_id and is_full_refund:
+                handled = await anyio.to_thread.run_sync(
+                    lambda: active_ledger.set_api_credit_key_status_by_customer(
+                        stripe_customer_id=cust_id,
+                        status="revoked",
+                    )
+                )
 
         return JSONResponse(
             {"received": True, "event_id": event_id, "event_type": event_type, "handled": handled},
             headers={"Cache-Control": "no-store, private"},
         )
 
-    async def billing_plans(_request: Request) -> JSONResponse:
+    async def billing_plans(request: Request) -> JSONResponse:
         """Self-describing B2B monthly API key subscription plans (`GET /api/v1/billing/plans`)."""
         from server.billing import SUBSCRIPTION_PLANS
 
-        base = active_x402.public_base_url.rstrip("/")
+        base, _ = _resolve_request_host_info(request)
         return JSONResponse(
             {
                 "provider": "stripe_subscriptions",
@@ -2033,6 +2086,7 @@ def create_app(
                 headers={"Cache-Control": "no-store, private"},
             )
 
+        brand_host = "mcpmultitool.com" if _is_mcp_host else "ai-agentz.com"
         form_data: dict[str, str] = {
             "mode": "subscription",
             "success_url": success_url,
@@ -2040,8 +2094,10 @@ def create_app(
             "line_items[0][quantity]": "1",
             "metadata[plan_id]": plan.plan_id,
             "metadata[monthly_credits]": str(plan.monthly_credits),
+            "metadata[brand_host]": brand_host,
             "subscription_data[metadata][plan_id]": plan.plan_id,
             "subscription_data[metadata][monthly_credits]": str(plan.monthly_credits),
+            "subscription_data[metadata][brand_host]": brand_host,
         }
         if plan.stripe_price_id:
             form_data["line_items[0][price]"] = plan.stripe_price_id

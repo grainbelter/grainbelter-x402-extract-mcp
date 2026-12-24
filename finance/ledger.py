@@ -861,6 +861,12 @@ class SwarmLedger:
             )
             conn.execute(
                 """
+                CREATE INDEX IF NOT EXISTS idx_api_credit_keys_customer
+                ON api_credit_keys(stripe_customer_id);
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS api_credit_usage (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     key_hash TEXT NOT NULL,
@@ -4341,8 +4347,38 @@ class SwarmLedger:
             )
             return cur.rowcount > 0
 
-    def get_api_credit_stats(self) -> dict[str, Any]:
-        """Return aggregate B2B API credit key telemetry."""
+    def set_api_credit_key_status_by_customer(
+        self,
+        *,
+        stripe_customer_id: str,
+        status: str,
+        now: int | None = None,
+    ) -> bool:
+        """Update API credit key status (`revoked`, `canceled`, `past_due`, `active`) by Stripe customer ID."""
+        ts = int(now if now is not None else time.time())
+        cust_id = str(stripe_customer_id).strip()
+        if not cust_id:
+            return False
+        norm_status = str(status).strip().lower()
+        if norm_status not in ("active", "past_due", "canceled", "revoked"):
+            return False
+        with self._write_tx() as conn:
+            cur = conn.execute(
+                """
+                UPDATE api_credit_keys
+                SET status = ?, updated_at = ?
+                WHERE stripe_customer_id = ?
+                """,
+                (norm_status, ts, cust_id),
+            )
+            return cur.rowcount > 0
+
+    def get_api_credit_stats(self, *, now: int | None = None) -> dict[str, Any]:
+        """Return aggregate B2B API credit key, MRR, 24h usage, and Trust Oracle (#27/#28) telemetry."""
+        from server.billing import SUBSCRIPTION_PLANS
+
+        ts = int(now if now is not None else time.time())
+        cutoff_24h = ts - 86_400
         with self._read_conn() as conn:
             krow = conn.execute(
                 """
@@ -4352,15 +4388,83 @@ class SwarmLedger:
                 FROM api_credit_keys
                 """
             ).fetchone()
+            plan_rows = conn.execute(
+                """
+                SELECT plan_id,
+                       COUNT(*) AS total_count,
+                       SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_count
+                FROM api_credit_keys
+                GROUP BY plan_id
+                """
+            ).fetchall()
+            by_plan: dict[str, int] = {pid: 0 for pid in SUBSCRIPTION_PLANS}
+            estimated_mrr_usd_cents = 0
+            for prow in plan_rows:
+                pid = str(prow["plan_id"] or "")
+                act = int(prow["active_count"] or 0)
+                by_plan[pid] = act
+                pspec = SUBSCRIPTION_PLANS.get(pid)
+                if pspec is not None:
+                    estimated_mrr_usd_cents += act * int(pspec.price_usd_cents)
+
             urow = conn.execute(
-                "SELECT COUNT(*) AS total_calls, COALESCE(SUM(credits_used), 0) AS total_credits_used FROM api_credit_usage"
+                """
+                SELECT COUNT(*) AS total_calls,
+                       COALESCE(SUM(credits_used), 0) AS total_credits_used,
+                       SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS calls_24h,
+                       COALESCE(SUM(CASE WHEN created_at >= ? THEN credits_used ELSE 0 END), 0) AS credits_used_24h
+                FROM api_credit_usage
+                """,
+                (cutoff_24h, cutoff_24h),
             ).fetchone()
+
+            oracle_tools = ("evaluate_agent_deliverable", "verify_intent_mandate")
+            oracle_usage: dict[str, dict[str, int]] = {}
+            for tname in oracle_tools:
+                orow = conn.execute(
+                    """
+                    SELECT COUNT(*) AS api_calls_total,
+                           COALESCE(SUM(credits_used), 0) AS credits_total,
+                           SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS api_calls_24h,
+                           COALESCE(SUM(CASE WHEN created_at >= ? THEN credits_used ELSE 0 END), 0) AS credits_24h
+                    FROM api_credit_usage
+                    WHERE tool_name = ?
+                    """,
+                    (cutoff_24h, cutoff_24h, tname),
+                ).fetchone()
+                xrow = conn.execute(
+                    """
+                    SELECT COUNT(*) AS x402_calls_total,
+                           COALESCE(SUM(amount_atomic), 0) AS x402_atomic_total,
+                           SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS x402_calls_24h,
+                           COALESCE(SUM(CASE WHEN created_at >= ? THEN amount_atomic ELSE 0 END), 0) AS x402_atomic_24h
+                    FROM ledger_entries
+                    WHERE entry_type = 'settlement' AND tool_name = ?
+                    """,
+                    (cutoff_24h, cutoff_24h, tname),
+                ).fetchone()
+                oracle_usage[tname] = {
+                    "api_calls_total": int(orow["api_calls_total"] or 0) if orow else 0,
+                    "credits_total": int(orow["credits_total"] or 0) if orow else 0,
+                    "api_calls_24h": int(orow["api_calls_24h"] or 0) if orow else 0,
+                    "credits_24h": int(orow["credits_24h"] or 0) if orow else 0,
+                    "x402_calls_total": int(xrow["x402_calls_total"] or 0) if xrow else 0,
+                    "x402_atomic_total": int(xrow["x402_atomic_total"] or 0) if xrow else 0,
+                    "x402_calls_24h": int(xrow["x402_calls_24h"] or 0) if xrow else 0,
+                    "x402_atomic_24h": int(xrow["x402_atomic_24h"] or 0) if xrow else 0,
+                }
+
             return {
                 "total_keys": int(krow["total_keys"]) if krow else 0,
                 "active_keys": int(krow["active_keys"] or 0) if krow else 0,
                 "active_credits_remaining": int(krow["active_credits_remaining"] or 0) if krow else 0,
+                "by_plan": by_plan,
+                "estimated_mrr_usd_cents": estimated_mrr_usd_cents,
                 "total_calls": int(urow["total_calls"] or 0) if urow else 0,
                 "total_credits_used": int(urow["total_credits_used"] or 0) if urow else 0,
+                "calls_24h": int(urow["calls_24h"] or 0) if urow else 0,
+                "credits_used_24h": int(urow["credits_used_24h"] or 0) if urow else 0,
+                "trust_oracle_usage": oracle_usage,
             }
 
     def accrue_stealth_referral(

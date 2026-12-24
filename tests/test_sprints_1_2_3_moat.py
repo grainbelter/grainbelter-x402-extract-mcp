@@ -1149,5 +1149,218 @@ def test_sprint2_v220_b2b_stripe_subscriptions_and_api_credit_keys(
         ).status_code == 402
 
 
+def test_v242_stripe_webhook_hardening_disputes_and_b2b_telemetry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify v2.4.2 webhook metadata priority, USD/month guard, dispute/refund revocation, host-aware plans, and /health B2B telemetry."""
+    import hashlib
+    import hmac
+    import time
+
+    from server.billing import generate_api_key
+
+    ledger = SwarmLedger(tmp_path / "ledger_v242_wh.db")
+    monkeypatch.setenv("A2A_SIGNING_KEY_PATH", str(tmp_path / "a2a_v242.pem"))
+    monkeypatch.setenv("BLIND_X402_KEY_PATH", str(tmp_path / "blind_v242.pem"))
+    monkeypatch.setenv("CLEANROOM_X25519_KEY_PATH", str(tmp_path / "x25519_v242.pem"))
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_v242")
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_v242_test_secret")
+
+    captured_form: dict[str, str] = {}
+
+    def _stripe_handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "POST" and req.url.path == "/v1/checkout/sessions":
+            from urllib.parse import parse_qsl
+            captured_form.clear()
+            captured_form.update(dict(parse_qsl(req.content.decode("utf-8"))))
+            return httpx.Response(
+                200,
+                json={"id": "cs_live_v242_agency", "url": "https://checkout.stripe.com/pay/cs_live_v242_agency"},
+            )
+        return httpx.Response(404, json={"error": "not found"})
+
+    mock_http = httpx.AsyncClient(transport=httpx.MockTransport(_stripe_handler))
+    x402_cfg = X402Config(
+        network="eip155:8453",
+        asset="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        pay_to="0xf3e5e55b49f7b00c7c40147208ceb49b8333fa6e",
+        facilitator_url="https://facilitator.example.test",
+        public_base_url="https://ai-agentz.com",
+    )
+    app = create_app(ledger=ledger, x402_config=x402_cfg, fetch_client=mock_http)
+
+    def _post_wh(client: TestClient, event_dict: dict[str, Any]):
+        payload_bytes = json.dumps(event_dict).encode("utf-8")
+        ts = str(int(time.time()))
+        sig = hmac.new(b"whsec_v242_test_secret", f"{ts}.".encode("utf-8") + payload_bytes, hashlib.sha256).hexdigest()
+        return client.post(
+            "/api/v1/stripe/webhook",
+            content=payload_bytes,
+            headers={"Stripe-Signature": f"t={ts},v1={sig}", "Content-Type": "application/json"},
+        )
+
+    raw_k1, hash_k1, pref_k1 = generate_api_key()
+    ledger.provision_api_credit_key(
+        key_hash=hash_k1,
+        key_prefix=pref_k1,
+        plan_id="starter_monthly",
+        monthly_allowance=2500,  # Simulate grandfathered $19/2,500 subscriber
+        stripe_checkout_session_id="cs_live_grandfathered_1",
+        stripe_customer_id="cus_wh_1",
+        stripe_subscription_id="sub_wh_1",
+    )
+
+    raw_k2, hash_k2, pref_k2 = generate_api_key()
+    ledger.provision_api_credit_key(
+        key_hash=hash_k2,
+        key_prefix=pref_k2,
+        plan_id="team_monthly",
+        monthly_allowance=25000,
+        stripe_checkout_session_id="cs_live_dispute_2",
+        stripe_customer_id="cus_wh_2",
+        stripe_subscription_id="sub_wh_2",
+    )
+
+    with TestClient(app) as client:
+        # 1. Host-aware /api/v1/billing/plans and subscribe brand_host metadata on mcpmultitool.com
+        r_plans = client.get("/api/v1/billing/plans", headers={"Host": "mcpmultitool.com"})
+        assert r_plans.status_code == 200
+        assert r_plans.json()["endpoints"]["subscribe"] == "https://mcpmultitool.com/api/v1/billing/subscribe"
+
+        r_sub = client.post(
+            "/api/v1/billing/subscribe",
+            headers={"Host": "mcpmultitool.com"},
+            json={"plan_id": "agency_monthly"},
+        )
+        assert r_sub.status_code == 200
+        assert captured_form["subscription_data[metadata][brand_host]"] == "mcpmultitool.com"
+        assert captured_form["line_items[0][price_data][product_data][name]"].startswith("mcpmultitool.com ")
+
+        # 2. Grandfathered metadata.monthly_credits preserved when non-USD currency tries to collide
+        r_gf = _post_wh(
+            client,
+            {
+                "id": "evt_gf_1",
+                "type": "customer.subscription.updated",
+                "data": {
+                    "object": {
+                        "id": "sub_wh_1",
+                        "status": "active",
+                        "metadata": {"plan_id": "starter_monthly", "monthly_credits": "2500"},
+                        "items": {
+                            "data": [
+                                {"price": {"currency": "eur", "unit_amount": 34900, "recurring": {"interval": "month"}}}
+                            ]
+                        },
+                    }
+                },
+            },
+        )
+        assert r_gf.status_code == 200 and r_gf.json()["handled"] is True
+        k1_after = ledger.get_api_credit_key_by_hash(hash_k1)
+        assert k1_after["plan_id"] == "starter_monthly"
+        assert k1_after["monthly_allowance"] == 2500
+
+        # 3. Genuine Stripe Billing Portal USD monthly upgrade to Agency ($349/125k) upgrades cleanly
+        r_upg = _post_wh(
+            client,
+            {
+                "id": "evt_upg_agency",
+                "type": "customer.subscription.updated",
+                "data": {
+                    "object": {
+                        "id": "sub_wh_1",
+                        "status": "active",
+                        "metadata": {"plan_id": "starter_monthly", "monthly_credits": "2500"},
+                        "items": {
+                            "data": [
+                                {"price": {"currency": "usd", "unit_amount": 34900, "recurring": {"interval": "month"}}}
+                            ]
+                        },
+                    }
+                },
+            },
+        )
+        assert r_upg.status_code == 200 and r_upg.json()["handled"] is True
+        k1_upg = ledger.get_api_credit_key_by_hash(hash_k1)
+        assert k1_upg["plan_id"] == "agency_monthly"
+        assert k1_upg["monthly_allowance"] == 125000
+        assert k1_upg["credits_remaining"] == 125000
+
+        # 4. Debit Tool #28 (verify_intent_mandate) & verify /health b2b_subscriptions + MRR telemetry
+        r_tool = client.post(
+            "/api/v1/verify_intent_mandate",
+            headers={"Host": "mcpmultitool.com", "Authorization": f"Bearer {raw_k1}"},
+            json={
+                "intent_mandate": {
+                    "mandate_id": "m1",
+                    "nonce": "n1",
+                    "chain_id": "eip155:8453",
+                    "token_address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+                    "max_amount": "50.00",
+                    "expires_at": "2027-01-01T00:00:00Z",
+                },
+                "proposed_action": {
+                    "chain_id": "eip155:8453",
+                    "token_address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+                    "merchant_domain": "mcpmultitool.com",
+                    "amount": "19.00",
+                },
+                "evaluation_time": "2026-06-01T00:00:00Z",
+            },
+        )
+        assert r_tool.status_code == 200
+
+        h = client.get("/health", headers={"Host": "mcpmultitool.com"}).json()
+        assert h["version"] == "2.4.2"
+        b2b = h["b2b_subscriptions"]
+        assert b2b["active_keys"] == 2
+        assert b2b["by_plan"]["agency_monthly"] == 1
+        assert b2b["by_plan"]["team_monthly"] == 1
+        assert b2b["estimated_mrr_usd_cents"] == 34900 + 7900
+        assert b2b["trust_oracle_usage"]["verify_intent_mandate"]["api_calls_24h"] == 1
+        assert b2b["trust_oracle_usage"]["verify_intent_mandate"]["credits_24h"] == 3
+
+        # 5. charge.dispute.created revokes cus_wh_2 immediately -> 402 on subsequent tool calls
+        r_disp = _post_wh(
+            client,
+            {
+                "id": "evt_disp_2",
+                "type": "charge.dispute.created",
+                "data": {"object": {"id": "dp_1", "charge": {"id": "ch_2", "customer": "cus_wh_2"}}},
+            },
+        )
+        assert r_disp.status_code == 200 and r_disp.json()["handled"] is True
+        assert ledger.get_api_credit_key_by_hash(hash_k2)["status"] == "revoked"
+        assert client.post(
+            "/api/v1/x402_cleanroom_pii_firewall",
+            headers={"Authorization": f"Bearer {raw_k2}"},
+            json={"text": "test@example.com"},
+        ).status_code == 402
+
+        # 6. Full charge.refunded revokes cus_wh_1 immediately (partial refund does not)
+        r_part = _post_wh(
+            client,
+            {
+                "id": "evt_ref_part",
+                "type": "charge.refunded",
+                "data": {"object": {"id": "ch_1", "customer": "cus_wh_1", "refunded": False, "amount": 34900, "amount_refunded": 5000}},
+            },
+        )
+        assert r_part.status_code == 200 and r_part.json()["handled"] is False
+        assert ledger.get_api_credit_key_by_hash(hash_k1)["status"] == "active"
+
+        r_full = _post_wh(
+            client,
+            {
+                "id": "evt_ref_full",
+                "type": "charge.refunded",
+                "data": {"object": {"id": "ch_1", "customer": "cus_wh_1", "refunded": True, "amount": 34900, "amount_refunded": 34900}},
+            },
+        )
+        assert r_full.status_code == 200 and r_full.json()["handled"] is True
+        assert ledger.get_api_credit_key_by_hash(hash_k1)["status"] == "revoked"
+
+
 
 

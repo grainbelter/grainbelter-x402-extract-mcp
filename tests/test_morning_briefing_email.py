@@ -86,14 +86,40 @@ def test_morning_briefing_email_renders_live_sections_and_supports_smtp_and_rese
         encoding="utf-8",
     )
 
+    from server.billing import generate_api_key
+
+    _raw_k, key_hash, key_pref = generate_api_key()
+    ledger.provision_api_credit_key(
+        key_hash=key_hash,
+        key_prefix=key_pref,
+        plan_id="agency_monthly",
+        monthly_allowance=125_000,
+        stripe_checkout_session_id="cs_live_brief_test_1",
+        stripe_customer_id="cus_brief_1",
+        stripe_subscription_id="sub_brief_1",
+        now=1_900_000_000,
+    )
+    ledger.debit_api_credit_key(
+        key_hash=key_hash,
+        tool_name="evaluate_agent_deliverable",
+        credits=5,
+        now=1_900_000_050,
+    )
+
     built = build_morning_briefing_email(
         db_path, public_base_url="https://ai-agentz.com", now=1_900_000_100
     )
     assert "[x402 Daily Briefing]" in built["subject"]
+    assert "MRR: $349.00 (1 keys)" in built["subject"]
     assert "Watchdog: HEALTHY" in built["subject"]
     assert "Horizon: 93/100" in built["subject"]
     assert "12/12 tools indexed" in built["text"]
+    assert "A2. MCPMULTITOOL.COM B2B SUBSCRIPTIONS" in built["text"]
+    assert "#27 Escrow: 1 API (5 cr)" in built["text"]
     assert "30,017 settlements" in built["html"]
+    assert "$349.00/mo" in built["html"]
+    assert built["summary"]["b2b_mrr_usd_cents"] == 34900
+    assert built["summary"]["active_b2b_keys"] == 1
 
     # 1. Provider auto-detection + Gmail App Password whitespace normalization
     assert detect_email_provider("re_live_12345") == "resend"

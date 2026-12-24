@@ -33,12 +33,155 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.swarm_status import collect_swarm_status
+from scripts.swarm_status import _open_readonly_sqlite, _table_exists, collect_swarm_status
+from server.billing import SUBSCRIPTION_PLANS
 from swarm.growth_strategist import GrowthStrategist
 
 
 def _fmt_usd(atomic: int) -> str:
     return f"${atomic / 1_000_000:,.6f}"
+
+
+def _fmt_cents(cents: int) -> str:
+    return f"${cents / 100:,.2f}"
+
+
+def _collect_b2b_and_trust_oracle_stats(db_path: Path, *, now: int | None = None) -> dict[str, Any]:
+    """Read-only snapshot of Stripe B2B MRR, active API keys, Trust Oracles (#27/#28), and Blind-x402 activity."""
+    import time as _time
+
+    ts = int(now if now is not None else _time.time())
+    cutoff_24h = ts - 86_400
+    by_plan: dict[str, int] = {pid: 0 for pid in SUBSCRIPTION_PLANS}
+    out: dict[str, Any] = {
+        "total_keys": 0,
+        "active_keys": 0,
+        "active_credits_remaining": 0,
+        "by_plan": by_plan,
+        "estimated_mrr_usd_cents": 0,
+        "calls_24h": 0,
+        "credits_used_24h": 0,
+        "total_calls": 0,
+        "total_credits_used": 0,
+        "fiat_blind_orders_paid": 0,
+        "blind_redemptions_24h": 0,
+        "blind_redemptions_total": 0,
+        "trust_oracle_usage": {
+            "evaluate_agent_deliverable": {"api_calls_24h": 0, "credits_24h": 0, "x402_calls_24h": 0, "total_calls": 0},
+            "verify_intent_mandate": {"api_calls_24h": 0, "credits_24h": 0, "x402_calls_24h": 0, "total_calls": 0},
+        },
+    }
+    if not db_path.exists():
+        return out
+
+    conn = _open_readonly_sqlite(db_path)
+    try:
+        if _table_exists(conn, "api_credit_keys"):
+            krow = conn.execute(
+                """
+                SELECT COUNT(*) AS total_keys,
+                       SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_keys,
+                       COALESCE(SUM(CASE WHEN status = 'active' THEN credits_remaining ELSE 0 END), 0) AS active_credits_remaining
+                FROM api_credit_keys
+                """
+            ).fetchone()
+            if krow:
+                out["total_keys"] = int(krow["total_keys"] or 0)
+                out["active_keys"] = int(krow["active_keys"] or 0)
+                out["active_credits_remaining"] = int(krow["active_credits_remaining"] or 0)
+
+            mrr_cents = 0
+            for prow in conn.execute(
+                """
+                SELECT plan_id, SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_count
+                FROM api_credit_keys
+                GROUP BY plan_id
+                """
+            ).fetchall():
+                pid = str(prow["plan_id"] or "")
+                act = int(prow["active_count"] or 0)
+                by_plan[pid] = act
+                pspec = SUBSCRIPTION_PLANS.get(pid)
+                if pspec is not None:
+                    mrr_cents += act * int(pspec.price_usd_cents)
+            out["estimated_mrr_usd_cents"] = mrr_cents
+
+        if _table_exists(conn, "api_credit_usage"):
+            urow = conn.execute(
+                """
+                SELECT COUNT(*) AS total_calls,
+                       COALESCE(SUM(credits_used), 0) AS total_credits_used,
+                       SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS calls_24h,
+                       COALESCE(SUM(CASE WHEN created_at >= ? THEN credits_used ELSE 0 END), 0) AS credits_used_24h
+                FROM api_credit_usage
+                """,
+                (cutoff_24h, cutoff_24h),
+            ).fetchone()
+            if urow:
+                out["total_calls"] = int(urow["total_calls"] or 0)
+                out["total_credits_used"] = int(urow["total_credits_used"] or 0)
+                out["calls_24h"] = int(urow["calls_24h"] or 0)
+                out["credits_used_24h"] = int(urow["credits_used_24h"] or 0)
+
+        for tname in ("evaluate_agent_deliverable", "verify_intent_mandate"):
+            api_24h = cr_24h = api_tot = x402_24h = x402_tot = 0
+            if _table_exists(conn, "api_credit_usage"):
+                orow = conn.execute(
+                    """
+                    SELECT COUNT(*) AS api_tot,
+                           SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS api_24h,
+                           COALESCE(SUM(CASE WHEN created_at >= ? THEN credits_used ELSE 0 END), 0) AS cr_24h
+                    FROM api_credit_usage
+                    WHERE tool_name = ?
+                    """,
+                    (cutoff_24h, cutoff_24h, tname),
+                ).fetchone()
+                if orow:
+                    api_tot = int(orow["api_tot"] or 0)
+                    api_24h = int(orow["api_24h"] or 0)
+                    cr_24h = int(orow["cr_24h"] or 0)
+            if _table_exists(conn, "ledger_entries"):
+                xrow = conn.execute(
+                    """
+                    SELECT COUNT(*) AS x_tot,
+                           SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS x_24h
+                    FROM ledger_entries
+                    WHERE entry_type = 'settlement' AND tool_name = ?
+                    """,
+                    (cutoff_24h, tname),
+                ).fetchone()
+                if xrow:
+                    x402_tot = int(xrow["x_tot"] or 0)
+                    x402_24h = int(xrow["x_24h"] or 0)
+            out["trust_oracle_usage"][tname] = {
+                "api_calls_24h": api_24h,
+                "credits_24h": cr_24h,
+                "x402_calls_24h": x402_24h,
+                "total_calls": api_tot + x402_tot,
+            }
+
+        if _table_exists(conn, "fiat_stripe_orders"):
+            frow = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM fiat_stripe_orders WHERE status IN ('paid', 'redeemed')"
+            ).fetchone()
+            if frow:
+                out["fiat_blind_orders_paid"] = int(frow["cnt"] or 0)
+
+        if _table_exists(conn, "blind_nullifiers"):
+            brow = conn.execute(
+                """
+                SELECT COUNT(*) AS tot,
+                       SUM(CASE WHEN redeemed_at >= ? THEN 1 ELSE 0 END) AS r24
+                FROM blind_nullifiers
+                """,
+                (cutoff_24h,),
+            ).fetchone()
+            if brow:
+                out["blind_redemptions_total"] = int(brow["tot"] or 0)
+                out["blind_redemptions_24h"] = int(brow["r24"] or 0)
+    finally:
+        conn.close()
+    return out
 
 
 def detect_email_provider(secret: str, explicit_provider: str = "") -> str:
@@ -67,6 +210,7 @@ def build_morning_briefing_email(
     date_label = cst_now.strftime("%Y-%m-%d (%a %I:%M %p %Z)")
 
     snap = collect_swarm_status(path, public_base_url=pub_url)
+    b2b = _collect_b2b_and_trust_oracle_stats(path, now=now)
     brief = GrowthStrategist(
         db_path=path,
         public_base_url=pub_url,
@@ -99,8 +243,26 @@ def build_morning_briefing_email(
     hz_score = float(hz.get("horizon_readiness_score", 0.0)) if hz else 0.0
     mk_score = float(mk.get("competitive_position_score", 0.0)) if mk else 0.0
 
+    mrr_cents = int(b2b.get("estimated_mrr_usd_cents", 0))
+    active_b2b_keys = int(b2b.get("active_keys", 0))
+    by_plan = b2b.get("by_plan") or {}
+    plan_breakdown_str = (
+        f"Starter={int(by_plan.get('starter_monthly', 0))}, "
+        f"Team={int(by_plan.get('team_monthly', 0))}, "
+        f"Agency={int(by_plan.get('agency_monthly', 0))}"
+    )
+    t27 = (b2b.get("trust_oracle_usage") or {}).get("evaluate_agent_deliverable") or {}
+    t28 = (b2b.get("trust_oracle_usage") or {}).get("verify_intent_mandate") or {}
+    oracle_24h_str = (
+        f"#27 Escrow: {int(t27.get('api_calls_24h', 0))} API ({int(t27.get('credits_24h', 0))} cr) + "
+        f"{int(t27.get('x402_calls_24h', 0))} x402 ({int(t27.get('total_calls', 0))} all-time) | "
+        f"#28 Mandate: {int(t28.get('api_calls_24h', 0))} API ({int(t28.get('credits_24h', 0))} cr) + "
+        f"{int(t28.get('x402_calls_24h', 0))} x402 ({int(t28.get('total_calls', 0))} all-time)"
+    )
+
     subject = (
         f"[x402 Daily Briefing] {cst_now.strftime('%Y-%m-%d')} | "
+        f"MRR: {_fmt_cents(mrr_cents)} ({active_b2b_keys} keys) | "
         f"Organic 24h: {_fmt_usd(gross_24h_atomic)} ({settled_24h} calls) | "
         f"Watchdog: {wd_status} | Horizon: {hz_score:.0f}/100"
     )
@@ -166,8 +328,8 @@ def build_morning_briefing_email(
 
     # Plain-text version
     txt_lines = [
-        f"x402-extract-mcp 8:00 AM CST Daily Executive Briefing ({pub_url})",
-        f"Generated: {date_label} | Network: eip155:8453 (Base Mainnet)",
+        f"x402-extract-mcp 8:00 AM CST Daily Executive Briefing ({pub_url} | https://mcpmultitool.com)",
+        f"Generated: {date_label} | Network: eip155:8453 (Base Mainnet) + Stripe B2B",
         "=" * 74,
         "",
         "A. PRIOR 24-HOUR ORGANIC REVENUE, 60/30/10 TREASURY & 24/7 WATCHDOG",
@@ -180,6 +342,12 @@ def build_morning_briefing_email(
         f"  - AI Team (60% / 30%)   : {_fmt_usd(op_bal)} Operating | {_fmt_usd(res_bal)} Swarm Reserve",
         f"  - Partners (10% Escrow) : {_fmt_usd(ref_escrow)} referral escrow",
         f"  - 24/7 VPS Watchdog     : {wd_status} | restarts_24h={int(wd.get('auto_restarts_24h', 0))} | gas={wd.get('hot_wallet_eth', 'n/a')} ETH | disk={wd.get('disk_used_pct', 'n/a')}% | free_ram={wd.get('mem_available_mb', 'n/a')} MB",
+        "",
+        "A2. MCPMULTITOOL.COM B2B SUBSCRIPTIONS, MRR & TRUST ORACLES (#27/#28)",
+        f"  - Stripe B2B MRR        : {_fmt_cents(mrr_cents)}/mo | {active_b2b_keys} active keys ({plan_breakdown_str}) | {int(b2b.get('active_credits_remaining', 0)):,} cr remaining",
+        f"  - B2B API Credit Usage  : {int(b2b.get('calls_24h', 0))} calls ({int(b2b.get('credits_used_24h', 0)):,} cr) in 24h | {int(b2b.get('total_calls', 0))} calls ({int(b2b.get('total_credits_used', 0)):,} cr) all-time",
+        f"  - Trust Oracles (24h)   : {oracle_24h_str}",
+        f"  - Blind-x402 Activity   : {int(b2b.get('fiat_blind_orders_paid', 0))} paid fiat packs | {int(b2b.get('blind_redemptions_24h', 0))} token calls in 24h ({int(b2b.get('blind_redemptions_total', 0))} all-time)",
         "",
         f"B. HORIZONSCOUT (3-4 STEPS AHEAD) — Readiness: {hz_score:.1f}/100",
     ]
@@ -211,7 +379,7 @@ def build_morning_briefing_email(
     for a in top_actions:
         txt_lines.append(f"  - [{a.get('priority', 'P1')}] {a.get('title', '')}: {a.get('recommended_action', '')}")
     txt_lines.append("")
-    txt_lines.append(f"Live Operator Console: {pub_url}/dashboard")
+    txt_lines.append(f"Live Surfaces: https://mcpmultitool.com | https://mcpmultitool.com/verify | {pub_url}/dashboard")
     text_body = "\n".join(txt_lines) + "\n"
 
     # Styled HTML version
@@ -239,7 +407,7 @@ def build_morning_briefing_email(
 <html><body style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:20px">
   <div style="max-width:680px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden">
     <div style="background:#0f172a;color:#f8fafc;padding:20px 24px">
-      <div style="font-size:12px;color:#38bdf8;text-transform:uppercase;letter-spacing:0.06em">Base Mainnet (eip155:8453) &bull; {_esc(pub_url)}</div>
+      <div style="font-size:12px;color:#38bdf8;text-transform:uppercase;letter-spacing:0.06em">mcpmultitool.com &bull; {_esc(pub_url)} &bull; Base Mainnet + Stripe B2B</div>
       <h1 style="margin:6px 0 4px;font-size:20px">8:00 AM CST Daily Executive Briefing</h1>
       <div style="font-size:13px;color:#94a3b8">{_esc(date_label)} &bull; <span style="background:{badge_bg};color:#fff;padding:2px 8px;border-radius:999px;font-weight:600">{_esc(wd_status)}</span></div>
     </div>
@@ -255,6 +423,14 @@ def build_morning_briefing_email(
         <tr><td style="padding:5px 0;color:#64748b">24/7 VPS Watchdog</td><td style="padding:5px 0">{int(wd.get('auto_restarts_24h', 0))} restarts &bull; Gas: {_esc(str(wd.get('hot_wallet_eth', 'n/a')))} ETH &bull; Disk: {_esc(str(wd.get('disk_used_pct', 'n/a')))}% &bull; Free RAM: {_esc(str(wd.get('mem_available_mb', 'n/a')))} MB</td></tr>
       </table>
 
+      <h2 style="font-size:15px;color:#047857;margin:16px 0 10px;border-bottom:1px solid #e2e8f0;padding-bottom:6px">A2. mcpmultitool.com B2B Subscriptions, MRR &amp; Trust Oracles (#27/#28)</h2>
+      <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:16px">
+        <tr><td style="padding:5px 0;color:#64748b">Stripe B2B MRR</td><td style="padding:5px 0;font-weight:700">{_esc(_fmt_cents(mrr_cents))}/mo ({active_b2b_keys} active keys &bull; {_esc(plan_breakdown_str)})</td></tr>
+        <tr><td style="padding:5px 0;color:#64748b">B2B Credit Usage (24h / Total)</td><td style="padding:5px 0">{int(b2b.get('calls_24h', 0))} calls ({int(b2b.get('credits_used_24h', 0)):,} cr) in 24h &bull; {int(b2b.get('total_calls', 0))} calls all-time ({int(b2b.get('active_credits_remaining', 0)):,} cr remaining)</td></tr>
+        <tr><td style="padding:5px 0;color:#64748b">Trust Oracles (#27 / #28)</td><td style="padding:5px 0">{_esc(oracle_24h_str)}</td></tr>
+        <tr><td style="padding:5px 0;color:#64748b">Blind-x402 Activity</td><td style="padding:5px 0">{int(b2b.get('fiat_blind_orders_paid', 0))} paid fiat packs &bull; {int(b2b.get('blind_redemptions_24h', 0))} token calls in 24h ({int(b2b.get('blind_redemptions_total', 0))} all-time)</td></tr>
+      </table>
+
       <h2 style="font-size:15px;color:#0284c7;margin:16px 0 8px;border-bottom:1px solid #e2e8f0;padding-bottom:6px">B. HorizonScout (3&ndash;4 Steps Ahead) &mdash; Readiness {hz_score:.1f}/100</h2>
       <ul style="font-size:13px;line-height:1.5;padding-left:18px;margin:0 0 16px">{hz_html}</ul>
 
@@ -266,7 +442,10 @@ def build_morning_briefing_email(
       <ul style="font-size:13px;line-height:1.5;padding-left:18px;margin:0 0 16px">{act_html}</ul>
 
       <div style="font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;padding-top:12px">
-        Sent automatically from your InterServer VPS (0 AI tokens burned) &bull; <a href="{_esc(pub_url)}/dashboard" style="color:#0284c7">Open Live Operator Console</a>
+        Sent automatically from your InterServer VPS (0 AI tokens burned) &bull;
+        <a href="https://mcpmultitool.com" style="color:#047857">mcpmultitool.com</a> &bull;
+        <a href="https://mcpmultitool.com/verify" style="color:#047857">/verify</a> &bull;
+        <a href="{_esc(pub_url)}/dashboard" style="color:#0284c7">Operator Console</a>
       </div>
     </div>
   </div>
@@ -280,6 +459,9 @@ def build_morning_briefing_email(
             "gross_24h_atomic": gross_24h_atomic,
             "settled_24h": settled_24h,
             "self_seed_calls_total": self_seed_total,
+            "b2b_mrr_usd_cents": mrr_cents,
+            "active_b2b_keys": active_b2b_keys,
+            "b2b_calls_24h": int(b2b.get("calls_24h", 0)),
             "watchdog_healthy": wd_ok,
             "horizon_readiness_score": hz_score,
             "competitive_position_score": mk_score,

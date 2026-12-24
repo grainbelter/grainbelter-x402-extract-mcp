@@ -203,7 +203,7 @@ async def test_api_key_proportional_credits_and_health_and_agent_card(tmp_path: 
         hj = r_health.json()
         assert "ollama_model" not in hj
         assert "ollama_base_url" not in hj
-        assert hj["version"] == "2.3.2"
+        assert hj["version"] == "2.4.2"
 
         # P0-5: agent-card.json publishes Ed25519 Anti-RE receipt public key
         r_card = await client.get("/.well-known/agent-card.json")
