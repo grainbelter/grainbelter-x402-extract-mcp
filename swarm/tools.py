@@ -2193,5 +2193,20 @@ from swarm.tools_anti_re import (  # noqa: E402, F41
     run_inject_clone_canaries,
     verify_ed25519_ownership_receipt,
 )
+from swarm.tools_trust_oracle import (  # noqa: E402, F41
+    CANONICALIZATION_VERSION,
+    EVALUATE_AGENT_DELIVERABLE_OUTPUT_SCHEMA,
+    MAX_JSON_DEPTH,
+    MAX_REQUEST_BYTES,
+    PayloadTooLargeError,
+    StrictJsonError,
+    TRUST_ORACLE_TOOL_NAMES,
+    VERIFY_INTENT_MANDATE_OUTPUT_SCHEMA,
+    parse_strict_json_bytes,
+    run_evaluate_agent_deliverable,
+    run_verify_intent_mandate,
+    verify_trust_oracle_ed25519_receipt,
+)
+
 
 

@@ -301,6 +301,56 @@ _CURATED_TOOL_EXAMPLES: dict[str, dict[str, Any]] = {
         "canary_count": 3,
         "authorized_owner": True,
     },
+    "evaluate_agent_deliverable": {
+        "job_spec": {
+            "job_id": "erc8183-job-42",
+            "chain_id": "eip155:8453",
+            "output_schema": {
+                "type": "object",
+                "required": ["invoice_id", "subtotal", "tax", "total"],
+                "properties": {
+                    "invoice_id": {"type": "string", "minLength": 1},
+                    "subtotal": {"type": "string"},
+                    "tax": {"type": "string"},
+                    "total": {"type": "string"},
+                },
+            },
+            "numeric_invariants": [
+                {"op": "sum_eq", "paths": ["/subtotal", "/tax"], "target_path": "/total", "tolerance": "0"},
+                {"op": "lte", "path": "/total", "value": "500.00"},
+            ],
+            "required_facts": ["INV-2026-042"],
+        },
+        "provider_deliverable": {
+            "invoice_id": "INV-2026-042",
+            "subtotal": "100.00",
+            "tax": "8.25",
+            "total": "108.25",
+        },
+    },
+    "verify_intent_mandate": {
+        "intent_mandate": {
+            "mandate_id": "ap2-mnd-001",
+            "nonce": "n-9001",
+            "chain_id": "eip155:8453",
+            "token_address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "max_amount": "50.00",
+            "allowed_merchant_domains": ["mcpmultitool.com"],
+            "allowed_actions": ["purchase_credits"],
+            "not_before": "2026-01-01T00:00:00Z",
+            "expires_at": "2027-01-01T00:00:00Z",
+        },
+        "proposed_action": {
+            "mandate_id": "ap2-mnd-001",
+            "nonce": "n-9001",
+            "chain_id": "eip155:8453",
+            "token_address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "merchant_domain": "mcpmultitool.com",
+            "amount": "19.00",
+            "action": "purchase_credits",
+        },
+        "verify_signature": True,
+    },
 }
 
 
@@ -324,6 +374,7 @@ def _load_authoritative_output_data_schemas() -> dict[str, dict[str, Any]]:
         CONTRACT_RISK_AUDIT_SCHEMA,
         CRYPTO_MARKET_BRIEF_OUTPUT_SCHEMA,
         DIFF_OUTPUT_SCHEMA,
+        EVALUATE_AGENT_DELIVERABLE_OUTPUT_SCHEMA,
         FIREWALL_OUTPUT_SCHEMA,
         HAR_CLONE_SURFACE_AUDIT_OUTPUT_SCHEMA,
         HIPAA_PHI_SCRUBBER_SCHEMA,
@@ -334,6 +385,7 @@ def _load_authoritative_output_data_schemas() -> dict[str, dict[str, Any]]:
         SOLANA_ONCHAIN_OUTPUT_SCHEMA,
         TABLE_OUTPUT_SCHEMA,
         VALIDATE_OUTPUT_SCHEMA,
+        VERIFY_INTENT_MANDATE_OUTPUT_SCHEMA,
         VERIFY_RECEIPT_OUTPUT_SCHEMA,
         WEB_RESEARCH_OUTPUT_SCHEMA,
     )
@@ -390,6 +442,8 @@ def _load_authoritative_output_data_schemas() -> dict[str, dict[str, Any]]:
         "audit_re_exposure": _strip_nested_schema_dialect(AUDIT_RE_EXPOSURE_OUTPUT_SCHEMA),
         "har_clone_surface_audit": _strip_nested_schema_dialect(HAR_CLONE_SURFACE_AUDIT_OUTPUT_SCHEMA),
         "inject_clone_canaries": _strip_nested_schema_dialect(INJECT_CLONE_CANARIES_OUTPUT_SCHEMA),
+        "evaluate_agent_deliverable": _strip_nested_schema_dialect(EVALUATE_AGENT_DELIVERABLE_OUTPUT_SCHEMA),
+        "verify_intent_mandate": _strip_nested_schema_dialect(VERIFY_INTENT_MANDATE_OUTPUT_SCHEMA),
     }
 
 
@@ -807,6 +861,52 @@ _CURATED_OUTPUT_EXAMPLES: dict[str, dict[str, Any]] = {
             "signature_b64url": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         },
         "zero_retention": True,
+    },
+    "evaluate_agent_deliverable": {
+        "verdict": "COMPLETE",
+        "billing_status": "billed",
+        "canonicalization_version": "jcs-rfc8785-v1-strdec",
+        "job_id": "erc8183-job-42",
+        "chain_id": "eip155:8453",
+        "attestation_hash_sha256": "0" * 64,
+        "attestation_hash_keccak256": "0x" + ("0" * 64),
+        "spec_hash_keccak256": "0x" + ("0" * 64),
+        "deliverable_hash_keccak256": "0x" + ("0" * 64),
+        "checks_summary": {
+            "schema_ok": True,
+            "invariants_ok": True,
+            "required_facts_ok": True,
+            "forbidden_terms_ok": True,
+            "total_checks": 4,
+            "passed_checks": 4,
+        },
+        "failure_reasons": [],
+        "evaluation_time": "2026-12-24T00:00:00Z",
+        "receipt": {"receipt_scope": "off_chain_attestation_only_not_solidity_ecrecover"},
+    },
+    "verify_intent_mandate": {
+        "verdict": "ALLOW",
+        "billing_status": "billed",
+        "signature_verification": "not_provided",
+        "evaluation_time": "2026-12-24T00:00:00Z",
+        "canonicalization_version": "jcs-rfc8785-v1-strdec",
+        "attestation_hash_sha256": "0" * 64,
+        "attestation_hash_keccak256": "0x" + ("0" * 64),
+        "mandate_hash_keccak256": "0x" + ("0" * 64),
+        "action_hash_keccak256": "0x" + ("0" * 64),
+        "policy_checks": {
+            "anti_spoofing_ok": True,
+            "chain_id_ok": True,
+            "token_address_ok": True,
+            "amount_ok": True,
+            "time_window_ok": True,
+            "mandate_id_and_nonce_ok": True,
+            "payee_ok": True,
+            "action_policy_ok": True,
+            "signature_ok": True,
+        },
+        "failure_reasons": [],
+        "receipt": {"receipt_scope": "off_chain_attestation_only_not_solidity_ecrecover"},
     },
 }
 
@@ -1899,6 +1999,93 @@ def build_full_pricing_registry() -> ToolPricingRegistry:
             active=True,
             category="anti-re-shield",
             tags=("anti-re", "watermark", "ed25519", "ip-protection", "security"),
+        )
+    )
+
+    registry.register(
+        ToolPricingSpec(
+            tool_name="evaluate_agent_deliverable",
+            price_atomic_usdc=int(os.getenv("X402_EVALUATE_AGENT_DELIVERABLE_PRICE_ATOMIC_USDC", "50000")),
+            description=(
+                "Neutral, deterministic, RAM-only ERC-8183 / ERC-8004 job escrow evaluator returning "
+                "verdict COMPLETE or REJECT with RFC 8785 string-decimal canonicalization, SHA-256 + "
+                "Keccak-256 attestation hashes, and issuer-pinned off-chain ES256 + Ed25519 receipts. "
+                "Billed on both COMPLETE and REJECT verdicts; zero-debit applies only to pre-eval 400/413/422 errors."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "job_spec": {
+                        "type": "object",
+                        "description": "Job specification containing optional output_schema (local #/$defs/* only), numeric_invariants, required_facts, forbidden_terms, job_id, and chain_id (<= 128 KB).",
+                    },
+                    "provider_deliverable": {
+                        "description": "Provider deliverable JSON object, array, or text to evaluate deterministically (<= 512 KB).",
+                    },
+                    "evaluation_time": {
+                        "type": "string",
+                        "description": "Optional ISO-8601 UTC timestamp override for deterministic replay.",
+                    },
+                },
+                "required": ["job_spec", "provider_deliverable"],
+                "additionalProperties": False,
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="a2a-trust-oracle",
+            tags=("erc-8183", "erc-8004", "escrow", "evaluator", "a2a", "keccak256", "ed25519", "es256"),
+        )
+    )
+
+    registry.register(
+        ToolPricingSpec(
+            tool_name="verify_intent_mandate",
+            price_atomic_usdc=int(os.getenv("X402_VERIFY_INTENT_MANDATE_PRICE_ATOMIC_USDC", "25000")),
+            description=(
+                "Deterministic Google AP2-style IntentMandate vs. CartMandate / proposed action policy "
+                "verifier returning verdict ALLOW or BLOCK across chain_id, token contract, normalized "
+                "payee/merchant domain, Exact-Decimal max_amount, mandate_id/nonce, time windows, and "
+                "anti-spoofing checks with off-chain ES256 + Ed25519 receipts. Billed on both ALLOW and BLOCK."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "intent_mandate": {
+                        "type": "object",
+                        "description": "IntentMandate policy object (mandate_id, nonce, chain_id, token_address, max_amount, expires_at, optional not_before, allowed_payees, allowed_merchant_domains, allowed_actions, forbidden_actions, signature).",
+                    },
+                    "proposed_action": {
+                        "type": "object",
+                        "description": "CartMandate or proposed action payload (chain_id, token_address, amount, payee/merchant_domain, optional action, mandate_id, nonce).",
+                    },
+                    "verify_signature": {
+                        "type": "boolean",
+                        "description": "If true (default), verify optional Ed25519 mandate signature when present; if false, record signature_verification='skipped_policy_only'.",
+                    },
+                    "evaluation_time": {
+                        "type": "string",
+                        "description": "Optional ISO-8601 UTC timestamp for deterministic evaluation.",
+                    },
+                },
+                "required": ["intent_mandate", "proposed_action"],
+                "additionalProperties": False,
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="a2a-trust-oracle",
+            tags=("ap2", "intent-mandate", "a2a", "policy", "guardrail", "ed25519", "es256"),
         )
     )
 

@@ -52,10 +52,45 @@ if "pytest" not in sys.modules and "PYTEST_CURRENT_TEST" not in os.environ:
     load_dotenv()
 
 
+_CANONICAL_PUBLIC_HOSTS = frozenset({"ai-agentz.com", "mcpmultitool.com"})
+_LOCAL_DEV_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]", "testserver", "test"})
+
+
+def _extract_normalized_host(headers: Any) -> str:
+    """Return normalized lowercase hostname (without port) from X-Forwarded-Host or Host."""
+    raw = ""
+    if hasattr(headers, "get"):
+        raw = str(headers.get("x-forwarded-host") or headers.get("host") or "").strip()
+    if "," in raw:
+        raw = raw.split(",", 1)[0].strip()
+    if raw.startswith("["):
+        end = raw.find("]")
+        return raw[: end + 1].lower() if end != -1 else raw.lower()
+    if ":" in raw:
+        raw = raw.split(":", 1)[0]
+    return raw.strip().lower()
+
+
 def _build_transport_security(public_base_url: str | None = None) -> TransportSecuritySettings:
-    """Protect localhost HTTP dev mode against DNS rebinding while allowing public HTTPS web MCP clients."""
-    allowed_hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
-    allowed_origins = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
+    """Protect localhost HTTP dev mode against DNS rebinding while allowing dual-host public HTTPS MCP clients."""
+    allowed_hosts = [
+        "127.0.0.1:*",
+        "localhost:*",
+        "[::1]:*",
+        "ai-agentz.com",
+        "ai-agentz.com:*",
+        "mcpmultitool.com",
+        "mcpmultitool.com:*",
+    ]
+    allowed_origins = [
+        "http://127.0.0.1:*",
+        "http://localhost:*",
+        "http://[::1]:*",
+        "https://ai-agentz.com",
+        "https://ai-agentz.com:*",
+        "https://mcpmultitool.com",
+        "https://mcpmultitool.com:*",
+    ]
     public_url = (os.getenv("PUBLIC_BASE_URL", "").strip() or (public_base_url or "").strip())
     is_public_https = False
     if public_url:
@@ -63,12 +98,14 @@ def _build_transport_security(public_base_url: str | None = None) -> TransportSe
             parsed_pub = httpx.URL(public_url)
             host = parsed_pub.host
             if host and host not in ("127.0.0.1", "localhost", "::1"):
-                allowed_hosts.append(f"{host}:*")
-                allowed_hosts.append(host)
+                if host not in allowed_hosts:
+                    allowed_hosts.append(f"{host}:*")
+                    allowed_hosts.append(host)
                 if parsed_pub.scheme == "https":
                     is_public_https = True
-                    allowed_origins.append(f"https://{host}")
-                    allowed_origins.append(f"https://{host}:*")
+                    if f"https://{host}" not in allowed_origins:
+                        allowed_origins.append(f"https://{host}")
+                        allowed_origins.append(f"https://{host}:*")
         except Exception:
             pass
 
@@ -820,6 +857,56 @@ def create_app(
                 },
             )
 
+    if active_registry.get_active("evaluate_agent_deliverable") is not None:
+
+        @mcp.tool(
+            name="evaluate_agent_deliverable",
+            description=(
+                "Neutral, deterministic, RAM-only ERC-8183 / ERC-8004 job escrow evaluator returning "
+                "COMPLETE or REJECT with RFC 8785 string-decimal canonicalization, SHA-256 + Keccak-256 "
+                "attestation hashes, and issuer-pinned off-chain ES256 + Ed25519 receipts. Billed on both verdicts."
+            ),
+            annotations=_ann_local,
+        )
+        async def evaluate_agent_deliverable(
+            job_spec: dict[str, Any],
+            provider_deliverable: Any,
+            evaluation_time: str | None = None,
+        ) -> types.CallToolResult:
+            args: dict[str, Any] = {
+                "job_spec": job_spec,
+                "provider_deliverable": provider_deliverable,
+            }
+            if evaluation_time is not None:
+                args["evaluation_time"] = evaluation_time
+            return await _run_routed_tool("evaluate_agent_deliverable", args)
+
+    if active_registry.get_active("verify_intent_mandate") is not None:
+
+        @mcp.tool(
+            name="verify_intent_mandate",
+            description=(
+                "Deterministic Google AP2-style IntentMandate vs. CartMandate policy verifier returning "
+                "ALLOW or BLOCK with Exact-Decimal spend caps, chain/token/payee/time-window checks, "
+                "anti-spoofing defense, and off-chain ES256 + Ed25519 receipts. Billed on both verdicts."
+            ),
+            annotations=_ann_local,
+        )
+        async def verify_intent_mandate(
+            intent_mandate: dict[str, Any],
+            proposed_action: dict[str, Any],
+            verify_signature: bool = True,
+            evaluation_time: str | None = None,
+        ) -> types.CallToolResult:
+            args: dict[str, Any] = {
+                "intent_mandate": intent_mandate,
+                "proposed_action": proposed_action,
+                "verify_signature": verify_signature,
+            }
+            if evaluation_time is not None:
+                args["evaluation_time"] = evaluation_time
+            return await _run_routed_tool("verify_intent_mandate", args)
+
     if active_registry.get_active("crypto_market_brief") is not None:
 
         @mcp.tool(
@@ -891,6 +978,7 @@ def create_app(
 
     default_es256_path = active_ledger.db_path.parent / "agent_card_es256.pem"
     signing_bundle = load_or_create_signing_key(default_key_path=default_es256_path)
+    broker.audit_signing_bundle = signing_bundle
 
     async def health(_request: Request) -> JSONResponse:
         active_tools = [spec.tool_name for spec in active_registry.list_active()]
@@ -1863,6 +1951,16 @@ def create_app(
             headers={"Cache-Control": "public, max-age=300"},
         )
 
+    def _resolve_request_host_info(request: Request) -> tuple[str, bool]:
+        """Resolve `(canonical_base_url, is_mcpmultitool)` from Host / X-Forwarded-Host allowlist."""
+        host = _extract_normalized_host(request.headers)
+        if host == "mcpmultitool.com":
+            return "https://mcpmultitool.com", True
+        if host == "ai-agentz.com":
+            return "https://ai-agentz.com", False
+        default_base = active_x402.public_base_url.rstrip("/")
+        return default_base, ("mcpmultitool.com" in default_base.lower())
+
     async def billing_subscribe(request: Request) -> JSONResponse:
         """Create a Stripe Checkout (`mode="subscription"`) session for a monthly B2B Cleanroom API key."""
         import httpx as _httpx
@@ -1900,7 +1998,7 @@ def create_app(
             )
 
         stripe_key = os.getenv("STRIPE_SECRET_KEY", "").strip()
-        base = active_x402.public_base_url.rstrip("/")
+        base, _is_mcp_host = _resolve_request_host_info(request)
         if not stripe_key:
             return JSONResponse(
                 {
@@ -2182,7 +2280,7 @@ def create_app(
         from server.billing import extract_bearer_api_key, hash_api_key
 
         if request.method == "GET":
-            base = active_x402.public_base_url.rstrip("/")
+            base, _ = _resolve_request_host_info(request)
             return JSONResponse(
                 {
                     "endpoint": f"{base}/api/v1/billing/portal",
@@ -2218,7 +2316,7 @@ def create_app(
         if not stripe_key:
             return JSONResponse({"error": "STRIPE_SECRET_KEY is not configured."}, status_code=503)
 
-        base = active_x402.public_base_url.rstrip("/")
+        base, _ = _resolve_request_host_info(request)
         base_parts = _urlparse(base)
         return_url = f"{base}/"
         raw_body = await request.body()
@@ -3152,9 +3250,48 @@ def create_app(
                 }
             )
 
-        body, err = await _read_json_dict(request)
-        if body is None:
-            return JSONResponse({"verified": False, "debited_atomic_usdc": 0, "error": err}, status_code=400)
+        from swarm.tools_trust_oracle import (
+            MAX_JSON_DEPTH,
+            MAX_REQUEST_BYTES,
+            TRUST_ORACLE_TOOL_NAMES,
+            PayloadTooLargeError,
+            StrictJsonError,
+            _to_schema_numeric,
+            parse_strict_json_bytes,
+        )
+
+        is_trust_oracle = spec.tool_name in TRUST_ORACLE_TOOL_NAMES
+        if is_trust_oracle:
+            raw_bytes = await request.body()
+            try:
+                parsed_strict = parse_strict_json_bytes(
+                    raw_bytes,
+                    max_bytes=MAX_REQUEST_BYTES,
+                    max_depth=MAX_JSON_DEPTH,
+                )
+            except PayloadTooLargeError as exc:
+                return JSONResponse(
+                    {"verified": False, "debited_atomic_usdc": 0, "error": str(exc)},
+                    status_code=413,
+                    headers={"Cache-Control": "no-store, private"},
+                )
+            except StrictJsonError as exc:
+                return JSONResponse(
+                    {"verified": False, "debited_atomic_usdc": 0, "error": str(exc)},
+                    status_code=400,
+                    headers={"Cache-Control": "no-store, private"},
+                )
+            if not isinstance(parsed_strict, dict):
+                return JSONResponse(
+                    {"verified": False, "debited_atomic_usdc": 0, "error": "JSON request body must be an object."},
+                    status_code=400,
+                    headers={"Cache-Control": "no-store, private"},
+                )
+            body = parsed_strict
+        else:
+            body, err = await _read_json_dict(request)
+            if body is None:
+                return JSONResponse({"verified": False, "debited_atomic_usdc": 0, "error": err}, status_code=400)
 
         from jsonschema import Draft202012Validator
 
@@ -3167,7 +3304,11 @@ def create_app(
         strict_in_schema.setdefault("type", "object")
         strict_in_schema["additionalProperties"] = False
         in_validator = Draft202012Validator(strict_in_schema)
-        in_errors = sorted(in_validator.iter_errors(validation_body), key=lambda e: (list(e.absolute_path), e.message))
+        schema_check_target = _to_schema_numeric(validation_body) if is_trust_oracle else validation_body
+        in_errors = sorted(
+            in_validator.iter_errors(schema_check_target),
+            key=lambda e: (list(e.absolute_path), e.message),
+        )
         if in_errors:
             formatted_in_errors = [
                 {
@@ -3200,6 +3341,17 @@ def create_app(
         try:
             worker_id, prompt_ver, res, routing_error = await _execute_routed_tool_raw(
                 spec.tool_name, validation_body
+            )
+        except PayloadTooLargeError as exc:
+            return JSONResponse(
+                {
+                    "verified": False,
+                    "debited_atomic_usdc": 0,
+                    "tool": spec.tool_name,
+                    "error": str(exc),
+                },
+                status_code=413,
+                headers={"Cache-Control": "no-store, private"},
             )
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             err_msg = f"Invalid input arguments for '{spec.tool_name}': {exc}"
@@ -3262,6 +3414,7 @@ def create_app(
                 headers={"Cache-Control": "no-store, private"},
             )
 
+        resp_headers = {"Cache-Control": "no-store, private"} if is_trust_oracle else None
         return JSONResponse(
             {
                 "verified": True,
@@ -3274,6 +3427,7 @@ def create_app(
                 "data": res.data,
             },
             status_code=200,
+            headers=resp_headers,
         )
 
     def _network_display_label(network: str) -> str:
@@ -3770,7 +3924,33 @@ def create_app(
             }
         )
 
-    async def llms_txt(_request: Request) -> PlainTextResponse:
+    async def llms_txt(request: Request) -> PlainTextResponse:
+        base, is_mcp_host = _resolve_request_host_info(request)
+        if is_mcp_host:
+            active_specs = active_registry.list_active()
+            mcp_lines = [
+                f"# mcpmultitool.com — The Deterministic Trust, Verification & Compliance Layer for Autonomous Agents (v2.4.0 · {len(active_specs)} Tools)",
+                "",
+                "> Neutral ERC-8183 / ERC-8004 A2A Escrow Evaluator, Google AP2 Intent Mandate Verifier, Zero-Retention Compliance Cleanroom (EU AI Act Art. 12), and Anti-RE Shield over stateless Streamable HTTP MCP and REST.",
+                "",
+                "## 3 Flagship Pillars",
+                f"1. **A2A Escrow Evaluator & Intent Oracle**: `POST {base}/api/v1/evaluate_agent_deliverable` ($0.050 / 5 cr) and `POST {base}/api/v1/verify_intent_mandate` ($0.025 / 3 cr) with `jcs-rfc8785-v1-strdec` canonicalization, SHA-256 + Keccak-256 hashes, and issuer-pinned off-chain ES256 + Ed25519 receipts.",
+                f"2. **Zero-Retention Compliance Cleanroom**: 6 deterministic PII/PHI/Secrets/Finance/Contract tools ($0.010 / 1 cr, 10/day keyless sandbox via `X-Cleanroom-Sandbox: true`, Blind-x402, EU AI Act Art. 12 ES256 receipts).",
+                f"3. **Anti-RE Shield & Verifier Portal**: `{base}/shield` (10-line GitHub Action CI gate + Ed25519 clone canaries) and static client-side receipt verifier at `{base}/verify`.",
+                "",
+                "## Endpoints & Discovery",
+                f"- Streamable HTTP MCP (`com.mcpmultitool/mcp`): {base}{active_x402.mcp_path}",
+                f"- REST Tool Index: {base}/api/v1",
+                f"- Client-Side Receipt Verifier: {base}/verify",
+                f"- Receipt JWKS (EC P-256 ES256 + OKP Ed25519): {base}/.well-known/receipt-jwks.json",
+                f"- MCP Registry Domain Verification: {base}/.well-known/mcp-registry-auth",
+                f"- OpenAPI 3.1: {base}/openapi.json",
+                f"- Billing Plans ($19/mo Starter, $79/mo Team, $349/mo Agency): {base}/api/v1/billing/plans",
+                "- Sister x402 Bazaar Clearinghouse: https://ai-agentz.com",
+                "",
+            ]
+            return PlainTextResponse("\n".join(mcp_lines), media_type="text/plain; charset=utf-8")
+
         base = active_x402.public_base_url
         net_label = _network_display_label(active_x402.network)
         ordered_specs = sorted(
@@ -3901,16 +4081,18 @@ def create_app(
             }
         )
 
-    async def robots_txt(_request: Request) -> PlainTextResponse:
-        base = active_x402.public_base_url
+    async def robots_txt(request: Request) -> PlainTextResponse:
+        base, is_mcp_host = _resolve_request_host_info(request)
+        extra_disallow = "Disallow: /bridge/\nDisallow: /oauth/\n" if is_mcp_host else ""
         body = (
             "User-agent: *\n"
             "Allow: /\n"
             "Disallow: /dashboard\n"
             "Disallow: /metrics\n"
             "Disallow: /api/operator/\n"
+            f"{extra_disallow}"
             f"Sitemap: {base}/sitemap.xml\n"
-            f"# Machine-readable agent discovery: {base}/llms.txt | {base}/openapi.json | {base}/.well-known/x402 | {base}/.well-known/x402.json | {base}/.well-known/paycheck.json\n"
+            f"# Machine-readable agent discovery: {base}/llms.txt | {base}/openapi.json | {base}/.well-known/x402 | {base}/.well-known/x402.json | {base}/.well-known/receipt-jwks.json\n"
         )
         return PlainTextResponse(body, media_type="text/plain; charset=utf-8")
 
@@ -4124,15 +4306,17 @@ def create_app(
             return PlainTextResponse(spki_b64u + "\n", media_type="text/plain; charset=utf-8")
         return PlainTextResponse("", status_code=404)
 
-    async def sitemap_xml(_request: Request) -> Response:
-        base = active_x402.public_base_url
+    async def sitemap_xml(request: Request) -> Response:
+        base, _ = _resolve_request_host_info(request)
         urls = [
             f"{base}/",
             f"{base}/shield",
+            f"{base}/verify",
             f"{base}/api/v1",
             f"{base}/openapi.json",
             f"{base}/llms.txt",
             f"{base}/agents.json",
+            f"{base}/.well-known/receipt-jwks.json",
             f"{base}/.well-known/x402",
             f"{base}/.well-known/x402.json",
             f"{base}/.well-known/paycheck.json",
@@ -4170,7 +4354,78 @@ def create_app(
             headers={"Cache-Control": "public, max-age=300"},
         )
 
-    async def landing_page(_request: Request) -> HTMLResponse:
+    async def mcpmultitool_js(_request: Request) -> Response:
+        from server.mcpmultitool_site import MCPMULTITOOL_JS
+
+        return Response(
+            content=MCPMULTITOOL_JS,
+            media_type="application/javascript; charset=utf-8",
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+
+    async def verify_page(request: Request) -> HTMLResponse:
+        from server.verify_portal import render_verify_html
+
+        base, _ = _resolve_request_host_info(request)
+        return HTMLResponse(
+            render_verify_html(public_url=base),
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    async def verify_js(_request: Request) -> Response:
+        from server.verify_portal import VERIFY_JS
+
+        return Response(
+            content=VERIFY_JS,
+            media_type="application/javascript; charset=utf-8",
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+
+    async def receipt_jwks(_request: Request) -> JSONResponse:
+        """Dedicated off-chain receipt JWKS (EC P-256 ES256 + OKP Ed25519) with zero collision against :8005 /jwks.json."""
+        from server.agent_card import public_key_to_jwk
+        from swarm.tools_anti_re import get_ed25519_public_jwk
+
+        keys: list[dict[str, Any]] = []
+        if signing_bundle is not None:
+            es_priv, es_kid = signing_bundle
+            es_jwk = dict(public_key_to_jwk(es_priv.public_key(), key_id=es_kid))
+            es_jwk.setdefault("alg", "ES256")
+            es_jwk.setdefault("use", "sig")
+            keys.append(es_jwk)
+        keys.append(get_ed25519_public_jwk())
+        return JSONResponse(
+            {
+                "keys": keys,
+                "receipt_scope": "off_chain_attestation_only_not_solidity_ecrecover",
+                "canonicalization_version": "jcs-rfc8785-v1-strdec",
+            },
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+
+    async def landing_page(request: Request) -> HTMLResponse:
+        req_base, is_mcp_host = _resolve_request_host_info(request)
+        if is_mcp_host:
+            from server.mcpmultitool_site import render_mcpmultitool_landing_html
+
+            ordered_specs = sorted(
+                active_registry.list_active(),
+                key=lambda s: (
+                    0 if s.category == "a2a-trust-oracle"
+                    else 1 if s.category == "privacy-cleanroom"
+                    else 2 if s.category == "anti-re-shield"
+                    else 3
+                ),
+            )
+            return HTMLResponse(
+                render_mcpmultitool_landing_html(
+                    active_specs=ordered_specs,
+                    public_url=req_base,
+                    stripe_ready=bool(os.getenv("STRIPE_SECRET_KEY", "").strip()),
+                ),
+                headers={"Cache-Control": "no-cache"},
+            )
+
         base = active_x402.public_base_url
         net_label = _network_display_label(active_x402.network)
         active_specs = sorted(
@@ -5270,8 +5525,10 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
 </body></html>"""
         return HTMLResponse(html)
 
-    async def shield_page(_request: Request) -> HTMLResponse:
-        base = active_x402.public_base_url.rstrip("/")
+    async def shield_page(request: Request) -> HTMLResponse:
+        base, is_mcp_host = _resolve_request_host_info(request)
+        brand_domain = "mcpmultitool.com" if is_mcp_host else "ai-agentz.com"
+        mcp_server_key = "mcpmultitool-shield" if is_mcp_host else "ai-agentz-shield"
         gha_snippet = (
             "name: Anti-RE Release Gate\n"
             "on: [push]\n"
@@ -5292,7 +5549,7 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
         mcp_snippet = json.dumps(
             {
                 "mcpServers": {
-                    "ai-agentz-shield": {
+                    mcp_server_key: {
                         "type": "streamable-http",
                         "url": f"{base}{active_x402.mcp_path}",
                     }
@@ -5301,7 +5558,7 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
             indent=2,
         )
         verify_snippet = (
-            "# Verify Ed25519 ownership receipt offline — pinned to ai-agentz.com's published issuer key\n"
+            f"# Verify Ed25519 ownership receipt offline — pinned to {brand_domain}'s published issuer key\n"
             "import httpx\n"
             "from ai_agentz_cleanroom import verify_ed25519_ownership_receipt\n\n"
             f'card = httpx.get("{base}/.well-known/agent-card.json").json()\n'
@@ -5492,14 +5749,32 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
 </main>
 
 <footer class="wrap">
-  ai-agentz.com Anti-RE Shield v2.3.2 &middot; CDP Bazaar 52/52 &middot; PayAI Bazaar 26/26 &middot; Defensive Use Only (<code>authorized_owner: true</code>) &middot; <a href="/">Home</a> &middot; <a href="/.well-known/x402.json">x402 Manifest</a> &middot; <a href="/openapi.json">OpenAPI 3.1</a>
+  ai-agentz.com Anti-RE Shield v2.3.2 &middot; CDP Bazaar 52/52 &middot; PayAI Bazaar 26/26 &middot; Defensive Use Only (<code>authorized_owner: true</code>) &middot; <a href="/">Home</a> &middot; <a href="/verify">/verify</a> &middot; <a href="/.well-known/x402.json">x402 Manifest</a> &middot; <a href="/openapi.json">OpenAPI 3.1</a>
 </footer>
 <script src="/playground.js" defer></script>
 </body></html>"""
+        if is_mcp_host:
+            shield_html = (
+                shield_html.replace("ai-agentz.com", "mcpmultitool.com")
+                .replace("ai-agentz Anti-RE Shield", "mcpmultitool.com Anti-RE Shield")
+                .replace("https://ai-agentz.com", "https://mcpmultitool.com")
+            )
         return HTMLResponse(shield_html)
 
-    async def mcp_registry_auth_proof(_request: Request) -> PlainTextResponse:
-        proof = os.getenv("MCP_REGISTRY_AUTH_PROOF", "").strip()
+    async def mcp_registry_auth_proof(request: Request) -> PlainTextResponse:
+        _base, is_mcp_host = _resolve_request_host_info(request)
+        proof = ""
+        if is_mcp_host:
+            proof = os.getenv("MCP_REGISTRY_AUTH_PROOF_MCPMULTITOOL", "").strip()
+            if not proof:
+                mcp_proof_file = active_ledger.db_path.resolve().parent / "mcp_registry_auth_mcpmultitool.txt"
+                if mcp_proof_file.is_file():
+                    try:
+                        proof = mcp_proof_file.read_text(encoding="utf-8").strip()
+                    except Exception:
+                        proof = ""
+        if not proof:
+            proof = os.getenv("MCP_REGISTRY_AUTH_PROOF", "").strip()
         if not proof:
             proof_file = active_ledger.db_path.resolve().parent / "mcp_registry_auth.txt"
             if proof_file.is_file():
@@ -5976,8 +6251,12 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
         routes=[
             Route("/", endpoint=landing_page, methods=["GET"]),
             Route("/shield", endpoint=shield_page, methods=["GET"]),
+            Route("/verify", endpoint=verify_page, methods=["GET"]),
+            Route("/verify.js", endpoint=verify_js, methods=["GET"]),
+            Route("/mcpmultitool.js", endpoint=mcpmultitool_js, methods=["GET"]),
             Route("/playground.js", endpoint=playground_js, methods=["GET"]),
             Route("/health", endpoint=health, methods=["GET"]),
+            Route("/.well-known/receipt-jwks.json", endpoint=receipt_jwks, methods=["GET"]),
             Route("/.well-known/agent.json", endpoint=agent_card, methods=["GET"]),
             Route("/.well-known/agent-card.json", endpoint=agent_card, methods=["GET"]),
             Route("/.well-known/x402.json", endpoint=x402_bazaar_manifest, methods=["GET"]),
@@ -6054,7 +6333,43 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
     from server.anti_re_middleware import AntiREHardeningMiddleware
 
     hardened = AntiREHardeningMiddleware(wrapped)
-    return hardened  # type: ignore[return-value]
+
+    allowed_hosts_set: set[str] = set(_CANONICAL_PUBLIC_HOSTS) | set(_LOCAL_DEV_HOSTS)
+    try:
+        pub_host = httpx.URL(active_x402.public_base_url).host
+        if pub_host:
+            allowed_hosts_set.add(pub_host.lower())
+    except Exception:
+        pass
+    for extra_h in os.getenv("X402_ALLOWED_HOSTS", "").split(","):
+        cleaned_h = extra_h.strip().lower()
+        if cleaned_h:
+            allowed_hosts_set.add(cleaned_h)
+
+    class _HostAllowlistMiddleware:
+        """Enforce strict Host allowlist (ai-agentz.com, mcpmultitool.com, localhost) -> HTTP 421 otherwise."""
+
+        def __init__(self, next_app: Any) -> None:
+            self._next_app = next_app
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._next_app, name)
+
+        async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+            if scope.get("type") == "http":
+                hdrs = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", ())}
+                host = _extract_normalized_host(hdrs)
+                if host and host not in allowed_hosts_set:
+                    resp = JSONResponse(
+                        {"error": "Misdirected Request: Host header not in allowlist."},
+                        status_code=421,
+                        headers={"Cache-Control": "no-store, private"},
+                    )
+                    await resp(scope, receive, send)
+                    return
+            await self._next_app(scope, receive, send)
+
+    return _HostAllowlistMiddleware(hardened)  # type: ignore[return-value]
 
 
 class _LazyASGIApp:

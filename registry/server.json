@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "com.mcpmultitool/mcp",
+  "title": "mcpmultitool.com — Deterministic Trust, Verification & Compliance Layer for Autonomous Agents",
+  "description": "28 stateless MCP/REST tools: ERC-8183 Escrow Evaluator, AP2 Intent Mandate Verifier, Zero-Retention Privacy Cleanroom (EU AI Act Art. 12), and Anti-RE Shield with offline-verifiable ES256 + Ed25519 receipts.",
+  "version": "2.4.0",
+  "websiteUrl": "https://mcpmultitool.com",
+  "repository": {
+    "url": "https://github.com/grainbelter/grainbelter-x402-extract-mcp",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcpmultitool.com/mcp"
+    }
+  ]
+}

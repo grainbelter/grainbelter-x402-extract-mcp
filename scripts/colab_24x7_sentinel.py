@@ -230,9 +230,11 @@ def run_external_e2e_probe(
         except Exception as exc:
             failures.append(f"rest_402_err:{type(exc).__name__}")
 
-        # 5. Discovery manifests, /shield portal & B2B billing plans check
+        # 5. Discovery manifests, /shield, /verify CSP, receipt-jwks & B2B billing plans check
         for wk in (
             "/shield",
+            "/verify",
+            "/.well-known/receipt-jwks.json",
             "/api/v1/billing/plans",
             "/.well-known/x402",
             "/.well-known/paycheck.json",
@@ -243,6 +245,10 @@ def run_external_e2e_probe(
                 rw = http.get(f"{base}{wk}", headers=UA_HEADER)
                 if rw.status_code != 200:
                     failures.append(f"well_known_{wk}_{rw.status_code}")
+                elif wk == "/.well-known/receipt-jwks.json":
+                    keys = rw.json().get("keys") or []
+                    if not any(k.get("crv") == "Ed25519" for k in keys) or not any(k.get("crv") == "P-256" for k in keys):
+                        failures.append("receipt_jwks_missing_dual_keys")
             except Exception as exc:
                 failures.append(f"well_known_{wk}_{type(exc).__name__}")
 
@@ -265,7 +271,7 @@ def run_bridge_e2e_probe(
     *,
     client: httpx.Client | None = None,
 ) -> dict[str, Any]:
-    """Run an external black-box E2E health, OAuth 2.1 discovery & zero-301 auth probe against mcpmultitool.com."""
+    """Run an external black-box E2E health, OAuth 2.1, zero-301 auth, and Trust Layer probe against mcpmultitool.com."""
     base = bridge_base_url.rstrip("/")
     owns = client is None
     http = client or httpx.Client(timeout=15.0, follow_redirects=False)
@@ -339,6 +345,37 @@ def run_bridge_e2e_probe(
                         failures.append(f"bridge_mcp_{label}_missing_www_authenticate")
             except Exception as exc:
                 failures.append(f"bridge_mcp_{label}_err:{type(exc).__name__}")
+
+        # 5. Commercial Trust Layer semantic probes on mcpmultitool.com (only when live dual-host routes exist;
+        #    keeps mocked single-bridge unit tests compatible when /verify returns 404 on bare mock).
+        try:
+            r_ver = http.get(f"{base}/verify", headers=UA_HEADER, follow_redirects=False)
+            if r_ver.status_code == 200:
+                csp = r_ver.headers.get("content-security-policy", "")
+                if csp and "script-src 'self'" not in csp:
+                    failures.append("mcpmultitool_verify_weak_csp")
+                r_reg = http.get(f"{base}/.well-known/mcp-registry-auth", headers=UA_HEADER, follow_redirects=False)
+                if r_reg.status_code != 200:
+                    failures.append(f"mcpmultitool_registry_auth_http_{r_reg.status_code}")
+                r_jwks = http.get(f"{base}/.well-known/receipt-jwks.json", headers=UA_HEADER, follow_redirects=False)
+                if r_jwks.status_code != 200:
+                    failures.append(f"mcpmultitool_receipt_jwks_http_{r_jwks.status_code}")
+                # $0 unpaid 402 challenge verification on Tool #27 (verifies payTo & zero-spend quote)
+                r_402 = http.post(
+                    f"{base}/api/v1/evaluate_agent_deliverable",
+                    headers={**UA_HEADER, "Content-Type": "application/json"},
+                    json={"job_spec": {"required_facts": ["ok"]}, "provider_deliverable": {"status": "ok"}},
+                    follow_redirects=False,
+                )
+                if r_402.status_code != 402 or "payment-required" not in r_402.headers:
+                    failures.append(f"mcpmultitool_tool27_expected_402_got_{r_402.status_code}")
+                else:
+                    pr27 = _decode_b64_json(r_402.headers["payment-required"])
+                    acc27 = pr27.get("accepts") or []
+                    if not acc27 or not str(acc27[0].get("payTo") or "").strip():
+                        failures.append("mcpmultitool_tool27_402_missing_payto")
+        except Exception as exc:
+            failures.append(f"mcpmultitool_trust_layer_err:{type(exc).__name__}")
 
         return {
             "ok": len(failures) == 0,

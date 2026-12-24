@@ -216,6 +216,8 @@ async def test_operator_sentinel_endpoints_and_colab_24x7_cycle_integration(
                 json={"payload": {"ok": True}, "json_schema": {"type": "object"}},
             )
             r_shield = await async_app_client.get("/shield")
+            r_verify = await async_app_client.get("/verify")
+            r_jwks = await async_app_client.get("/.well-known/receipt-jwks.json")
             r_plans = await async_app_client.get("/api/v1/billing/plans")
 
             captured_ingest_payload: dict[str, Any] = {}
@@ -255,6 +257,10 @@ async def test_operator_sentinel_endpoints_and_colab_24x7_cycle_integration(
                     return httpx.Response(r_rest_402.status_code, content=r_rest_402.content, headers=r_rest_402.headers)
                 if req.url.path == "/shield":
                     return httpx.Response(r_shield.status_code, content=r_shield.content, headers=r_shield.headers)
+                if req.url.path == "/verify":
+                    return httpx.Response(r_verify.status_code, content=r_verify.content, headers=r_verify.headers)
+                if req.url.path == "/.well-known/receipt-jwks.json":
+                    return httpx.Response(r_jwks.status_code, content=r_jwks.content, headers=r_jwks.headers)
                 if req.url.path == "/api/v1/billing/plans":
                     return httpx.Response(r_plans.status_code, content=r_plans.content, headers=r_plans.headers)
                 if req.url.path.startswith("/.well-known/"):
@@ -374,7 +380,7 @@ async def test_coinbase_bazaar_discovery_2026_protocol_and_trailing_backtick_res
             )
             assert r_disc.status_code == 200
             disc_tools = r_disc.json()["result"]["tools"]
-            assert len(disc_tools) == 26
+            assert len(disc_tools) == 28
 
             # 2. Future Mcp-Protocol-Version on tools/list also succeeds (no HTTP 400)
             r_list = await client.post(
@@ -387,7 +393,7 @@ async def test_coinbase_bazaar_discovery_2026_protocol_and_trailing_backtick_res
                 json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
             )
             assert r_list.status_code == 200
-            assert len(r_list.json()["result"]["tools"]) == 26
+            assert len(r_list.json()["result"]["tools"]) == 28
 
             # 3. Trailing backtick (%60) on GET /api/v1/<tool> returns 200 OK instead of 404
             r_tick = await client.get("/api/v1/extract_structured_json%60")

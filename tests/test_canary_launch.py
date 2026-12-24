@@ -430,7 +430,7 @@ async def test_x402_agent_client_demo_402_referrer_10pct_rebate_and_zero_debit_r
 
                 # Free discovery -> 16 active tools, 0 debit
                 tools = await agent.discover_tools()
-                assert len(tools) == 26
+                assert len(tools) == 28
                 assert fac_state.total_debited(buyer) == 0
 
                 # Paid PASS call -> 402 -> sign -> PAYMENT-SIGNATURE + referrer_wallet -> 10% rebate (300 atomic)

@@ -15,7 +15,7 @@ Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
 
-# Security Hardening
+# Security & Cgroup Resource Isolation (prevents :8000 spikes from starving :8005)
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
@@ -24,6 +24,14 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictRealtime=true
+MemoryAccounting=true
+MemoryHigh=768M
+MemoryMax=1G
+CPUAccounting=true
+CPUQuota=150%
+TasksMax=128
+LimitNOFILE=4096
+InaccessiblePaths=-/etc/agy-bridge.env -/opt/agy-bridge-mcp/data
 ReadWritePaths=/opt/x402-extract-mcp/finance
 
 [Install]

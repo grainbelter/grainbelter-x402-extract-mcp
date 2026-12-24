@@ -272,7 +272,7 @@ def test_anti_re_rest_zero_debit_openapi_bazaar_and_shield_page(
         assert "POST https://ai-agentz.com/api/v1/har_clone_surface_audit" in bazaar_urls
         assert "POST https://ai-agentz.com/api/v1/inject_clone_canaries" in bazaar_urls
         bazaar_full = client.get("/.well-known/x402.json").json()
-        assert bazaar_full.get("restResourceCount") == 26
+        assert bazaar_full.get("restResourceCount") == 28
 
         # 3. Unpaid POST -> HTTP 402 Payment Required with exact atomic amounts
         r402 = client.post(

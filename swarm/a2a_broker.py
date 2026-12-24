@@ -62,12 +62,14 @@ from swarm.tools import (
     run_compress_fact_preserving,
     run_crypto_market_brief,
     run_diff_structured_json,
+    run_evaluate_agent_deliverable,
     run_extract_table_json,
     run_firewall_payload,
     run_reconcile_consensus_records,
     run_summarize_structured_json,
     run_validate_json_schema,
     run_verify_checkout_guardrail,
+    run_verify_intent_mandate,
     run_verify_x402_receipt,
     run_web_research_search,
 )
@@ -578,6 +580,25 @@ class A2ABroker:
                 build_id=arguments.get("build_id"),
                 canary_count=int(arguments.get("canary_count", 3)),
                 authorized_owner=bool(arguments.get("authorized_owner", False)),
+            )
+
+        if tool_name == "evaluate_agent_deliverable":
+            return await asyncio.to_thread(
+                run_evaluate_agent_deliverable,
+                job_spec=arguments.get("job_spec"),
+                provider_deliverable=arguments.get("provider_deliverable"),
+                evaluation_time=arguments.get("evaluation_time"),
+                es256_signing_bundle=getattr(self, "audit_signing_bundle", None),
+            )
+
+        if tool_name == "verify_intent_mandate":
+            return await asyncio.to_thread(
+                run_verify_intent_mandate,
+                intent_mandate=arguments.get("intent_mandate"),
+                proposed_action=arguments.get("proposed_action"),
+                verify_signature=bool(arguments.get("verify_signature", True)),
+                evaluation_time=arguments.get("evaluation_time"),
+                es256_signing_bundle=getattr(self, "audit_signing_bundle", None),
             )
 
         if tool_name == "crypto_market_brief":

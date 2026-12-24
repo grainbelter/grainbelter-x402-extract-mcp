@@ -39,7 +39,7 @@ def test_all_12_tools_pass_strict_x402_v2_bazaar_mcp_schema_and_server_json() ->
         server_json_path=REPO_ROOT / "server.json",
     )
     assert report["passed"] is True
-    assert report["tool_count"] == 26
+    assert report["tool_count"] == 28
     assert report["mcp_registry_server_json"]["valid"] is True
     assert report["mcp_registry_server_json"]["description_length"] <= 100
 
@@ -255,7 +255,7 @@ def test_mcp_get_head_probes_and_stateless_sse_405_and_caddy_cors(tmp_path: Path
         body = r_get.json()
         assert body["status"] == "ok"
         assert body["stateless"] is True
-        assert body["toolsCount"] == 26
+        assert body["toolsCount"] == 28
 
         # CRITICAL-02: GET /mcp with Accept: text/event-stream returns 405 immediately (never hangs on SSE)
         r_sse = client.get("/mcp", headers={"Accept": "text/event-stream"})

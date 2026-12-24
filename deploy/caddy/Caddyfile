@@ -18,15 +18,15 @@
 		-X-Powered-By
 	}
 
-	# Strict CSP: / and /shield allow strictly same-origin external /playground.js + same-origin fetch; /dashboard & /api/operator/* forbid scripts
-	@landing_route path / /shield
-	header @landing_route Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'"
+	# Strict CSP: /, /shield, and /verify allow strictly same-origin external scripts + same-origin fetch; /dashboard & /api/operator/* forbid scripts
+	@landing_route path / /shield /verify
+	header @landing_route Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self' data:; base-uri 'none'; frame-ancestors 'none'"
 
 	@dashboard_routes path /dashboard /dashboard/* /api/operator/*
 	header @dashboard_routes Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
 
 	# Public CORS strictly on public discovery, REST, MCP, and A2A routes (never /dashboard or /api/operator/*)
-	@public_cors path / /shield /playground.js /health /.well-known/* /openapi.json /llms.txt /agents.json /robots.txt /sitemap.xml /favicon.ico /favicon.svg /favicon.png /mcp/server-card /api/v1 /api/v1/* /mcp /mcp/ /a2a /a2a/*
+	@public_cors path / /shield /verify /verify.js /mcpmultitool.js /playground.js /health /.well-known/* /openapi.json /llms.txt /agents.json /robots.txt /sitemap.xml /favicon.ico /favicon.svg /favicon.png /mcp/server-card /api/v1 /api/v1/* /mcp /mcp/ /a2a /a2a/*
 	header @public_cors {
 		Access-Control-Allow-Origin "*"
 		Access-Control-Expose-Headers "PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-Swarm-Audit-Receipt, X-Cleanroom-Sandbox, X-Cleanroom-Sandbox-Remaining, X-API-Credits-Remaining, X-API-Plan, Retry-After, Mcp-Session-Id"
@@ -35,7 +35,7 @@
 	# Allow CORS preflight strictly on public x402 / MCP / A2A routes
 	@public_options {
 		method OPTIONS
-		path / /shield /playground.js /health /.well-known/* /openapi.json /llms.txt /agents.json /robots.txt /sitemap.xml /favicon.ico /favicon.svg /favicon.png /mcp/server-card /api/v1 /api/v1/* /mcp /mcp/ /a2a /a2a/*
+		path / /shield /verify /verify.js /mcpmultitool.js /playground.js /health /.well-known/* /openapi.json /llms.txt /agents.json /robots.txt /sitemap.xml /favicon.ico /favicon.svg /favicon.png /mcp/server-card /api/v1 /api/v1/* /mcp /mcp/ /a2a /a2a/*
 	}
 	handle @public_options {
 		header Access-Control-Allow-Origin "*"
@@ -45,7 +45,7 @@
 		respond 204
 	}
 
-	# Free discovery, landing & health endpoints
+	# Free discovery, landing, verifier & health endpoints
 	handle / {
 		reverse_proxy 127.0.0.1:{$PORT:8000} {
 			header_up X-Real-IP {remote_host}
@@ -58,11 +58,22 @@
 		}
 	}
 
-	handle /playground.js {
+	handle /verify {
+		reverse_proxy 127.0.0.1:{$PORT:8000} {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	@site_scripts path /playground.js /verify.js /mcpmultitool.js
+	handle @site_scripts {
 		reverse_proxy 127.0.0.1:{$PORT:8000}
 	}
 
 	handle /health {
+		reverse_proxy 127.0.0.1:{$PORT:8000}
+	}
+
+	handle /.well-known/receipt-jwks.json {
 		reverse_proxy 127.0.0.1:{$PORT:8000}
 	}
 
