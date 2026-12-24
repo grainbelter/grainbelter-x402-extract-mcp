@@ -379,7 +379,11 @@ async def test_dual_host_storefronts_verify_portal_registry_and_host_allowlist(t
         assert "The deterministic trust, verification &amp; compliance layer for autonomous agents." in r_mcp.text
         assert "evaluate_agent_deliverable" in r_mcp.text
         assert "verify_intent_mandate" in r_mcp.text
-        assert '<script src="/mcpmultitool.js?v=2.4.1" defer></script>' in r_mcp.text
+        assert "5,000 credits/mo" in r_mcp.text
+        assert "25,000 credits/mo" in r_mcp.text
+        assert "125,000 credits/mo" in r_mcp.text
+        assert 'id="sub-claim-banner"' in r_mcp.text
+        assert '<script src="/mcpmultitool.js?v=2.4.2" defer></script>' in r_mcp.text
         assert "<script>" not in r_mcp.text
 
         # 2. ai-agentz.com stays byte-stable with original Privacy Cleanroom storefront
@@ -402,6 +406,8 @@ async def test_dual_host_storefronts_verify_portal_registry_and_host_allowlist(t
 
         r_mjs = await client.get("/mcpmultitool.js", headers={"Host": "mcpmultitool.com"})
         assert r_mjs.status_code == 200
+        assert "innerHTML" not in r_mjs.text
+        assert "claimSubSession" in r_mjs.text
 
         # 4. /.well-known/mcp-registry-auth returns HTTP 200 directly with zero redirects
         r_reg = await client.get("/.well-known/mcp-registry-auth", headers={"Host": "mcpmultitool.com"})

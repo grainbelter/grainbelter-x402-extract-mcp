@@ -980,7 +980,7 @@ def test_sprint2_v220_b2b_stripe_subscriptions_and_api_credit_keys(
                     "customer": "cus_v220_0001",
                     "subscription": "sub_v220_0001",
                     "customer_details": {"email": "cto@enterprise.example"},
-                    "metadata": {"plan_id": "starter_monthly", "monthly_credits": "2500"},
+                    "metadata": {"plan_id": "starter_monthly", "monthly_credits": "5000"},
                 },
             )
         if req.method == "GET" and req.url.path == "/v1/checkout/sessions/cs_live_unpaid_0002":
@@ -1018,9 +1018,11 @@ def test_sprint2_v220_b2b_stripe_subscriptions_and_api_credit_keys(
         plans_resp = client.get("/api/v1/billing/plans").json()
         plan_ids = {p["plan_id"]: p for p in plans_resp["plans"]}
         assert plan_ids["starter_monthly"]["price_usd_cents"] == 1900
-        assert plan_ids["starter_monthly"]["monthly_credits"] == 2500
+        assert plan_ids["starter_monthly"]["monthly_credits"] == 5000
         assert plan_ids["team_monthly"]["price_usd_cents"] == 7900
-        assert plan_ids["team_monthly"]["monthly_credits"] == 15000
+        assert plan_ids["team_monthly"]["monthly_credits"] == 25000
+        assert plan_ids["agency_monthly"]["price_usd_cents"] == 34900
+        assert plan_ids["agency_monthly"]["monthly_credits"] == 125000
 
         home = client.get("/").text
         assert 'id="b2b-subscriptions"' in home
@@ -1037,7 +1039,11 @@ def test_sprint2_v220_b2b_stripe_subscriptions_and_api_credit_keys(
         r_sub = client.post("/api/v1/billing/subscribe", json={"plan_id": "starter_monthly"})
         assert r_sub.status_code == 200
         assert r_sub.json()["session_id"] == "cs_live_sub_v220_0001"
-        assert r_sub.json()["monthly_credits"] == 2500
+        assert r_sub.json()["monthly_credits"] == 5000
+
+        r_agency = client.post("/api/v1/billing/subscribe", json={"plan_id": "agency_monthly"})
+        assert r_agency.status_code == 200
+        assert r_agency.json()["monthly_credits"] == 125000
 
         # 3. Unpaid session refused (402); paid session issues one-time agz_live_ key; replay returns 409!
         r_unpaid = client.post("/api/v1/billing/claim-key", json={"session_id": "cs_live_unpaid_0002"})
@@ -1048,7 +1054,7 @@ def test_sprint2_v220_b2b_stripe_subscriptions_and_api_credit_keys(
         claim_data = r_claim.json()
         raw_api_key = claim_data["api_key"]
         assert raw_api_key.startswith("agz_live_")
-        assert claim_data["credits_remaining"] == 2500
+        assert claim_data["credits_remaining"] == 5000
 
         r_replay = client.post("/api/v1/billing/claim-key", json={"session_id": "cs_live_sub_v220_0001"})
         assert r_replay.status_code == 409
@@ -1064,7 +1070,7 @@ def test_sprint2_v220_b2b_stripe_subscriptions_and_api_credit_keys(
 
         r_usage = client.get("/api/v1/billing/usage", headers={"Authorization": f"Bearer {raw_api_key}"})
         assert r_usage.status_code == 200
-        assert r_usage.json()["credits_remaining"] == 2500
+        assert r_usage.json()["credits_remaining"] == 5000
 
         r_portal_bad = client.post(
             "/api/v1/billing/portal",
@@ -1085,7 +1091,7 @@ def test_sprint2_v220_b2b_stripe_subscriptions_and_api_credit_keys(
         assert r1.encrypted is True
         assert r1.receipt_verified is True
         assert r1.receipt_claims is not None and r1.receipt_claims["payment_scheme"] == "api_key_subscription"
-        assert guard.credits_remaining == 2499
+        assert guard.credits_remaining == 4999
 
         # Zero-Debit-on-Failure: 422 validation failure must NOT decrement credits!
         r_fail = client.post(
@@ -1095,17 +1101,17 @@ def test_sprint2_v220_b2b_stripe_subscriptions_and_api_credit_keys(
         )
         assert r_fail.status_code == 422
         assert "no-store" in (r_fail.headers.get("cache-control") or "").lower()
-        assert client.get("/api/v1/billing/usage", headers={"Authorization": f"Bearer {raw_api_key}"}).json()["credits_remaining"] == 2499
+        assert client.get("/api/v1/billing/usage", headers={"Authorization": f"Bearer {raw_api_key}"}).json()["credits_remaining"] == 4999
 
         # Compile Evidence Pack (Tool #23) from api_key_subscription receipt -> compliance_ready == True!
         ev = guard.build_evidence_pack(framework="eu_ai_act_art12")
         assert ev.verified is True
         assert ev.data["compliance_ready"] is True
         assert len(ev.data["chain_root_sha256"]) == 64
-        assert guard.credits_remaining == 2498
+        assert guard.credits_remaining == 4998
         guard.close()
 
-        # 6. Stripe Webhook lifecycle: invoice.payment_failed -> past_due (402); invoice.paid -> refill 2500 (200); subscription.deleted -> canceled (402)
+        # 6. Stripe Webhook lifecycle: invoice.payment_failed -> past_due (402); invoice.paid -> refill 5000 (200); subscription.deleted -> canceled (402)
         def _post_wh(evt: dict) -> httpx.Response:
             raw = json.dumps(evt, separators=(",", ":")).encode("utf-8")
             ts = int(time.time())
@@ -1133,7 +1139,7 @@ def test_sprint2_v220_b2b_stripe_subscriptions_and_api_credit_keys(
                 },
             }
         ).status_code == 200
-        assert client.get("/api/v1/billing/usage", headers={"Authorization": f"Bearer {raw_api_key}"}).json()["credits_remaining"] == 2500
+        assert client.get("/api/v1/billing/usage", headers={"Authorization": f"Bearer {raw_api_key}"}).json()["credits_remaining"] == 5000
 
         assert _post_wh({"id": "evt_del", "type": "customer.subscription.deleted", "data": {"object": {"id": "sub_v220_0001"}}}).status_code == 200
         assert client.post(

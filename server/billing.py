@@ -2,13 +2,14 @@
 
 Provides recurring Stripe Checkout (`mode="subscription"`) plans backed by
 hashed `agz_live_...` Bearer API credit keys in SQLite WAL:
-  - `starter_monthly`: $19/mo -> 2,500 monthly Cleanroom & EU AI Act calls
-  - `team_monthly`:    $79/mo -> 15,000 monthly Cleanroom & EU AI Act calls
+  - `starter_monthly`: $19/mo  -> 5,000 monthly credits ($0.0038/credit)
+  - `team_monthly`:    $79/mo  -> 25,000 monthly credits ($0.0032/credit)
+  - `agency_monthly`:  $349/mo -> 125,000 monthly credits ($0.0028/credit)
 
 Raw API keys are NEVER stored in SQLite; only SHA-256 hashes + short prefixes
 are persisted. Every paid tool invocation preserves Zero-Debit-on-Failure
-(credits decrement strictly AFTER deterministic PASS), Cache-Control: no-store,
-optional XChaCha20-Poly1305 E2E encryption, and hash-chained ES256 audit receipts.
+(pre-eval malformed 400/413/422 never decrements credits), Cache-Control: no-store,
+optional XChaCha20-Poly1305 E2E encryption, and hash-chained ES256/Ed25519 receipts.
 """
 
 from __future__ import annotations
@@ -30,10 +31,16 @@ class SubscriptionPlanSpec:
     monthly_credits: int
     description: str
     stripe_price_env: str
+    stripe_price_fallback_env: str = ""
 
     @property
     def stripe_price_id(self) -> str:
-        return os.getenv(self.stripe_price_env, "").strip()
+        primary = os.getenv(self.stripe_price_env, "").strip()
+        if primary:
+            return primary
+        if self.stripe_price_fallback_env:
+            return os.getenv(self.stripe_price_fallback_env, "").strip()
+        return ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -46,11 +53,11 @@ class SubscriptionPlanSpec:
             "effective_price_per_call_usd": f"{(self.price_usd_cents / 100) / self.monthly_credits:.4f}",
             "description": self.description,
             "features": [
-                "All 26 active tools: 6 Privacy Cleanroom & EU AI Act Art. 12 tools (1 credit/call), 3 Anti-RE Shield tools (2/3/5 credits/call) & 17 x402/extraction tools",
-                "Zero-Debit-on-Failure (HTTP 422 never decrements credits)",
+                "All 28 active tools: 2 A2A Escrow/AP2 Oracles (3–5 cr/call), 6 Privacy Cleanroom & EU AI Act Art. 12 tools (1 cr/call), 3 Anti-RE Shield tools (2/3/5 cr/call) & 17 x402/extraction tools",
+                "Zero-Debit-on-Failure (pre-eval HTTP 400/413/422 never decrements credits)",
                 "Optional X25519 + XChaCha20-Poly1305 end-to-end payload encryption",
-                "Offline-verifiable, hash-chained ES256 X-Swarm-Audit-Receipt on every PASS",
-                "Self-service Stripe Billing Portal & corporate invoices",
+                "Offline-verifiable, issuer-pinned ES256 + Ed25519 receipts (/verify portal)",
+                "Self-service Stripe Billing Portal & corporate invoices (flat team pricing — zero per-seat fees)",
             ],
         }
 
@@ -60,17 +67,26 @@ SUBSCRIPTION_PLANS: dict[str, SubscriptionPlanSpec] = {
         plan_id="starter_monthly",
         name="Starter Monthly API Key",
         price_usd_cents=1900,
-        monthly_credits=2500,
-        description="2,500 monthly credits across all 26 Cleanroom, Anti-RE Shield (2/3/5 credits) & EU AI Act tools ($0.0076/credit).",
+        monthly_credits=5000,
+        description="5,000 monthly credits across all 28 A2A Oracle, Cleanroom, Anti-RE Shield & EU AI Act tools ($0.0038/credit).",
         stripe_price_env="STRIPE_PRICE_STARTER_MONTHLY",
     ),
     "team_monthly": SubscriptionPlanSpec(
         plan_id="team_monthly",
         name="Team Monthly API Key",
         price_usd_cents=7900,
-        monthly_credits=15000,
-        description="15,000 monthly credits across all 26 Cleanroom, Anti-RE Shield & EU AI Act tools + XChaCha20 E2E + corporate Stripe invoicing ($0.0053/credit).",
+        monthly_credits=25000,
+        description="25,000 monthly credits across all 28 tools + CI/CD Anti-RE Shield + XChaCha20 E2E + corporate Stripe invoicing ($0.0032/credit).",
         stripe_price_env="STRIPE_PRICE_TEAM_MONTHLY",
+    ),
+    "agency_monthly": SubscriptionPlanSpec(
+        plan_id="agency_monthly",
+        name="Agency & Compliance Monthly API Key",
+        price_usd_cents=34900,
+        monthly_credits=125000,
+        description="125,000 monthly credits across all 28 tools for compliance-blocked healthcare, legal & fintech AI agencies + EU AI Act Art. 12 receipt bundles ($0.0028/credit).",
+        stripe_price_env="STRIPE_PRICE_AGENCY_MONTHLY",
+        stripe_price_fallback_env="STRIPE_PRICE_AGENCY",
     ),
 }
 

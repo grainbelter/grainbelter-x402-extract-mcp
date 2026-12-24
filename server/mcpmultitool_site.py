@@ -231,6 +231,112 @@ MCPMULTITOOL_JS = r"""(function () {
     });
   }
 
+  async function claimSubSession(sessionId, triggerBtn) {
+    var banner = byId("sub-claim-banner");
+    var titleEl = byId("sub-claim-title");
+    var detailEl = byId("sub-claim-detail");
+    var keyWrap = byId("sub-claim-key-wrap");
+    var keyCode = byId("sub-claim-key-code");
+    var cleanId = String(sessionId || "").trim();
+    if (!banner) return;
+    banner.hidden = false;
+    banner.className = "claim-banner";
+    if (keyWrap) keyWrap.hidden = true;
+
+    if (!/^cs_[A-Za-z0-9_]{8,128}$/.test(cleanId)) {
+      banner.className = "claim-banner err";
+      if (titleEl) titleEl.textContent = "Invalid Stripe Checkout Session ID";
+      if (detailEl) detailEl.textContent = "Expected a Stripe Checkout session starting with cs_live_ or cs_test_.";
+      return;
+    }
+
+    var origBtn = triggerBtn ? triggerBtn.textContent : "";
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = "Claiming key...";
+    }
+    if (titleEl) titleEl.textContent = "Verifying Stripe subscription & issuing your one-time API key...";
+    if (detailEl) detailEl.textContent = "Session " + cleanId;
+
+    try {
+      var resp = await fetch("/api/v1/billing/claim-key", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: cleanId })
+      });
+      var data = await resp.json();
+      if (resp.ok && data && data.api_key) {
+        banner.className = "claim-banner ok";
+        if (titleEl) {
+          titleEl.textContent = "Subscription Active — Save Your One-Time API Key Now";
+        }
+        if (detailEl) {
+          detailEl.textContent =
+            "Plan: " +
+            String(data.plan_id || "monthly") +
+            " · " +
+            String(data.monthly_allowance || data.credits_remaining || "") +
+            " credits/mo. This key is SHA-256 hashed on our servers and will not be displayed again.";
+        }
+        if (keyCode) keyCode.textContent = String(data.api_key);
+        if (keyWrap) keyWrap.hidden = false;
+        try {
+          if (window.history && window.history.replaceState) {
+            var cleanUrl = new URL(window.location.href);
+            cleanUrl.searchParams.delete("sub_session");
+            cleanUrl.searchParams.delete("sub_plan");
+            window.history.replaceState({}, document.title, cleanUrl.pathname + cleanUrl.search + "#pricing");
+          }
+        } catch (_histErr) {
+          /* ignore history errors */
+        }
+      } else {
+        banner.className = "claim-banner err";
+        if (titleEl) titleEl.textContent = "Could Not Claim API Key (HTTP " + resp.status + ")";
+        if (detailEl) {
+          detailEl.textContent =
+            (data && data.error) ||
+            "Stripe session could not be verified. If payment just completed, wait a few seconds and retry.";
+        }
+      }
+    } catch (err) {
+      banner.className = "claim-banner err";
+      if (titleEl) titleEl.textContent = "Network Error Claiming API Key";
+      if (detailEl) detailEl.textContent = String(err);
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = origBtn;
+      }
+    }
+  }
+
+  function wireClaimFlow() {
+    var form = byId("sub-claim-form");
+    var input = byId("sub-session-input");
+    var btn = byId("sub-claim-btn");
+    if (form && input) {
+      form.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        claimSubSession(input.value, btn);
+      });
+    }
+    try {
+      var params = new URLSearchParams(window.location.search);
+      var subSession = params.get("sub_session");
+      if (subSession && subSession.trim()) {
+        if (input) input.value = subSession.trim();
+        var pricingEl = byId("pricing");
+        if (pricingEl && pricingEl.scrollIntoView) {
+          pricingEl.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+        claimSubSession(subSession.trim(), btn);
+      }
+    } catch (_urlErr) {
+      /* ignore URLSearchParams errors */
+    }
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     document.querySelectorAll("[data-probe]").forEach(function (btn) {
       btn.addEventListener("click", function () {
@@ -244,6 +350,7 @@ MCPMULTITOOL_JS = r"""(function () {
     });
     wireCopyButtons();
     wireTabs();
+    wireClaimFlow();
     refreshPosture();
     runProbe("jwks");
   });
@@ -334,6 +441,11 @@ def render_mcpmultitool_landing_html(
         '<button class="btn-emerald" type="button" data-checkout-plan="team_monthly">Start Team ($79/mo)</button>'
         if stripe_ready
         else '<a class="btn-emerald" href="/api/v1/billing/plans">View Team ($79/mo)</a>'
+    )
+    agency_btn = (
+        '<button class="btn-primary" type="button" data-checkout-plan="agency_monthly">Start Agency ($349/mo)</button>'
+        if stripe_ready
+        else '<a class="btn-ghost" href="/api/v1/billing/plans" style="justify-content:center">View Agency ($349/mo)</a>'
     )
 
     return f"""<!doctype html>
@@ -431,6 +543,18 @@ section.band{{padding:56px 0;border-bottom:1px solid var(--line)}}
 .price-val{{font-size:34px;font-weight:800;letter-spacing:-0.04em}}
 .price-val span{{font-size:14px;font-weight:500;color:var(--muted)}}
 .price-list{{margin:0;padding-left:18px;font-size:13.5px;color:var(--ink-2);display:grid;gap:6px}}
+.claim-banner{{margin-bottom:22px;padding:18px 20px;border-radius:var(--radius);border:1px solid var(--cobalt-line);background:var(--cobalt-bg);color:var(--ink)}}
+.claim-banner.ok{{border-color:var(--emerald-line);background:var(--emerald-bg)}}
+.claim-banner.err{{border-color:#fecaca;background:#fef2f2}}
+.claim-title{{font-weight:750;font-size:15px;margin-bottom:4px}}
+.claim-detail{{font-size:13.5px;color:var(--ink-2)}}
+.claim-key-row{{margin-top:12px;display:flex;flex-wrap:wrap;align-items:center;gap:10px;background:var(--console);color:var(--console-ink);padding:10px 14px;border-radius:9px}}
+.claim-key-row code{{font-size:13px;word-break:break-all;flex:1}}
+.claim-copy-btn{{background:#1e293b;color:#e2e8f0;border:1px solid rgba(255,255,255,0.18);border-radius:7px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer}}
+details.claim-recovery{{margin-top:18px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-sm);padding:12px 16px;font-size:13.5px}}
+details.claim-recovery summary{{cursor:pointer;font-weight:600;color:var(--ink-2)}}
+.claim-form{{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}}
+.claim-input{{flex:1;min-width:240px;padding:9px 12px;border-radius:8px;border:1px solid var(--line-strong);font-family:var(--font-mono);font-size:13px;background:var(--canvas);color:var(--ink)}}
 .tab-bar{{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}}
 .tab-btn{{background:var(--surface);border:1px solid var(--line-strong);border-radius:8px;padding:7px 13px;font-size:13px;font-weight:600;cursor:pointer;color:var(--ink-2)}}
 .tab-btn.active{{background:var(--ink);color:#fff;border-color:var(--ink)}}
@@ -594,13 +718,21 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
         <h2>Monthly Stripe API keys for teams. Pay-per-call x402 for autonomous agents.</h2>
         <p>Tools #27 and #28 bill cleanly on every deterministic evaluation (<code>COMPLETE</code>/<code>REJECT</code> and <code>ALLOW</code>/<code>BLOCK</code>); pre-eval malformed inputs (400/413/422) never debit credits.</p>
       </div>
+      <div id="sub-claim-banner" class="claim-banner" role="status" aria-live="polite" hidden>
+        <div id="sub-claim-title" class="claim-title">Claiming your API key...</div>
+        <div id="sub-claim-detail" class="claim-detail"></div>
+        <div id="sub-claim-key-wrap" class="claim-key-row" hidden>
+          <code id="sub-claim-key-code"></code>
+          <button class="claim-copy-btn" type="button" data-copy-target="sub-claim-key-code">Copy API Key</button>
+        </div>
+      </div>
       <div class="pricing-grid">
         <article class="price-card">
           <div class="card-num">SELF-SERVE WEDGE</div>
           <h3 style="margin:0">Starter</h3>
           <div class="price-val">$19<span> / month</span></div>
           <ul class="price-list">
-            <li><strong>2,500 credits/mo</strong> ($0.0076/credit)</li>
+            <li><strong>5,000 credits/mo</strong> ($0.0038/credit &middot; flat key, zero seat fees)</li>
             <li>All {tool_count} MCP &amp; REST tools (1–5 credits/call)</li>
             <li>Hashed <code>agz_live_...</code> Bearer API key</li>
             <li>Offline-verifiable ES256 + Ed25519 receipts</li>
@@ -613,7 +745,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
           <h3 style="margin:0">Team</h3>
           <div class="price-val">$79<span> / month</span></div>
           <ul class="price-list">
-            <li><strong>15,000 credits/mo</strong> ($0.0053/credit)</li>
+            <li><strong>25,000 credits/mo</strong> ($0.0032/credit &middot; beats per-seat AppSec)</li>
             <li>CI/CD Anti-RE Shield + Cleanroom + A2A Oracles</li>
             <li>X25519 + XChaCha20-Poly1305 E2E payload sealing</li>
             <li>Self-service Stripe Billing Portal &amp; invoices</li>
@@ -626,14 +758,21 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
           <h3 style="margin:0">Agency &amp; Compliance</h3>
           <div class="price-val">$349<span> / month</span></div>
           <ul class="price-list">
-            <li><strong>50,000 credits/mo</strong> ($0.00698/credit)</li>
+            <li><strong>125,000 credits/mo</strong> ($0.0028/credit &middot; best volume rate)</li>
             <li>Healthcare, legal &amp; fintech EU AI Act Art. 12 bundles</li>
-            <li>Dedicated onboarding &amp; custom invariant templates</li>
-            <li>Also available via Base/Solana x402 USDC rails</li>
+            <li>High-volume ERC-8183 escrow &amp; AP2 mandate verification</li>
+            <li>Instant 1-click Stripe Checkout &amp; corporate invoicing</li>
           </ul>
-          <a class="btn-ghost" href="/api/v1/billing/plans" style="justify-content:center">View Plans &amp; Onboarding</a>
+          {agency_btn}
         </article>
       </div>
+      <details class="claim-recovery">
+        <summary>Already completed Stripe Checkout? Claim your one-time <code>agz_live_...</code> API key</summary>
+        <form id="sub-claim-form" class="claim-form">
+          <input id="sub-session-input" class="claim-input" type="text" placeholder="cs_live_..." autocomplete="off" required>
+          <button id="sub-claim-btn" class="btn-primary" type="submit">Claim API Key</button>
+        </form>
+      </details>
     </div>
   </section>
 
@@ -719,7 +858,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
   </div>
 </footer>
 
-<script src="/mcpmultitool.js?v=2.4.1" defer></script>
+<script src="/mcpmultitool.js?v=2.4.2" defer></script>
 </body>
 </html>
 """

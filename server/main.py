@@ -2046,10 +2046,11 @@ def create_app(
         if plan.stripe_price_id:
             form_data["line_items[0][price]"] = plan.stripe_price_id
         else:
+            brand_prefix = "mcpmultitool.com" if _is_mcp_host else "ai-agentz"
             form_data["line_items[0][price_data][currency]"] = "usd"
             form_data["line_items[0][price_data][unit_amount]"] = str(plan.price_usd_cents)
             form_data["line_items[0][price_data][recurring][interval]"] = "month"
-            form_data["line_items[0][price_data][product_data][name]"] = f"ai-agentz {plan.name}"
+            form_data["line_items[0][price_data][product_data][name]"] = f"{brand_prefix} {plan.name}"
             form_data["line_items[0][price_data][product_data][description]"] = plan.description
 
         stripe_base = os.getenv("STRIPE_API_BASE_URL", "https://api.stripe.com").rstrip("/")
@@ -2102,7 +2103,7 @@ def create_app(
         from server.billing import SUBSCRIPTION_PLANS, generate_api_key
 
         if request.method == "GET":
-            base = active_x402.public_base_url.rstrip("/")
+            base, _ = _resolve_request_host_info(request)
             return JSONResponse(
                 {
                     "endpoint": f"{base}/api/v1/billing/claim-key",
@@ -2227,7 +2228,7 @@ def create_app(
                 headers={"Cache-Control": "no-store, private"},
             )
 
-        base = active_x402.public_base_url.rstrip("/")
+        base, _ = _resolve_request_host_info(request)
         return JSONResponse(
             {
                 "api_key": raw_key,
@@ -3805,7 +3806,7 @@ def create_app(
         paths["/api/v1/billing/plans"] = {
             "get": {
                 "operationId": "billing_plans",
-                "summary": "List B2B monthly API key subscription plans ($19/mo Starter = 2,500 calls, $79/mo Team = 15,000 calls)",
+                "summary": "List B2B monthly API key subscription plans ($19/mo Starter = 5,000 credits, $79/mo Team = 25,000 credits, $349/mo Agency = 125,000 credits)",
                 "responses": {"200": {"description": "Subscription plans JSON."}},
             }
         }
@@ -3817,7 +3818,7 @@ def create_app(
             },
             "post": {
                 "operationId": "billing_subscribe",
-                "summary": "Create a Stripe Checkout subscription session ($19/mo Starter or $79/mo Team)",
+                "summary": "Create a Stripe Checkout subscription session ($19/mo Starter, $79/mo Team, or $349/mo Agency)",
                 "requestBody": {
                     "required": True,
                     "content": {
@@ -3825,7 +3826,7 @@ def create_app(
                             "schema": {
                                 "type": "object",
                                 "properties": {
-                                    "plan_id": {"type": "string", "enum": ["starter_monthly", "team_monthly"]},
+                                    "plan_id": {"type": "string", "enum": ["starter_monthly", "team_monthly", "agency_monthly"]},
                                     "success_url": {"type": "string", "format": "uri"},
                                     "cancel_url": {"type": "string", "format": "uri"},
                                 },
@@ -3964,7 +3965,7 @@ def create_app(
             "",
             "## Instant Keyless Free Sandbox (No Wallet or API Key Required)",
             "- Send `X-Cleanroom-Sandbox: true` on any of the 5 core Cleanroom tools (10 free calls/day/IP, <=2KB) and receive a real signed ES256 `X-Swarm-Audit-Receipt`.",
-            f"- Interactive Browser Playground + 1-Click Card Checkout ($1 = 100 tokens / $5 = 500 tokens / $25 = 2,500 tokens) + Monthly API Keys ($19/mo Starter = 2,500 credits / $79/mo Team = 15,000 credits across all {len(ordered_specs)} tools): {base}/",
+            f"- Interactive Browser Playground + 1-Click Card Checkout ($1 = 100 tokens / $5 = 500 tokens / $25 = 2,500 tokens) + Monthly API Keys ($19/mo Starter = 5,000 credits / $79/mo Team = 25,000 credits / $349/mo Agency = 125,000 credits across all {len(ordered_specs)} tools): {base}/",
             "",
             "## 3-Line Python & TypeScript SDKs (v0.2.0 — Cleanroom, Anti-RE Shield, XChaCha20 E2E, ES256 & Pinned Ed25519 Verification)",
             "```bash",
@@ -3986,7 +3987,7 @@ def create_app(
             "```",
             "",
             "## Payment Rails & Zero-Debit Guarantee",
-            f"- Monthly B2B API Key Subscriptions (All {len(ordered_specs)} Tools): `$19/mo` Starter (2,500 credits) or `$79/mo` Team (15,000 credits; 1 credit = `$0.010`, Anti-RE Shield uses 2/3/5 credits/call) — POST {base}/api/v1/billing/subscribe, GET {base}/api/v1/billing/plans, POST {base}/api/v1/billing/portal — authenticate with `Authorization: Bearer agz_live_...` (preserves Zero-Debit-on-Failure, XChaCha20 E2E, and ES256/Ed25519 receipts).",
+            f"- Monthly B2B API Key Subscriptions (All {len(ordered_specs)} Tools): `$19/mo` Starter (5,000 credits), `$79/mo` Team (25,000 credits), or `$349/mo` Agency (125,000 credits; flat org pricing, zero seat fees) — POST {base}/api/v1/billing/subscribe, GET {base}/api/v1/billing/plans, POST {base}/api/v1/billing/portal — authenticate with `Authorization: Bearer agz_live_...` (preserves Zero-Debit-on-Failure, XChaCha20 E2E, and ES256/Ed25519 receipts).",
             f"- x402 v2 Exact USDC: `{active_x402.network}`"
             + (f" + Solana Mainnet USDC (`{active_x402.solana_network}`)" if active_x402.solana_ready else ""),
             f"- Unlinkable Blind-x402 (RFC 9474/9578, `$0.010`/call): `$1` (100 tokens), `$5` (500 tokens), `$25` (2,500 tokens) via Stripe Card POST {base}/api/v1/blind/mint/fiat-checkout with `{{\"bucket_id\":\"bucket_1\"}}` or Base/Solana USDC POST {base}/api/v1/blind/mint with `{{\"bucket_id\":\"bucket_1\",\"blinded_messages\":[\"<b64url-256B>\"]}}` — inspect schemas at GET {base}/api/v1/blind/mint",
@@ -5315,9 +5316,9 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
     <div class="pricing-sub-grid">
       <div class="pack featured">
         <div>
-          <div class="pack-label">Starter Monthly &middot; Save 24%</div>
+          <div class="pack-label">Starter Monthly &middot; Save 62%</div>
           <div class="price">$19<small> / month</small></div>
-          <p class="pack-meta"><strong>2,500 monthly credits</strong> ($0.0076 / credit &middot; up to 2,500 Cleanroom calls or 500&ndash;1,250 Shield audits)</p>
+          <p class="pack-meta"><strong>5,000 monthly credits</strong> ($0.0038 / credit &middot; up to 5,000 Cleanroom calls or 1,000&ndash;2,500 Shield audits)</p>
           <ul class="pack-list">
             <li>Instant SHA-256 hashed <code>agz_live_...</code> Bearer API key</li>
             <li>All {len(active_specs)} tools: Privacy Cleanroom, Anti-RE Shield (2/3/5 cr), &amp; Security Audits</li>
@@ -5330,9 +5331,9 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
 
       <div class="pack">
         <div>
-          <div class="pack-label">Team Monthly &middot; Save 47%</div>
+          <div class="pack-label">Team Monthly &middot; Save 68%</div>
           <div class="price">$79<small> / month</small></div>
-          <p class="pack-meta"><strong>15,000 monthly credits</strong> ($0.0053 / credit &middot; high-volume CI/CD &amp; multi-agent fleets)</p>
+          <p class="pack-meta"><strong>25,000 monthly credits</strong> ($0.0032 / credit &middot; high-volume CI/CD &amp; multi-agent fleets)</p>
           <ul class="pack-list">
             <li>All {len(active_specs)} tools: Privacy Cleanroom, Anti-RE Shield, &amp; on-chain intel</li>
             <li>Corporate Stripe invoicing &amp; self-service Billing Portal (upgrade/downgrade anytime)</li>
@@ -5693,20 +5694,20 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
 
   <section class="block" id="shield-plans">
     <p class="eyebrow">1-Click Card Billing &middot; Instant Bearer API Key</p>
-    <h2>Monthly API Key Plans (Works Across All 26 Tools)</h2>
+    <h2>Monthly API Key Plans (Works Across All 28 Tools)</h2>
     <div class="grid-2">
       <div class="card">
-        <span class="tag">Starter Monthly &middot; Save 24%</span>
-        <div class="price">$19 <small style="font-size:12px;color:var(--muted)">/ month &middot; 2,500 credits</small></div>
+        <span class="tag">Starter Monthly &middot; Save 62%</span>
+        <div class="price">$19 <small style="font-size:12px;color:var(--muted)">/ month &middot; 5,000 credits</small></div>
         <h3>Indie Founders &amp; CI Release Gates</h3>
-        <p style="margin-bottom:14px">Up to 1,250 Bundle Audits (2 cr), 833 HAR Audits (3 cr), or 500 Ed25519 Canary Runs (5 cr) per month &mdash; plus all 23 Cleanroom &amp; Security tools with Zero-Debit-on-Failure.</p>
+        <p style="margin-bottom:14px">Up to 2,500 Bundle Audits (2 cr), 1,666 HAR Audits (3 cr), or 1,000 Ed25519 Canary Runs (5 cr) per month &mdash; plus all 25 Cleanroom, A2A Oracle &amp; Security tools with Zero-Debit-on-Failure.</p>
         <button type="button" class="btn btn-primary" style="cursor:pointer" data-stripe-plan="starter_monthly">Get Starter API Key ($19/mo)</button>
       </div>
       <div class="card">
-        <span class="tag">Team Monthly &middot; Save 47%</span>
-        <div class="price">$79 <small style="font-size:12px;color:var(--muted)">/ month &middot; 15,000 credits</small></div>
+        <span class="tag">Team Monthly &middot; Save 68%</span>
+        <div class="price">$79 <small style="font-size:12px;color:var(--muted)">/ month &middot; 25,000 credits</small></div>
         <h3>Multi-Repo Teams &amp; Coding Agent Fleets</h3>
-        <p style="margin-bottom:14px">High-volume monthly credits across all 26 endpoints, corporate Stripe invoicing, self-service Billing Portal (upgrade/downgrade anytime), and offline ES256 + Ed25519 receipts.</p>
+        <p style="margin-bottom:14px">High-volume monthly credits across all 28 endpoints, corporate Stripe invoicing, self-service Billing Portal (upgrade/downgrade anytime), and offline ES256 + Ed25519 receipts.</p>
         <button type="button" class="btn btn-sec" style="cursor:pointer" data-stripe-plan="team_monthly">Get Team API Key ($79/mo)</button>
       </div>
     </div>
