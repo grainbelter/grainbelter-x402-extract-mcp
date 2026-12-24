@@ -1,4 +1,4 @@
-# x402-extract-mcp (`https://ai-agentz.com`)
+# x402-extract-mcp (`https://mcpmultitool.com` · `https://ai-agentz.com`)
 
 [![x402-extract-mcp MCP connector](https://glama.ai/mcp/connectors/com.ai-agentz/x402-extract-mcp/badges/score.svg)](https://glama.ai/mcp/connectors/com.ai-agentz/x402-extract-mcp)
 [![grainbelter/grainbelter-x402-extract-mcp MCP server](https://glama.ai/mcp/servers/grainbelter/grainbelter-x402-extract-mcp/badges/score.svg)](https://glama.ai/mcp/servers/grainbelter/grainbelter-x402-extract-mcp)
@@ -7,16 +7,16 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Network: Base + Solana Mainnet](https://img.shields.io/badge/x402_v2-Base_%2B_Solana_USDC-0052FF.svg)](https://ai-agentz.com/.well-known/x402)
 [![Blind-x402: RFC 9578 + XChaCha20](https://img.shields.io/badge/Privacy_Cleanroom-Blind--x402_%2B_XChaCha20-7c3aed.svg)](https://ai-agentz.com/.well-known/blind-x402.json)
-[![Audit Receipts: ES256 + RFC 8785](https://img.shields.io/badge/Audit_Receipt-ES256_%2B_RFC_8785-16a34a.svg)](https://ai-agentz.com/.well-known/agent-card.json)
+[![Audit Receipts: ES256 + RFC 8785](https://img.shields.io/badge/Audit_Receipt-ES256_%2B_RFC_8785-16a34a.svg)](https://mcpmultitool.com/verify)
 
-Production **Zero-Retention Privacy Cleanroom, Anti-RE Shield, EU AI Act Compliance & x402 v2 Trust Clearinghouse** on **Base Mainnet (`eip155:8453`)**, **Solana Mainnet (`solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`)**, and **Fiat Stripe/AP2 → Blind-x402** exposing **26 verified micro-services** (including a **6-Tool Zero-Retention Privacy & Compliance Suite** and **3-Tool Phase 1 Anti-RE Shield**) across **Direct HTTP REST** (`POST /api/v1/<tool>`), **Stateless Streamable HTTP MCP** (`POST /mcp`), **UCP** (`/.well-known/ucp`), **ERC-8004** (`/.well-known/erc-8004.json`), and an **ES256-signed A2A v1.0 Task Broker** (`/a2a`).
+Production **A2A Trust Layer, ERC-8183 Escrow Evaluator, AP2 Intent Mandate Oracle, Zero-Retention Privacy Cleanroom, Anti-RE Shield & x402 v2 Clearinghouse** served dual-host at **[https://mcpmultitool.com](https://mcpmultitool.com)** (Flagship B2B & A2A Trust Layer + static client-side `/verify` receipt portal) and **[https://ai-agentz.com](https://ai-agentz.com)** (x402 Bazaar Clearinghouse) on **Base Mainnet (`eip155:8453`)**, **Solana Mainnet (`solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`)**, and **Stripe B2B API Keys / Blind-x402** exposing **28 verified stateless micro-services** across **Direct HTTP REST** (`POST /api/v1/<tool>`), **Stateless Streamable HTTP MCP** (`POST /mcp`), **UCP** (`/.well-known/ucp`), **ERC-8004** (`/.well-known/erc-8004.json`), and an **ES256-signed A2A v1.0 Task Broker** (`/a2a`).
 
 Every paid request enforces **Zero-Debit-on-Failure**, **Privacy-Preserving Execution**, and **Cryptographic Auditability**:
 1. x402 v2 `/verify` (or `<2ms` local **Blind-x402 `RFC 9578`** RSA blind-token verification, or **B2B Monthly API Key** `Authorization: Bearer agz_live_...`, or keyless **Free Sandbox Preview** via `X-Cleanroom-Sandbox: true`) runs **before** compute.
 2. Output is validated against strict **Draft 2020-12 JSON Schema** and deterministic financial/compliance invariants, with **`Cache-Control: no-store, private`** on all 402 and paid responses.
-3. On-chain `/settle` (or atomic SQLite WAL blind nullifier burn / API key credit decrement) executes **strictly AFTER deterministic PASS**. Any verification failure returns HTTP `422` (REST) or `isError: true` (MCP) with **`0` atomic USDC / `0` credits debited** and unspent blind tokens preserved.
-4. Every PASS response attaches an offline-verifiable, **hash-chainable** (`X-Swarm-Prev-Receipt` → `prev_receipt_sha256`) **`X-Swarm-Audit-Receipt`** compact **ES256 JWS** over **RFC 8785 canonical JSON**, verifiable offline against `/.well-known/agent-card.json` or compiled into an auditor-ready **EU AI Act Art. 12 / HIPAA Evidence Pack** via Tool #23.
-5. All 6 Zero-Retention Cleanroom tools (`$0.0100` pay-as-you-go, or **`$19/mo` Starter = 2,500 credits / `$79/mo` Team = 15,000 credits** B2B API keys) support **Blind-x402 (`RFC 9578`)** anonymous tokens (`$1=100`, `$5=500`, `$25=2,500`, funded via Base/Solana USDC or **Stripe/AP2 Fiat Checkout**), **`X25519 + XChaCha20-Poly1305`** end-to-end encrypted envelopes (`$0.010` floor), and **Tari Ootle Stealth** (`X-X402-Referrer-Stealth`).
+3. On-chain `/settle` (or atomic SQLite WAL blind nullifier burn / API key credit decrement) executes **strictly AFTER deterministic PASS** (and on deterministic `COMPLETE`/`REJECT` or `ALLOW`/`BLOCK` verdicts for Tools #27/#28; pre-eval 400/413/422 errors never debit credits).
+4. Every PASS/verdict response attaches an offline-verifiable, **hash-chainable** (`X-Swarm-Prev-Receipt` → `prev_receipt_sha256`) **`X-Swarm-Audit-Receipt`** compact **ES256 JWS** (and Ed25519 receipt for Anti-RE Shield & Trust Oracles) over **RFC 8785 canonical JSON**, verifiable offline in the browser at [`https://mcpmultitool.com/verify`](https://mcpmultitool.com/verify) against `/.well-known/receipt-jwks.json` or compiled into an auditor-ready **EU AI Act Art. 12 / HIPAA Evidence Pack** via Tool #23.
+5. Monthly B2B Stripe API keys (**`$19/mo` Starter = 5,000 credits · `$79/mo` Team = 25,000 credits · `$349/mo` Agency & Compliance = 125,000 credits**, 1-click self-serve Checkout with automatic `?sub_session=...` key claim), **Blind-x402 (`RFC 9578`)** anonymous tokens (`$1=100`, `$5=500`, `$25=2,500`), **`X25519 + XChaCha20-Poly1305`** end-to-end encrypted envelopes (`$0.010` floor), and **Tari Ootle Stealth** (`X-X402-Referrer-Stealth`) are all live out of the box.
 
 ---
 
@@ -41,41 +41,47 @@ assert res.receipt_verified and "[REDACTED:SSN]" in res.data["redacted_text"]
 
 ---
 
-## Try Online on Glama
+## Try Online on Glama & Verify Receipts Offline
 
-Browse our live listings on Glama:
+Browse our live listings and verification tools:
+- **Flagship A2A Trust Layer Storefront:** [https://mcpmultitool.com](https://mcpmultitool.com) (`com.mcpmultitool/mcp`)
+- **Offline Browser Receipt Verifier (Zero-CDN ES256 + Ed25519):** [https://mcpmultitool.com/verify](https://mcpmultitool.com/verify)
 - **Open-Source MCP Server Listing:** [grainbelter/grainbelter-x402-extract-mcp on Glama](https://glama.ai/mcp/servers/grainbelter/grainbelter-x402-extract-mcp)
 - **Hosted MCP Connector (`https://ai-agentz.com/mcp`):** [com.ai-agentz/x402-extract-mcp on Glama](https://glama.ai/mcp/connectors/com.ai-agentz/x402-extract-mcp)
 
-You can browse all 26 tool definitions, inspect their quality score, and test the server online using [Glama MCP Inspector](https://glama.ai/mcp/inspector).
+You can browse all 28 tool definitions, inspect their quality score, and test the server online using [Glama MCP Inspector](https://glama.ai/mcp/inspector).
 
 ---
 
-## Live Public Endpoints (`https://ai-agentz.com`)
+## Live Public Endpoints (`https://mcpmultitool.com` · `https://ai-agentz.com`)
 
 | Surface | URL | Auth / Payment |
 |---|---|---|
-| Landing & Quickstart | `GET https://ai-agentz.com/` | Free |
-| Anti-RE Shield Portal | `GET https://ai-agentz.com/shield` | Free |
+| Flagship Trust Layer Storefront | `GET https://mcpmultitool.com/` | Free |
+| Static Browser Receipt Verifier | `GET https://mcpmultitool.com/verify` | Free |
+| Unified Receipt JWKS (ES256 + Ed25519) | `GET https://mcpmultitool.com/.well-known/receipt-jwks.json` | Free |
+| x402 Bazaar Landing & Quickstart | `GET https://ai-agentz.com/` | Free |
+| Anti-RE Shield Portal | `GET https://mcpmultitool.com/shield` · `https://ai-agentz.com/shield` | Free |
 | Universal Commerce Protocol (UCP + AP2) | `GET https://ai-agentz.com/.well-known/ucp` | Free |
 | ERC-8004 Trustless Agent Manifest | `GET https://ai-agentz.com/.well-known/erc-8004.json` | Free |
 | x402 Domain Discovery (`x402scan`) | `GET https://ai-agentz.com/.well-known/x402` | Free |
-| x402 Full Manifest (26 MCP + 26 REST) | `GET https://ai-agentz.com/.well-known/x402.json` | Free |
+| x402 Full Manifest (28 MCP + 28 REST) | `GET https://ai-agentz.com/.well-known/x402.json` | Free |
 | Blind-x402 Privacy Tokens & X25519 Cleanroom Key | `GET https://ai-agentz.com/.well-known/blind-x402.json` | Free |
 | Blind-x402 Crypto Mint (`$1`/`$5`/`$25` buckets) | `POST https://ai-agentz.com/api/v1/blind/mint` | x402 v2 USDC (Base + Solana) |
 | Blind-x402 Fiat Mint (Stripe / AP2 Bridge) | `POST https://ai-agentz.com/api/v1/blind/mint/fiat-checkout` & `/fiat-redeem` | Corporate Card / Stripe |
+| Monthly B2B Subscriptions (`$19`/`$79`/`$349`) | `GET /api/v1/billing/plans` · `POST /api/v1/billing/subscribe` | Stripe Checkout |
 | Lumière PayCheck Wallet & Known-Answer Tests | `GET https://ai-agentz.com/.well-known/paycheck.json` | Free |
-| MCP Server Card | `GET https://ai-agentz.com/.well-known/mcp.json` | Free |
-| OpenAPI 3.1.0 Spec | `GET https://ai-agentz.com/openapi.json` | Free |
-| Direct HTTP REST Index | `GET https://ai-agentz.com/api/v1` | Free |
-| Direct HTTP REST Tool Execution | `POST https://ai-agentz.com/api/v1/<tool_name>` | x402 v2, Blind-x402, B2B API Key, or `X-Cleanroom-Sandbox: true` |
-| Stateless MCP Streamable HTTP | `POST https://ai-agentz.com/mcp` | Free discovery; x402 v2 on `tools/call` |
-| ES256-Signed A2A Agent Card & JWKS (+ Ed25519 Shield Key) | `GET https://ai-agentz.com/.well-known/agent-card.json` | Free |
+| MCP Server Card | `GET https://mcpmultitool.com/.well-known/mcp.json` | Free |
+| OpenAPI 3.1.0 Spec | `GET https://mcpmultitool.com/openapi.json` | Free |
+| Direct HTTP REST Index | `GET https://mcpmultitool.com/api/v1` | Free |
+| Direct HTTP REST Tool Execution | `POST https://mcpmultitool.com/api/v1/<tool_name>` | x402 v2, Blind-x402, B2B API Key, or `X-Cleanroom-Sandbox: true` |
+| Stateless MCP Streamable HTTP | `POST https://mcpmultitool.com/mcp` · `https://ai-agentz.com/mcp` | Free discovery; x402 v2 / API Key on `tools/call` |
+| ES256-Signed A2A Agent Card & JWKS (+ Ed25519 Shield Key) | `GET https://mcpmultitool.com/.well-known/agent-card.json` | Free |
 | AI Crawlers & Directories | `/llms.txt`, `/agents.json`, `/.well-known/glama.json`, `/sitemap.xml`, `/robots.txt` | Free |
 
 ---
 
-## 26 Active Micro-Services (Direct REST & MCP)
+## 28 Active Micro-Services (Direct REST & MCP)
 
 | # | Tool Name | REST Endpoint | Price (USDC) | Execution & Hard Gate |
 |---:|---|---|---:|---|
@@ -105,6 +111,8 @@ You can browse all 26 tool definitions, inspect their quality score, and test th
 | 24 | `audit_re_exposure` | `POST /api/v1/audit_re_exposure` | `$0.0150` | **Anti-RE Shield (Phase 1)** scans JS/TS bundles, `package.json`, and manifests (<=1.5 MB) for source-map leaks, secrets, Electron/Tauri IPC risks & `cloneability_score` |
 | 25 | `har_clone_surface_audit` | `POST /api/v1/har_clone_surface_audit` | `$0.0250` | **Anti-RE Shield (Phase 1)** audits HAR captures against REA network-capture API reconstruction, banner/traceback/timing oracles & emits Caddy hardening fixes |
 | 26 | `inject_clone_canaries` | `POST /api/v1/inject_clone_canaries` | `$0.0500` | **Anti-RE Shield (Phase 1)** injects syntax-preserving, runtime-inert JS/TS/JSON clone canaries & signs an offline-verifiable **Ed25519 ownership receipt** |
+| 27 | `evaluate_agent_deliverable` | `POST /api/v1/evaluate_agent_deliverable` | `$0.0500` | **A2A Trust Oracle (ERC-8183 / ERC-8004)** deterministic escrow deliverable evaluator (`COMPLETE` \| `REJECT`) with exact-`Decimal` invariants, locked JSON Schema, SHA-256 + Keccak-256 digests & dual ES256 + Ed25519 receipts |
+| 28 | `verify_intent_mandate` | `POST /api/v1/verify_intent_mandate` | `$0.0250` | **A2A Trust Oracle (Google AP2)** deterministic `IntentMandate` vs. `CartMandate` verifier (`ALLOW` \| `BLOCK`) with Ed25519 signature check, bidi/zero-width spoofing defense & dual ES256 + Ed25519 receipts |
 
 ---
 
