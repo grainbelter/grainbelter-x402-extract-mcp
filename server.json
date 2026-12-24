@@ -1,9 +1,9 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "com.ai-agentz/x402-extract-mcp",
-  "title": "ai-agentz Privacy Cleanroom & x402 Trust Clearinghouse",
-  "description": "26 x402 Base/Solana/Blind-x402 MCP tools: Privacy Cleanroom, Anti-RE Shield & EU AI Act receipts.",
-  "version": "2.3.2",
+  "title": "ai-agentz x402 Trust Clearinghouse & Privacy Cleanroom",
+  "description": "28 x402 Base/Solana/Blind-x402 MCP tools: ERC-8183 escrow, AP2 mandate, Cleanroom & Anti-RE Shield.",
+  "version": "2.4.2",
   "websiteUrl": "https://ai-agentz.com",
   "repository": {
     "url": "https://github.com/grainbelter/grainbelter-x402-extract-mcp",
