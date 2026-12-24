@@ -103,6 +103,10 @@ _BENIGN_SCANNER_UA_TOKENS: tuple[str, ...] = (
     "palo alto networks",
     "expanse",
     "internetmeasurement",
+    "paidbybotsprobe",
+    "x402apis-probe",
+    "x402-census",
+    "solana-endpoint-record",
 )
 
 # Strictly whitelisted units eligible for autonomous systemd recovery.
@@ -833,9 +837,13 @@ class AutonomousRepairAgent:
 
         # 2. Benign known scanner 400/404/405 noise -> L1 auto-triage
         if status_code in (400, 404, 405) and any(tok in ev_lower for tok in _BENIGN_SCANNER_UA_TOKENS):
-            if is_bridge or any(
-                p in fingerprint
-                for p in ("POST /:404", "POST /a2a:400", "GET /agent-card.json:404", "GET /a2a/tasks")
+            if (
+                is_bridge
+                or ("paid_attempt=false" in ev_lower and "POST /api/v1/*:400" in fingerprint)
+                or any(
+                    p in fingerprint
+                    for p in ("POST /:404", "POST /a2a:400", "GET /agent-card.json:404", "GET /a2a/tasks")
+                )
             ):
                 return RepairDecision(
                     playbook_id="kb_benign_external_scanner_4xx",

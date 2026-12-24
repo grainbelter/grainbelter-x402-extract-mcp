@@ -477,11 +477,33 @@ def test_repair_agent_auto_triages_unpaid_root_404_burst_but_escalates_api_404_b
         assert dec_api.escalation_level == "L3_ANTIGRAVITY"
 
 
-def test_sentinel_gha_heartbeat_uses_6h_stale_threshold(tmp_path: Path) -> None:
-    from swarm.sentinel_24x7 import DEFAULT_COLAB_STALE_SECONDS, DEFAULT_GHA_STALE_SECONDS
+        # 5x unpaid POST /api/v1/*:400 from PaidByBotsProbe directory crawler -> L1 auto-triage
+        dec_crawler = agent._handle_caddy_error(
+            fingerprint="caddy_http_error:POST /api/v1/*:400",
+            evidence="Caddy access log recorded 5 response(s) with HTTP 400 on `POST /api/v1/*` (paid_attempt=False, sample User-Agent='PaidByBotsProbe/1.0 (+https://paidbybots.com/contact)').",
+            repair_history={},
+            client=client,
+            now=int(time.time()),
+        )
+        assert dec_crawler.auto_fixed is True
+        assert dec_crawler.escalation_level == "NONE"
+        assert dec_crawler.tier == "L1_AUTO"
 
-    assert DEFAULT_GHA_STALE_SECONDS == 21_600
+
+def test_sentinel_gha_heartbeat_uses_8h_stale_threshold(tmp_path: Path) -> None:
+    from swarm.sentinel_24x7 import (
+        DEFAULT_BRIDGE_SLOW_REQUEST_SECONDS,
+        DEFAULT_COLAB_STALE_SECONDS,
+        DEFAULT_GHA_STALE_SECONDS,
+        _is_synthetic_or_unpaid_scanner_ua,
+    )
+
+    assert DEFAULT_GHA_STALE_SECONDS == 28_800
     assert DEFAULT_COLAB_STALE_SECONDS == 2_700
+    assert DEFAULT_BRIDGE_SLOW_REQUEST_SECONDS == 300.0
+    assert _is_synthetic_or_unpaid_scanner_ua("x402-census/0.1 (+https://goodmeta.co)") is True
+    assert _is_synthetic_or_unpaid_scanner_ua("solana-endpoint-record/0.5") is True
+    assert _is_synthetic_or_unpaid_scanner_ua("OCEAN_OBSERVER-002.1 (read-only public research)") is True
 
 
 def test_sentinel_dual_domain_mcpmultitool_forensics_and_external_bridge_probe(tmp_path: Path) -> None:
@@ -496,11 +518,17 @@ def test_sentinel_dual_domain_mcpmultitool_forensics_and_external_bridge_probe(t
         json.dumps({"status": 405, "duration": 0.004, "request": {"host": "mcpmultitool.com", "method": "GET", "uri": "/bridge/mcp/", "headers": {"User-Agent": ["MCP-Probe/1.0"]}}}),
         # Expected 302 redirect on /authorize -> must be ignored
         json.dumps({"status": 302, "duration": 0.01, "request": {"host": "mcpmultitool.com", "method": "GET", "uri": "/authorize?client_id=abc", "headers": {"User-Agent": ["Mozilla/5.0"]}}}),
+        # Expected 80s synchronous /bridge/mcp/ handoff turn -> must NOT trip 20s x402 slow_requests alert (300s bridge limit)
+        json.dumps({"status": 200, "duration": 80.5, "request": {"host": "mcpmultitool.com", "method": "POST", "uri": "/bridge/mcp/", "headers": {"User-Agent": ["Python-urllib/3.12"]}}}),
+        # Slow 25s request on ai-agentz.com /api/v1/* -> MUST still be flagged by 20s threshold
+        json.dumps({"status": 200, "duration": 25.0, "request": {"host": "ai-agentz.com", "method": "POST", "uri": "/api/v1/extract_structured_json", "headers": {"User-Agent": ["httpx/0.28"]}}}),
         # Genuine 502 on mcpmultitool.com -> MUST be captured with mcpmultitool.com: route prefix!
         json.dumps({"status": 502, "duration": 0.02, "request": {"host": "mcpmultitool.com", "method": "POST", "uri": "/bridge/mcp/", "headers": {"User-Agent": ["Antigravity/1.0"]}}}),
     ]
     forensics = analyze_caddy_json_logs(lines)
-    assert forensics["bridge_requests"] == 4
+    assert forensics["bridge_requests"] == 5
+    assert len(forensics["slow_requests"]) == 1
+    assert forensics["slow_requests"][0]["path"] == "/api/v1/extract_structured_json"
     assert len(forensics["error_clusters"]) == 1
     assert forensics["error_clusters"][0]["route"] == "mcpmultitool.com:POST /bridge/mcp/"
     assert forensics["error_clusters"][0]["status"] == 502

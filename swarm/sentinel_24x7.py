@@ -71,8 +71,9 @@ from swarm.repair_agent import AutonomousRepairAgent  # noqa: E402
 DEFAULT_ALERT_COOLDOWN_SECONDS = 14_400  # 4h dedup cooldown per fingerprint
 DEFAULT_MARKETPLACE_AUDIT_INTERVAL_SECONDS = 1_800  # 30m marketplace catalog check
 DEFAULT_SLOW_REQUEST_SECONDS = 20.0
+DEFAULT_BRIDGE_SLOW_REQUEST_SECONDS = 300.0  # /bridge/mcp synchronous cross-agent handoffs legitimately run 20-120s
 DEFAULT_COLAB_STALE_SECONDS = 2_700  # 45m stale threshold once Colab sentinel connects
-DEFAULT_GHA_STALE_SECONDS = 21_600  # 6h stale threshold for GitHub Actions free-tier cron jitter
+DEFAULT_GHA_STALE_SECONDS = 28_800  # 8h stale threshold for GitHub Actions free-tier cron jitter
 DEFAULT_DISK_WARN_PCT = 80.0
 DEFAULT_TLS_WARN_DAYS = 14
 MAX_RETAINED_EVENTS = 200
@@ -153,6 +154,9 @@ _SYNTHETIC_UA_TOKENS = (
     "api-hub-observer",
     "paidbybotsprobe",
     "x402apis-probe",
+    "x402-census",
+    "solana-endpoint-record",
+    "ocean_observer",
 )
 
 # Self-declared unpaid bots, uptime monitors, crawlers, and directory indexers.
@@ -163,6 +167,7 @@ _SELF_DECLARED_UNPAID_UA_PHRASES = (
     "unpaid",
     "list-only",
     "never calls tools",
+    "read-only",
     "uptime",
     "observatory",
     "crawler",
@@ -633,6 +638,7 @@ def analyze_caddy_json_logs(
     lines: list[str],
     *,
     slow_threshold_seconds: float = DEFAULT_SLOW_REQUEST_SECONDS,
+    bridge_slow_threshold_seconds: float = DEFAULT_BRIDGE_SLOW_REQUEST_SECONDS,
 ) -> dict[str, Any]:
     """Extract empirical error clusters, latency spikes, and conversion funnel metrics from Caddy JSON logs across both ai-agentz.com and mcpmultitool.com."""
     monitored_requests = 0
@@ -702,7 +708,8 @@ def analyze_caddy_json_logs(
             quotes_402_by_ua[ua] = quotes_402_by_ua.get(ua, 0) + 1
             quotes_402_by_uri[path] = quotes_402_by_uri.get(path, 0) + 1
 
-        if duration >= slow_threshold_seconds:
+        eff_slow_threshold = bridge_slow_threshold_seconds if is_bridge_host else slow_threshold_seconds
+        if duration >= eff_slow_threshold:
             slow_requests.append(
                 {
                     "host": host or "ai-agentz.com",
