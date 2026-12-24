@@ -879,6 +879,33 @@ class SwarmLedger:
             )
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS agent_kya_attestations (
+                    card_id TEXT PRIMARY KEY,
+                    commitment_sha256 TEXT NOT NULL,
+                    issuer_key_id TEXT NOT NULL,
+                    issuer_pub_b64url TEXT NOT NULL,
+                    agent_id_hash TEXT NOT NULL,
+                    org_domain TEXT NOT NULL DEFAULT '',
+                    claim_bitmask INTEGER NOT NULL DEFAULT 0,
+                    capabilities_json TEXT NOT NULL DEFAULT '[]',
+                    proof_types_json TEXT NOT NULL DEFAULT '[]',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    revoke_reason TEXT NOT NULL DEFAULT '',
+                    issued_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    revoked_at INTEGER,
+                    updated_at INTEGER NOT NULL
+                );
+                """
+            )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_kya_issuer_status
+                ON agent_kya_attestations(issuer_key_id, status);
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS stealth_referrals (
                     stealth_address TEXT PRIMARY KEY,
                     accrued_atomic INTEGER NOT NULL DEFAULT 0,
@@ -4418,7 +4445,14 @@ class SwarmLedger:
                 (cutoff_24h, cutoff_24h),
             ).fetchone()
 
-            oracle_tools = ("evaluate_agent_deliverable", "verify_intent_mandate")
+            oracle_tools = (
+                "evaluate_agent_deliverable",
+                "verify_intent_mandate",
+                "agent_spend_policy_cosigner",
+                "selective_disclosure_audit_pack",
+                "ootle_template_privacy_auditor",
+                "agent_kya_attestation",
+            )
             oracle_usage: dict[str, dict[str, int]] = {}
             for tname in oracle_tools:
                 orow = conn.execute(
@@ -4466,6 +4500,113 @@ class SwarmLedger:
                 "credits_used_24h": int(urow["credits_used_24h"] or 0) if urow else 0,
                 "trust_oracle_usage": oracle_usage,
             }
+
+    def store_kya_attestation(
+        self,
+        *,
+        card_id: str,
+        commitment_sha256: str,
+        issuer_key_id: str,
+        issuer_pub_b64url: str,
+        agent_id_hash: str,
+        org_domain: str,
+        claim_bitmask: int,
+        capabilities: list[str],
+        proof_types: list[str],
+        issued_at: int,
+        expires_at: int,
+    ) -> dict[str, Any]:
+        """Persist a zero-PII revocable Agent Trust Card commitment hash."""
+        now_ts = int(issued_at)
+        cap_json = json.dumps(sorted(set(capabilities)), separators=(",", ":"))
+        proof_json = json.dumps(sorted(set(proof_types)), separators=(",", ":"))
+        with self._write_tx() as conn:
+            conn.execute(
+                """
+                INSERT INTO agent_kya_attestations (
+                    card_id, commitment_sha256, issuer_key_id, issuer_pub_b64url,
+                    agent_id_hash, org_domain, claim_bitmask, capabilities_json,
+                    proof_types_json, status, revoke_reason, issued_at, expires_at,
+                    revoked_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', '', ?, ?, NULL, ?)
+                """,
+                (
+                    card_id,
+                    commitment_sha256,
+                    issuer_key_id,
+                    issuer_pub_b64url,
+                    agent_id_hash,
+                    org_domain,
+                    int(claim_bitmask),
+                    cap_json,
+                    proof_json,
+                    now_ts,
+                    int(expires_at),
+                    now_ts,
+                ),
+            )
+        return self.get_kya_attestation(card_id) or {}
+
+    def get_kya_attestation(self, card_id: str, *, now: int | None = None) -> dict[str, Any] | None:
+        """Fetch public zero-PII Agent Trust Card commitment & live status (`active` | `revoked` | `expired`)."""
+        cid = str(card_id or "").strip()
+        if not cid:
+            return None
+        ts = int(now if now is not None else time.time())
+        with self._read_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM agent_kya_attestations WHERE card_id = ?",
+                (cid,),
+            ).fetchone()
+            if row is None:
+                return None
+            raw_status = str(row["status"])
+            expires_at = int(row["expires_at"])
+            effective_status = raw_status if raw_status == "revoked" else ("expired" if ts >= expires_at else "active")
+            return {
+                "card_id": str(row["card_id"]),
+                "commitment_sha256": str(row["commitment_sha256"]),
+                "issuer_key_id": str(row["issuer_key_id"]),
+                "issuer_pub_b64url": str(row["issuer_pub_b64url"]),
+                "agent_id_hash": str(row["agent_id_hash"]),
+                "org_domain": str(row["org_domain"]),
+                "claim_bitmask": int(row["claim_bitmask"]),
+                "capabilities": json.loads(row["capabilities_json"] or "[]"),
+                "proof_types": json.loads(row["proof_types_json"] or "[]"),
+                "status": effective_status,
+                "revoke_reason": str(row["revoke_reason"] or ""),
+                "issued_at": int(row["issued_at"]),
+                "expires_at": expires_at,
+                "revoked_at": int(row["revoked_at"]) if row["revoked_at"] is not None else None,
+            }
+
+    def revoke_kya_attestation(
+        self,
+        *,
+        card_id: str,
+        reason: str = "issuer_revoked",
+        now: int | None = None,
+    ) -> dict[str, Any] | None:
+        """Immediately flip an Agent Trust Card commitment to `revoked`."""
+        cid = str(card_id or "").strip()
+        if not cid:
+            return None
+        ts = int(now if now is not None else time.time())
+        with self._write_tx() as conn:
+            cur = conn.execute(
+                """
+                UPDATE agent_kya_attestations
+                SET status = 'revoked',
+                    revoke_reason = ?,
+                    revoked_at = COALESCE(revoked_at, ?),
+                    updated_at = ?
+                WHERE card_id = ?
+                """,
+                (str(reason or "issuer_revoked")[:200], ts, ts, cid),
+            )
+            if cur.rowcount == 0:
+                return None
+        return self.get_kya_attestation(cid, now=ts)
 
     def accrue_stealth_referral(
         self,

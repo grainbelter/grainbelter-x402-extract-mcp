@@ -326,7 +326,7 @@ async def test_e2e_rest_settlement_zero_debit_origin_batch_and_discovery_routes(
                     json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
                 )
                 assert r_origin.status_code == 200
-                assert len(r_origin.json()["result"]["tools"]) == 28
+                assert len(r_origin.json()["result"]["tools"]) == 32
 
                 # 2. MCP 2025-03-26 JSON-RPC batch array succeeds with 200 list
                 r_batch = await client.post(
@@ -341,7 +341,7 @@ async def test_e2e_rest_settlement_zero_debit_origin_batch_and_discovery_routes(
                 assert r_batch.status_code == 200
                 batch_data = r_batch.json()
                 assert isinstance(batch_data, list) and len(batch_data) == 2
-                assert len(batch_data[1]["result"]["tools"]) == 28
+                assert len(batch_data[1]["result"]["tools"]) == 32
 
                 # 3. Empty-body {} HTTP x402 quote probe on POST /mcp returns HTTP 402 + PAYMENT-REQUIRED
                 r_empty_mcp = await client.post("/mcp", headers={"Content-Type": "application/json"}, json={})
@@ -355,7 +355,7 @@ async def test_e2e_rest_settlement_zero_debit_origin_batch_and_discovery_routes(
                     json={"jsonrpc": "2.0", "id": 99, "method": "tools/list"},
                 )
                 assert r_root_rpc.status_code == 200
-                assert len(r_root_rpc.json()["result"]["tools"]) == 28
+                assert len(r_root_rpc.json()["result"]["tools"]) == 32
 
                 # 5. Synthetic monitor User-Agents do not pollute demand_signals
                 await client.post(
@@ -406,7 +406,7 @@ async def test_e2e_rest_settlement_zero_debit_origin_batch_and_discovery_routes(
                 for card_path in ("/.well-known/mcp.json", "/.well-known/mcp/server-card.json", "/mcp/server-card"):
                     rc = await client.get(card_path)
                     assert rc.status_code == 200
-                    assert len(rc.json()["tools"]) == 28
+                    assert len(rc.json()["tools"]) == 32
 
                 r_trust = await client.get("/.well-known/x402-trust.txt")
                 assert r_trust.status_code == 200 and len(r_trust.text.strip()) > 40
@@ -418,7 +418,7 @@ async def test_e2e_rest_settlement_zero_debit_origin_batch_and_discovery_routes(
                 assert r_fav.status_code == 200 and "<svg" in r_fav.text
 
                 r_disc = await client.get("/.well-known/x402")
-                assert len(r_disc.json()["resourceDetails"]) == 28
+                assert len(r_disc.json()["resourceDetails"]) == 32
 
                 r_oa = await client.get("/.well-known/openapi.json")
                 assert r_oa.status_code == 200

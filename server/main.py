@@ -907,6 +907,119 @@ def create_app(
                 args["evaluation_time"] = evaluation_time
             return await _run_routed_tool("verify_intent_mandate", args)
 
+    if active_registry.get_active("agent_spend_policy_cosigner") is not None:
+
+        @mcp.tool(
+            name="agent_spend_policy_cosigner",
+            description=(
+                "Stateless non-custodial spend firewall & policy co-signer oracle returning "
+                "APPROVE_COSIGN or DENY across single-tx caps, velocity limits, merchant allowlists, "
+                "prompt-injection heuristics, and optional Tari Ootle confidential-budget proofs ($0.050 / 5 cr)."
+            ),
+            annotations=_ann_local,
+        )
+        async def agent_spend_policy_cosigner(
+            policy: dict[str, Any],
+            proposed_spend: dict[str, Any],
+            recent_spend_history: list[dict[str, Any]] | None = None,
+            confidential_budget_proof: dict[str, Any] | None = None,
+            evaluation_time: str | None = None,
+        ) -> types.CallToolResult:
+            args: dict[str, Any] = {
+                "policy": policy,
+                "proposed_spend": proposed_spend,
+            }
+            if recent_spend_history is not None:
+                args["recent_spend_history"] = recent_spend_history
+            if confidential_budget_proof is not None:
+                args["confidential_budget_proof"] = confidential_budget_proof
+            if evaluation_time is not None:
+                args["evaluation_time"] = evaluation_time
+            return await _run_routed_tool("agent_spend_policy_cosigner", args)
+
+    if active_registry.get_active("selective_disclosure_audit_pack") is not None:
+
+        @mcp.tool(
+            name="selective_disclosure_audit_pack",
+            description=(
+                "RAM-only selective-disclosure compliance & tax audit pack verifying ES256 receipts, "
+                "Base/Solana/x402 logs, and optional read-only Tari Ootle View Keys (zeroized in RAM) "
+                "with redaction filters and dual ES256 + Ed25519 attestation ($2.00 / 200 cr)."
+            ),
+            annotations=_ann_local,
+        )
+        async def selective_disclosure_audit_pack(
+            receipts: list[Any] | None = None,
+            ledger_events: list[dict[str, Any]] | None = None,
+            disclosure_policy: dict[str, Any] | None = None,
+            ootle_view_key_hex: str | None = None,
+            ootle_confidential_outputs: list[dict[str, Any]] | None = None,
+            evaluation_time: str | None = None,
+        ) -> types.CallToolResult:
+            args: dict[str, Any] = {}
+            if receipts is not None:
+                args["receipts"] = receipts
+            if ledger_events is not None:
+                args["ledger_events"] = ledger_events
+            if disclosure_policy is not None:
+                args["disclosure_policy"] = disclosure_policy
+            if ootle_view_key_hex is not None:
+                args["ootle_view_key_hex"] = ootle_view_key_hex
+            if ootle_confidential_outputs is not None:
+                args["ootle_confidential_outputs"] = ootle_confidential_outputs
+            if evaluation_time is not None:
+                args["evaluation_time"] = evaluation_time
+            return await _run_routed_tool("selective_disclosure_audit_pack", args)
+
+    if active_registry.get_active("ootle_template_privacy_auditor") is not None:
+
+        @mcp.tool(
+            name="ootle_template_privacy_auditor",
+            description=(
+                "Static-first Tari Ootle Rust template & WASM binary privacy/security linter "
+                "(zero untrusted cargo build execution on host) returning privacy_score, grade, "
+                "remediations, and dual ES256 + Ed25519 receipt ($0.25 / 25 cr)."
+            ),
+            annotations=_ann_local,
+        )
+        async def ootle_template_privacy_auditor(
+            rust_source: str | None = None,
+            wasm_base64: str | None = None,
+            template_name: str | None = None,
+            evaluation_time: str | None = None,
+        ) -> types.CallToolResult:
+            args: dict[str, Any] = {}
+            if rust_source is not None:
+                args["rust_source"] = rust_source
+            if wasm_base64 is not None:
+                args["wasm_base64"] = wasm_base64
+            if template_name is not None:
+                args["template_name"] = template_name
+            if evaluation_time is not None:
+                args["evaluation_time"] = evaluation_time
+            return await _run_routed_tool("ootle_template_privacy_auditor", args)
+
+    if active_registry.get_active("agent_kya_attestation") is not None:
+
+        @mcp.tool(
+            name="agent_kya_attestation",
+            description=(
+                "Accountable, revocable, zero-PII selective-disclosure Know-Your-Agent (KYA) "
+                "Trust Card issuer & verifier (issue_card, verify, revoke) using caller-supplied "
+                "signed proofs anchored by hash commitment at /verify ($0.10 / 10 cr)."
+            ),
+            annotations=_ann_local,
+        )
+        async def agent_kya_attestation(
+            operation: str,
+            payload: dict[str, Any],
+            evaluation_time: str | None = None,
+        ) -> types.CallToolResult:
+            args: dict[str, Any] = {"operation": operation, "payload": payload}
+            if evaluation_time is not None:
+                args["evaluation_time"] = evaluation_time
+            return await _run_routed_tool("agent_kya_attestation", args)
+
     if active_registry.get_active("crypto_market_brief") is not None:
 
         @mcp.tool(
@@ -994,7 +1107,7 @@ def create_app(
             {
                 "status": "ok",
                 "service": "x402-extract-mcp",
-                "version": "2.4.2",
+                "version": "2.5.0",
                 "phase": "4" if len(active_tools) > 8 else ("3" if len(active_tools) > 1 else "1"),
                 "transport": "stateless_http_json",
                 "active_tools": active_tools,
@@ -2301,6 +2414,43 @@ def create_app(
             headers={"Cache-Control": "no-store, private"},
         )
 
+    async def kya_card_status(request: Request) -> JSONResponse:
+        """Public zero-PII Agent Trust Card commitment & live revocation status (`GET /api/v1/kya/{card_id}`)."""
+        card_id = str(request.path_params.get("card_id") or "").strip()
+        if not card_id or len(card_id) > 64:
+            return JSONResponse(
+                {"error": "Invalid card_id."},
+                status_code=400,
+                headers={"Cache-Control": "no-store"},
+            )
+        rec = await anyio.to_thread.run_sync(active_ledger.get_kya_attestation, card_id)
+        if rec is None:
+            return JSONResponse(
+                {"error": f"KYA card '{card_id}' not found."},
+                status_code=404,
+                headers={"Cache-Control": "no-store"},
+            )
+        base, _ = _resolve_request_host_info(request)
+        return JSONResponse(
+            {
+                "card_id": rec["card_id"],
+                "status": rec["status"],
+                "commitment_sha256": rec["commitment_sha256"],
+                "issuer_key_id": rec["issuer_key_id"],
+                "org_domain": rec["org_domain"],
+                "claim_bitmask": rec["claim_bitmask"],
+                "capabilities": rec["capabilities"],
+                "proof_types": rec["proof_types"],
+                "issued_at": rec["issued_at"],
+                "expires_at": rec["expires_at"],
+                "revoked_at": rec["revoked_at"],
+                "revoke_reason": rec["revoke_reason"],
+                "verify_url": f"{base}/verify?kya_card={rec['card_id']}",
+                "zero_pii_commitment_only": True,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
     async def billing_usage(request: Request) -> JSONResponse:
         """Inspect remaining monthly credits for an authenticated `agz_live_...` API key."""
         from server.billing import extract_bearer_api_key, hash_api_key
@@ -3307,6 +3457,7 @@ def create_app(
                 }
             )
 
+        from swarm.tools_confidential_a2a import CONFIDENTIAL_A2A_TOOL_NAMES
         from swarm.tools_trust_oracle import (
             MAX_JSON_DEPTH,
             MAX_REQUEST_BYTES,
@@ -3317,7 +3468,10 @@ def create_app(
             parse_strict_json_bytes,
         )
 
-        is_trust_oracle = spec.tool_name in TRUST_ORACLE_TOOL_NAMES
+        is_trust_oracle = (
+            spec.tool_name in TRUST_ORACLE_TOOL_NAMES
+            or spec.tool_name in CONFIDENTIAL_A2A_TOOL_NAMES
+        )
         if is_trust_oracle:
             raw_bytes = await request.body()
             try:
@@ -3986,23 +4140,24 @@ def create_app(
         if is_mcp_host:
             active_specs = active_registry.list_active()
             mcp_lines = [
-                f"# mcpmultitool.com — The Deterministic Trust, Verification & Compliance Layer for Autonomous Agents (v2.4.0 · {len(active_specs)} Tools)",
+                f"# mcpmultitool.com — The Deterministic Trust, Verification & Compliance Layer for Autonomous Agents (v2.5.0 · {len(active_specs)} Tools)",
                 "",
-                "> Neutral ERC-8183 / ERC-8004 A2A Escrow Evaluator, Google AP2 Intent Mandate Verifier, Zero-Retention Compliance Cleanroom (EU AI Act Art. 12), and Anti-RE Shield over stateless Streamable HTTP MCP and REST.",
+                "> Compliant Confidential A2A Commerce Suite (KYA Attestations, Non-Custodial Spend Policy Co-Signer, Selective-Disclosure Audit Packs, Static Tari Ootle Privacy Auditor), ERC-8183 Escrow Evaluator, AP2 Intent Oracle, Zero-Retention Privacy Cleanroom (EU AI Act Art. 12), and Anti-RE Shield over stateless Streamable HTTP MCP and REST.",
                 "",
-                "## 3 Flagship Pillars",
-                f"1. **A2A Escrow Evaluator & Intent Oracle**: `POST {base}/api/v1/evaluate_agent_deliverable` ($0.050 / 5 cr) and `POST {base}/api/v1/verify_intent_mandate` ($0.025 / 3 cr) with `jcs-rfc8785-v1-strdec` canonicalization, SHA-256 + Keccak-256 hashes, and issuer-pinned off-chain ES256 + Ed25519 receipts.",
-                f"2. **Zero-Retention Compliance Cleanroom**: 6 deterministic PII/PHI/Secrets/Finance/Contract tools ($0.010 / 1 cr, 10/day keyless sandbox via `X-Cleanroom-Sandbox: true`, Blind-x402, EU AI Act Art. 12 ES256 receipts).",
-                f"3. **Anti-RE Shield & Verifier Portal**: `{base}/shield` (10-line GitHub Action CI gate + Ed25519 clone canaries) and static client-side receipt verifier at `{base}/verify`.",
+                "## Flagship Pillars",
+                f"1. **Compliant Confidential A2A Loop (WHO -> SPEND -> AUDIT -> BUILD)**: `POST {base}/api/v1/agent_kya_attestation` ($0.100 / 10 cr), `POST {base}/api/v1/agent_spend_policy_cosigner` ($0.050 / 5 cr), `POST {base}/api/v1/selective_disclosure_audit_pack` ($2.00 / 200 cr, RAM-only Ootle View-Key support), and `POST {base}/api/v1/ootle_template_privacy_auditor` ($0.250 / 25 cr, static-first Rust/WASM linter).",
+                f"2. **A2A Escrow Evaluator & Intent Oracle**: `POST {base}/api/v1/evaluate_agent_deliverable` ($0.050 / 5 cr) and `POST {base}/api/v1/verify_intent_mandate` ($0.025 / 3 cr) with `jcs-rfc8785-v1-strdec` canonicalization, SHA-256 + Keccak-256 hashes, and issuer-pinned off-chain ES256 + Ed25519 receipts.",
+                f"3. **Zero-Retention Compliance Cleanroom & Anti-RE Shield**: 6 deterministic PII/PHI/Secrets/Finance/Contract tools ($0.010 / 1 cr, 10/day keyless sandbox), `{base}/shield` CI gate, and static client-side receipt verifier at `{base}/verify`.",
                 "",
                 "## Endpoints & Discovery",
                 f"- Streamable HTTP MCP (`com.mcpmultitool/mcp`): {base}{active_x402.mcp_path}",
                 f"- REST Tool Index: {base}/api/v1",
+                f"- KYA Revocation Status Lookup: {base}/api/v1/kya/{{card_id}}",
                 f"- Client-Side Receipt Verifier: {base}/verify",
                 f"- Receipt JWKS (EC P-256 ES256 + OKP Ed25519): {base}/.well-known/receipt-jwks.json",
                 f"- MCP Registry Domain Verification: {base}/.well-known/mcp-registry-auth",
                 f"- OpenAPI 3.1: {base}/openapi.json",
-                f"- Billing Plans ($19/mo Starter, $79/mo Team, $349/mo Agency): {base}/api/v1/billing/plans",
+                f"- Billing Plans ($19/mo Starter 5k cr, $79/mo Team 25k cr, $349/mo Agency 125k cr): {base}/api/v1/billing/plans",
                 "- Sister x402 Bazaar Clearinghouse: https://ai-agentz.com",
                 "",
             ]
@@ -6350,6 +6505,7 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
             Route("/api/v1/billing/claim-key", endpoint=billing_claim_key, methods=["GET", "POST"]),
             Route("/api/v1/billing/usage", endpoint=billing_usage, methods=["GET"]),
             Route("/api/v1/billing/portal", endpoint=billing_portal, methods=["GET", "POST"]),
+            Route("/api/v1/kya/{card_id:str}", endpoint=kya_card_status, methods=["GET"]),
             Route("/api/v1/{tool_name:str}", endpoint=rest_tool_endpoint, methods=["GET", "POST"]),
             Route("/api/v1/{tool_name:str}/", endpoint=rest_tool_endpoint, methods=["GET", "POST"]),
             Route("/metrics", endpoint=metrics_endpoint, methods=["GET"]),

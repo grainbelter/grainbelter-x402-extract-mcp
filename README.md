@@ -10,14 +10,14 @@
 [![Blind-x402: RFC 9578 + XChaCha20](https://img.shields.io/badge/Privacy_Cleanroom-Blind--x402_%2B_XChaCha20-7c3aed.svg)](https://ai-agentz.com/.well-known/blind-x402.json)
 [![Audit Receipts: ES256 + RFC 8785](https://img.shields.io/badge/Audit_Receipt-ES256_%2B_RFC_8785-16a34a.svg)](https://mcpmultitool.com/verify)
 
-Production **A2A Trust Layer, ERC-8183 Escrow Evaluator, AP2 Intent Mandate Oracle, Zero-Retention Privacy Cleanroom, Anti-RE Shield & x402 v2 Clearinghouse** served dual-host at **[https://mcpmultitool.com](https://mcpmultitool.com)** (Flagship B2B & A2A Trust Layer + static client-side `/verify` receipt portal) and **[https://ai-agentz.com](https://ai-agentz.com)** (x402 Bazaar Clearinghouse) on **Base Mainnet (`eip155:8453`)**, **Solana Mainnet (`solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`)**, and **Stripe B2B API Keys / Blind-x402** exposing **28 verified stateless micro-services** across **Direct HTTP REST** (`POST /api/v1/<tool>`), **Stateless Streamable HTTP MCP** (`POST /mcp`), **UCP** (`/.well-known/ucp`), **ERC-8004** (`/.well-known/erc-8004.json`), and an **ES256-signed A2A v1.0 Task Broker** (`/a2a`).
+Production **A2A Trust Layer, Confidential A2A Commerce Loop (Policy-Gated Spend Co-Signer, Zero-PII KYA Cards, Selective-Disclosure Audit Packs, Static Tari Ootle Privacy Auditor), ERC-8183 Escrow Evaluator, AP2 Intent Mandate Oracle, Zero-Retention Privacy Cleanroom, Anti-RE Shield & x402 v2 Clearinghouse** served dual-host at **[https://mcpmultitool.com](https://mcpmultitool.com)** (Flagship B2B & A2A Trust Layer + static client-side `/verify` receipt portal) and **[https://ai-agentz.com](https://ai-agentz.com)** (x402 Bazaar Clearinghouse) on **Base Mainnet (`eip155:8453`)**, **Solana Mainnet (`solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`)**, and **Stripe B2B API Keys / Blind-x402** exposing **32 verified stateless micro-services** across **Direct HTTP REST** (`POST /api/v1/<tool>`), **Stateless Streamable HTTP MCP** (`POST /mcp`), **UCP** (`/.well-known/ucp`), **ERC-8004** (`/.well-known/erc-8004.json`), and an **ES256-signed A2A v1.0 Task Broker** (`/a2a`).
 
 Every paid request enforces **Zero-Debit-on-Failure**, **Privacy-Preserving Execution**, and **Cryptographic Auditability**:
 1. x402 v2 `/verify` (or `<2ms` local **Blind-x402 `RFC 9578`** RSA blind-token verification, or **B2B Monthly API Key** `Authorization: Bearer agz_live_...`, or keyless **Free Sandbox Preview** via `X-Cleanroom-Sandbox: true`) runs **before** compute.
 2. Output is validated against strict **Draft 2020-12 JSON Schema** and deterministic financial/compliance invariants, with **`Cache-Control: no-store, private`** on all 402 and paid responses.
-3. On-chain `/settle` (or atomic SQLite WAL blind nullifier burn / API key credit decrement) executes **strictly AFTER deterministic PASS** (and on deterministic `COMPLETE`/`REJECT` or `ALLOW`/`BLOCK` verdicts for Tools #27/#28; pre-eval 400/413/422 errors never debit credits).
-4. Every PASS/verdict response attaches an offline-verifiable, **hash-chainable** (`X-Swarm-Prev-Receipt` → `prev_receipt_sha256`) **`X-Swarm-Audit-Receipt`** compact **ES256 JWS** (and Ed25519 receipt for Anti-RE Shield & Trust Oracles) over **RFC 8785 canonical JSON**, verifiable offline in the browser at [`https://mcpmultitool.com/verify`](https://mcpmultitool.com/verify) against `/.well-known/receipt-jwks.json` or compiled into an auditor-ready **EU AI Act Art. 12 / HIPAA Evidence Pack** via Tool #23.
-5. Monthly B2B Stripe API keys (**`$19/mo` Starter = 5,000 credits · `$79/mo` Team = 25,000 credits · `$349/mo` Agency & Compliance = 125,000 credits**, 1-click self-serve Checkout with automatic `?sub_session=...` key claim), **Blind-x402 (`RFC 9578`)** anonymous tokens (`$1=100`, `$5=500`, `$25=2,500`), **`X25519 + XChaCha20-Poly1305`** end-to-end encrypted envelopes (`$0.010` floor), and **Tari Ootle Stealth** (`X-X402-Referrer-Stealth`) are all live out of the box.
+3. On-chain `/settle` (or atomic SQLite WAL blind nullifier burn / API key credit decrement) executes **strictly AFTER deterministic PASS** (and on deterministic evaluation verdicts for Tools #27–#32; pre-eval 400/413/422 errors never debit credits).
+4. Every PASS/verdict response attaches an offline-verifiable, **hash-chainable** (`X-Swarm-Prev-Receipt` → `prev_receipt_sha256`) **`X-Swarm-Audit-Receipt`** compact **ES256 JWS** (and Ed25519 receipt for Anti-RE Shield, Trust Oracles & Confidential A2A tools) over **RFC 8785 canonical JSON**, verifiable offline in the browser at [`https://mcpmultitool.com/verify`](https://mcpmultitool.com/verify) against `/.well-known/receipt-jwks.json` or compiled into an auditor-ready **EU AI Act Art. 12 / HIPAA / CFO Selective-Disclosure Audit Pack** via Tools #23 & #30.
+5. Monthly B2B Stripe API keys (**`$19/mo` Starter = 5,000 credits · `$79/mo` Team = 25,000 credits · `$349/mo` Agency & Compliance = 125,000 credits**, 1-click self-serve Checkout with automatic `?sub_session=...` key claim), **Blind-x402 (`RFC 9578`)** anonymous tokens (`$1=100`, `$5=500`, `$25=2,500`), **`X25519 + XChaCha20-Poly1305`** end-to-end encrypted envelopes (`$0.010` floor), and **Tari Ootle Stealth & View-Key Selective Disclosure** (`X-X402-Referrer-Stealth`) are all live out of the box.
 
 ---
 
@@ -50,7 +50,7 @@ Browse our live listings and verification tools:
 - **Open-Source MCP Server Listing:** [grainbelter/grainbelter-x402-extract-mcp on Glama](https://glama.ai/mcp/servers/grainbelter/grainbelter-x402-extract-mcp)
 - **Hosted MCP Connector (`https://ai-agentz.com/mcp`):** [com.ai-agentz/x402-extract-mcp on Glama](https://glama.ai/mcp/connectors/com.ai-agentz/x402-extract-mcp)
 
-You can browse all 28 tool definitions, inspect their quality score, and test the server online using [Glama MCP Inspector](https://glama.ai/mcp/inspector).
+You can browse all 32 tool definitions, inspect their quality score, and test the server online using [Glama MCP Inspector](https://glama.ai/mcp/inspector).
 
 ---
 
@@ -60,13 +60,14 @@ You can browse all 28 tool definitions, inspect their quality score, and test th
 |---|---|---|
 | Flagship Trust Layer Storefront | `GET https://mcpmultitool.com/` | Free |
 | Static Browser Receipt Verifier | `GET https://mcpmultitool.com/verify` | Free |
+| Public Zero-PII KYA Card Status | `GET https://mcpmultitool.com/api/v1/kya/{card_id}` | Free (`Cache-Control: no-store`) |
 | Unified Receipt JWKS (ES256 + Ed25519) | `GET https://mcpmultitool.com/.well-known/receipt-jwks.json` | Free |
 | x402 Bazaar Landing & Quickstart | `GET https://ai-agentz.com/` | Free |
 | Anti-RE Shield Portal | `GET https://mcpmultitool.com/shield` · `https://ai-agentz.com/shield` | Free |
 | Universal Commerce Protocol (UCP + AP2) | `GET https://ai-agentz.com/.well-known/ucp` | Free |
 | ERC-8004 Trustless Agent Manifest | `GET https://ai-agentz.com/.well-known/erc-8004.json` | Free |
 | x402 Domain Discovery (`x402scan`) | `GET https://ai-agentz.com/.well-known/x402` | Free |
-| x402 Full Manifest (28 MCP + 28 REST) | `GET https://ai-agentz.com/.well-known/x402.json` | Free |
+| x402 Full Manifest (32 MCP + 32 REST) | `GET https://ai-agentz.com/.well-known/x402.json` | Free |
 | Blind-x402 Privacy Tokens & X25519 Cleanroom Key | `GET https://ai-agentz.com/.well-known/blind-x402.json` | Free |
 | Blind-x402 Crypto Mint (`$1`/`$5`/`$25` buckets) | `POST https://ai-agentz.com/api/v1/blind/mint` | x402 v2 USDC (Base + Solana) |
 | Blind-x402 Fiat Mint (Stripe / AP2 Bridge) | `POST https://ai-agentz.com/api/v1/blind/mint/fiat-checkout` & `/fiat-redeem` | Corporate Card / Stripe |
@@ -82,7 +83,7 @@ You can browse all 28 tool definitions, inspect their quality score, and test th
 
 ---
 
-## 28 Active Micro-Services (Direct REST & MCP)
+## 32 Active Micro-Services (Direct REST & MCP)
 
 | # | Tool Name | REST Endpoint | Price (USDC) | Execution & Hard Gate |
 |---:|---|---|---:|---|
@@ -114,6 +115,10 @@ You can browse all 28 tool definitions, inspect their quality score, and test th
 | 26 | `inject_clone_canaries` | `POST /api/v1/inject_clone_canaries` | `$0.0500` | **Anti-RE Shield (Phase 1)** injects syntax-preserving, runtime-inert JS/TS/JSON clone canaries & signs an offline-verifiable **Ed25519 ownership receipt** |
 | 27 | `evaluate_agent_deliverable` | `POST /api/v1/evaluate_agent_deliverable` | `$0.0500` | **A2A Trust Oracle (ERC-8183 / ERC-8004)** deterministic escrow deliverable evaluator (`COMPLETE` \| `REJECT`) with exact-`Decimal` invariants, locked JSON Schema, SHA-256 + Keccak-256 digests & dual ES256 + Ed25519 receipts |
 | 28 | `verify_intent_mandate` | `POST /api/v1/verify_intent_mandate` | `$0.0250` | **A2A Trust Oracle (Google AP2)** deterministic `IntentMandate` vs. `CartMandate` verifier (`ALLOW` \| `BLOCK`) with Ed25519 signature check, bidi/zero-width spoofing defense & dual ES256 + Ed25519 receipts |
+| 29 | `agent_spend_policy_cosigner` | `POST /api/v1/agent_spend_policy_cosigner` | `$0.0500` | **Confidential A2A Loop (SPEND)** stateless non-custodial spend firewall & co-signer oracle (`APPROVE` \| `DENY`) enforcing single-tx cap, rolling-window velocity, allow/blocklists, prompt-injection drain heuristics & optional Tari Ootle confidential budget proof (`5 cr`) |
+| 30 | `selective_disclosure_audit_pack` | `POST /api/v1/selective_disclosure_audit_pack` | `$2.0000` | **Confidential A2A Loop (AUDIT)** RAM-only EU AI Act / CFO / tax compliance evidence pack verifying ES256 JWS receipts, Base/Solana/x402 events & optional read-only Tari Ootle View Keys (overwritten with zeroes in RAM) with redaction filters & Merkle root (`200 cr`) |
+| 31 | `ootle_template_privacy_auditor` | `POST /api/v1/ootle_template_privacy_auditor` | `$0.2500` | **Confidential A2A Loop (BUILD)** static-first Tari Ootle Rust template & pure-Python WASM binary privacy/security linter (`PASS` \| `WARN` \| `FAIL`, `A+`–`F`, zero host code execution, `25 cr`) |
+| 32 | `agent_kya_attestation` | `POST /api/v1/agent_kya_attestation` | `$0.1000` | **Confidential A2A Loop (WHO)** revocable, expiring (`1..90d`), zero-PII selective-disclosure Know-Your-Agent (KYA) Trust Card (`issue_card` \| `verify` \| `revoke`) with BYO signed proofs & public status route `GET /api/v1/kya/{card_id}` (`10 cr`) |
 
 ---
 

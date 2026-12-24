@@ -96,6 +96,16 @@ MCPMULTITOOL_JS = r"""(function () {
             }
           })
         });
+      } else if (kind === "cosigner-402") {
+        label = "POST /api/v1/agent_spend_policy_cosigner (Live Policy Firewall Quote)";
+        resp = await fetch("/api/v1/agent_spend_policy_cosigner", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            policy: { max_single_tx: "50.00", rolling_window_cap: "200.00", allowed_merchants: ["mcpmultitool.com"] },
+            proposed_spend: { merchant_domain: "mcpmultitool.com", amount: "19.00" }
+          })
+        });
       } else if (kind === "jwks") {
         label = "GET /.well-known/receipt-jwks.json";
         resp = await fetch("/.well-known/receipt-jwks.json", { method: "GET" });
@@ -129,7 +139,7 @@ MCPMULTITOOL_JS = r"""(function () {
             response: parsed
           })
         );
-      } else if (kind === "escrow-402" || kind === "mandate-402") {
+      } else if (kind === "escrow-402" || kind === "mandate-402" || kind === "cosigner-402") {
         var is402 = resp.status === 402;
         setConsole(
           label,
@@ -581,7 +591,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
   <div class="topbar-in">
     <a class="brand" href="/">
       <img src="/favicon.svg" alt="" width="26" height="26">
-      mcpmultitool.com <span class="brand-ver">v2.4 · {tool_count} Tools</span>
+      mcpmultitool.com <span class="brand-ver">v2.5 · {tool_count} Tools</span>
     </a>
     <nav class="nav-links">
       <a href="#pillars">3 Pillars</a>
@@ -602,9 +612,9 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
     <div class="wrap">
       <div class="hero-grid">
         <div>
-          <div class="eyebrow">A2A Trust Layer &middot; ERC-8183 &middot; AP2 &middot; EU AI Act Art. 12</div>
+          <div class="eyebrow">A2A Trust Layer &middot; ERC-8183 &middot; AP2 &middot; Tari Ootle Privacy &middot; EU AI Act Art. 12</div>
           <h1>The deterministic trust, verification &amp; compliance layer for autonomous agents.</h1>
-          <p class="lead"><strong>mcpmultitool.com</strong> gives compliance-blocked AI agencies, indie software teams, and A2A protocols neutral escrow evaluation, intent-mandate verification, zero-retention PII/PHI cleanrooms, and anti-reverse-engineering protection over stateless MCP and REST.</p>
+          <p class="lead"><strong>mcpmultitool.com</strong> gives compliance-blocked AI agencies, indie software teams, and A2A protocols neutral escrow evaluation, policy-gated spend co-signing, zero-PII Know-Your-Agent (KYA) cards, selective-disclosure audit packs, static Tari Ootle template auditing, and zero-retention PII/PHI cleanrooms over stateless MCP and REST.</p>
           <div class="hero-actions">
             <a class="btn-primary" href="#pricing">Start with Stripe API Key</a>
             <a class="btn-emerald" href="/verify">Open /verify Receipt Portal</a>
@@ -612,7 +622,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
           </div>
           <div class="micro-trust">
             <span>&bull; Issuer-pinned ES256 + Ed25519 receipts</span>
-            <span>&bull; RAM-only zero retention</span>
+            <span>&bull; RAM-only zero retention &amp; View-Key zeroization</span>
             <span>&bull; Stripe B2B + Base/Solana x402</span>
           </div>
         </div>
@@ -643,12 +653,16 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
       <div class="pillars">
         <article class="card">
           <div>
-            <div class="card-num">PILLAR 01 / A2A TRUST ORACLE</div>
-            <h3>Escrow Evaluator &amp; Intent Oracle</h3>
-            <p>Neutral ERC-8183 / ERC-8004 deliverable evaluator (<code>COMPLETE</code> | <code>REJECT</code>) and Google AP2-style <code>IntentMandate</code> vs. <code>CartMandate</code> verifier (<code>ALLOW</code> | <code>BLOCK</code>) with Keccak-256 + SHA-256 digests and dual ES256 + Ed25519 off-chain receipts.</p>
+            <div class="card-num">PILLAR 01 / CONFIDENTIAL A2A TRUST LOOP</div>
+            <h3>Trust Oracles, Policy Co-Signer &amp; KYA</h3>
+            <p>Complete compliant A2A loop (<code>WHO &rarr; SPEND &rarr; AUDIT &rarr; BUILD</code>): neutral ERC-8183 escrow evaluation, AP2 mandate verification, revocable zero-PII KYA Trust Cards (<code>/api/v1/kya/&#123;card_id&#125;</code>), non-custodial spend policy co-signing, RAM-only selective-disclosure audit packs (with Tari Ootle View-Key zeroization), and static Rust/WASM Ootle privacy linting.</p>
             <div class="tool-tags">
-              <span class="pill em">evaluate_agent_deliverable &middot; $0.050 / 5cr</span>
-              <span class="pill em">verify_intent_mandate &middot; $0.025 / 3cr</span>
+              <span class="pill em">evaluate_agent_deliverable &middot; 5cr</span>
+              <span class="pill em">verify_intent_mandate &middot; 3cr</span>
+              <span class="pill em">agent_kya_attestation &middot; 10cr</span>
+              <span class="pill em">agent_spend_policy_cosigner &middot; 5cr</span>
+              <span class="pill em">ootle_template_privacy_auditor &middot; 25cr</span>
+              <span class="pill em">selective_disclosure_audit_pack &middot; 200cr</span>
             </div>
           </div>
           <a href="#quickstart">Inspect JSON-RPC &amp; cURL &rarr;</a>
@@ -702,6 +716,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
             <button class="probe-btn" type="button" data-probe="cleanroom-sandbox">Run PII Cleanroom Sandbox</button>
             <button class="probe-btn" type="button" data-probe="escrow-402">Quote Tool #27 Escrow</button>
             <button class="probe-btn" type="button" data-probe="mandate-402">Quote Tool #28 AP2 Mandate</button>
+            <button class="probe-btn" type="button" data-probe="cosigner-402">Quote Tool #29 Co-Signer</button>
           </div>
           <span id="probe-status" class="console-badge ok">READY</span>
         </div>
@@ -716,7 +731,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
       <div class="block-head">
         <div class="eyebrow">Predictable B2B &amp; Agent Billing</div>
         <h2>Monthly Stripe API keys for teams. Pay-per-call x402 for autonomous agents.</h2>
-        <p>Tools #27 and #28 bill cleanly on every deterministic evaluation (<code>COMPLETE</code>/<code>REJECT</code> and <code>ALLOW</code>/<code>BLOCK</code>); pre-eval malformed inputs (400/413/422) never debit credits.</p>
+        <p>Tools #27–#32 bill cleanly on every deterministic evaluation (<code>COMPLETE</code>/<code>REJECT</code>, <code>ALLOW</code>/<code>BLOCK</code>, <code>APPROVE</code>/<code>DENY</code>, <code>PASS</code>/<code>FAIL</code>, <code>VALID</code>/<code>REVOKED</code>); pre-eval malformed inputs (400/413/422) never debit credits.</p>
       </div>
       <div id="sub-claim-banner" class="claim-banner" role="status" aria-live="polite" hidden>
         <div id="sub-claim-title" class="claim-title">Claiming your API key...</div>
@@ -733,7 +748,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
           <div class="price-val">$19<span> / month</span></div>
           <ul class="price-list">
             <li><strong>5,000 credits/mo</strong> ($0.0038/credit &middot; flat key, zero seat fees)</li>
-            <li>All {tool_count} MCP &amp; REST tools (1–5 credits/call)</li>
+            <li>All {tool_count} MCP &amp; REST tools (1–25cr standard · 200cr Audit Pack)</li>
             <li>Hashed <code>agz_live_...</code> Bearer API key</li>
             <li>Offline-verifiable ES256 + Ed25519 receipts</li>
           </ul>
@@ -746,7 +761,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
           <div class="price-val">$79<span> / month</span></div>
           <ul class="price-list">
             <li><strong>25,000 credits/mo</strong> ($0.0032/credit &middot; beats per-seat AppSec)</li>
-            <li>CI/CD Anti-RE Shield + Cleanroom + A2A Oracles</li>
+            <li>CI/CD Anti-RE Shield + Ootle Privacy Linter + A2A Oracles</li>
             <li>X25519 + XChaCha20-Poly1305 E2E payload sealing</li>
             <li>Self-service Stripe Billing Portal &amp; invoices</li>
           </ul>
@@ -759,8 +774,8 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
           <div class="price-val">$349<span> / month</span></div>
           <ul class="price-list">
             <li><strong>125,000 credits/mo</strong> ($0.0028/credit &middot; best volume rate)</li>
-            <li>Healthcare, legal &amp; fintech EU AI Act Art. 12 bundles</li>
-            <li>High-volume ERC-8183 escrow &amp; AP2 mandate verification</li>
+            <li>Selective-Disclosure EU AI Act Art. 12 &amp; CFO Audit Packs</li>
+            <li>High-volume KYA cards, Spend Co-Signer &amp; ERC-8183 escrow</li>
             <li>Instant 1-click Stripe Checkout &amp; corporate invoicing</li>
           </ul>
           {agency_btn}
@@ -806,7 +821,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
     <div class="wrap">
       <details class="all-tools">
         <summary>
-          <span>All {tool_count} Active Tools (A2A Oracles, Cleanroom, Anti-RE Shield, On-Chain &amp; Extraction)</span>
+          <span>All {tool_count} Active Tools (Confidential A2A Loop, Oracles, Cleanroom, Anti-RE Shield, On-Chain &amp; Extraction)</span>
           <span class="pill">Expand Directory</span>
         </summary>
         <div class="tbl-wrap">
@@ -858,7 +873,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
   </div>
 </footer>
 
-<script src="/mcpmultitool.js?v=2.4.2" defer></script>
+<script src="/mcpmultitool.js?v=2.5.0" defer></script>
 </body>
 </html>
 """

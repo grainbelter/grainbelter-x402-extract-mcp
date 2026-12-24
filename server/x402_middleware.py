@@ -351,6 +351,52 @@ _CURATED_TOOL_EXAMPLES: dict[str, dict[str, Any]] = {
         },
         "verify_signature": True,
     },
+    "agent_spend_policy_cosigner": {
+        "policy": {
+            "max_single_tx": "50.00",
+            "max_window_spend": "200.00",
+            "window_seconds": 86400,
+            "allowed_chains": ["eip155:8453"],
+            "allowed_merchant_domains": ["mcpmultitool.com"],
+            "max_prompt_risk_score": 40,
+        },
+        "proposed_spend": {
+            "chain_id": "eip155:8453",
+            "token_address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "merchant_domain": "mcpmultitool.com",
+            "amount": "19.00",
+            "memo": "Starter monthly compliance credits",
+        },
+    },
+    "selective_disclosure_audit_pack": {
+        "ledger_events": [
+            {
+                "rail": "x402",
+                "tool": "evaluate_agent_deliverable",
+                "vendor": "mcpmultitool.com",
+                "amount_usd": "0.05",
+                "tx_hash": "0x" + ("a" * 64),
+                "timestamp_utc": "2026-12-24T12:00:00Z",
+            }
+        ],
+        "disclosure_policy": {
+            "auditor_label": "q4_eu_ai_act_audit",
+            "redact_counterparties": True,
+            "redact_exact_amounts": False,
+        },
+    },
+    "ootle_template_privacy_auditor": {
+        "template_name": "confidential_escrow_vault",
+        "rust_source": "use tari_template_lib::prelude::*;\n#[template]\nmod vault {\n    pub struct Vault { balance: Vault }\n    impl Vault {\n        pub fn new() -> Component<Self> {\n            Component::new(Self { balance: Vault::new_empty(XTR) }).with_owner_rule(OwnerRule::OwnedBySigner).create()\n        }\n    }\n}\n",
+    },
+    "agent_kya_attestation": {
+        "operation": "verify",
+        "payload": {
+            "card_id": "kya_demo_card_000001",
+            "required_capabilities": ["a2a_escrow"],
+            "max_ttl_days": 90,
+        },
+    },
 }
 
 
@@ -363,6 +409,8 @@ def _strip_nested_schema_dialect(schema: dict[str, Any]) -> dict[str, Any]:
 
 def _load_authoritative_output_data_schemas() -> dict[str, dict[str, Any]]:
     from swarm.tools import (
+        AGENT_KYA_ATTESTATION_OUTPUT_SCHEMA,
+        AGENT_SPEND_POLICY_COSIGNER_OUTPUT_SCHEMA,
         AUDIT_RE_EXPOSURE_OUTPUT_SCHEMA,
         AUDIT_X402_OUTPUT_SCHEMA,
         BASE_ONCHAIN_OUTPUT_SCHEMA,
@@ -379,9 +427,11 @@ def _load_authoritative_output_data_schemas() -> dict[str, dict[str, Any]]:
         HAR_CLONE_SURFACE_AUDIT_OUTPUT_SCHEMA,
         HIPAA_PHI_SCRUBBER_SCHEMA,
         INJECT_CLONE_CANARIES_OUTPUT_SCHEMA,
+        OOTLE_TEMPLATE_PRIVACY_AUDITOR_OUTPUT_SCHEMA,
         PRIVATE_FINANCIAL_GUARDRAIL_SCHEMA,
         RECONCILE_OUTPUT_SCHEMA,
         SECRET_SCANNER_SCHEMA,
+        SELECTIVE_DISCLOSURE_AUDIT_PACK_OUTPUT_SCHEMA,
         SOLANA_ONCHAIN_OUTPUT_SCHEMA,
         TABLE_OUTPUT_SCHEMA,
         VALIDATE_OUTPUT_SCHEMA,
@@ -444,6 +494,10 @@ def _load_authoritative_output_data_schemas() -> dict[str, dict[str, Any]]:
         "inject_clone_canaries": _strip_nested_schema_dialect(INJECT_CLONE_CANARIES_OUTPUT_SCHEMA),
         "evaluate_agent_deliverable": _strip_nested_schema_dialect(EVALUATE_AGENT_DELIVERABLE_OUTPUT_SCHEMA),
         "verify_intent_mandate": _strip_nested_schema_dialect(VERIFY_INTENT_MANDATE_OUTPUT_SCHEMA),
+        "agent_spend_policy_cosigner": _strip_nested_schema_dialect(AGENT_SPEND_POLICY_COSIGNER_OUTPUT_SCHEMA),
+        "selective_disclosure_audit_pack": _strip_nested_schema_dialect(SELECTIVE_DISCLOSURE_AUDIT_PACK_OUTPUT_SCHEMA),
+        "ootle_template_privacy_auditor": _strip_nested_schema_dialect(OOTLE_TEMPLATE_PRIVACY_AUDITOR_OUTPUT_SCHEMA),
+        "agent_kya_attestation": _strip_nested_schema_dialect(AGENT_KYA_ATTESTATION_OUTPUT_SCHEMA),
     }
 
 
@@ -906,6 +960,62 @@ _CURATED_OUTPUT_EXAMPLES: dict[str, dict[str, Any]] = {
             "signature_ok": True,
         },
         "failure_reasons": [],
+        "receipt": {"receipt_scope": "off_chain_attestation_only_not_solidity_ecrecover"},
+    },
+    "agent_spend_policy_cosigner": {
+        "verdict": "APPROVE_COSIGN",
+        "billing_status": "billed",
+        "custody_notice": "Stateless non-custodial Policy Decision Point only.",
+        "canonicalization_version": "jcs-rfc8785-v1-strdec",
+        "attestation_hash_sha256": "0" * 64,
+        "attestation_hash_keccak256": "0x" + ("0" * 64),
+        "prompt_risk_score": 0,
+        "confidential_budget_status": "not_provided",
+        "checks_summary": {"total": 5, "passed": 5, "failed": 0},
+        "failure_reasons": [],
+        "evaluation_time": "2026-12-24T00:00:00Z",
+        "receipt": {"receipt_scope": "off_chain_attestation_only_not_solidity_ecrecover"},
+    },
+    "selective_disclosure_audit_pack": {
+        "verdict": "PACK_GENERATED",
+        "billing_status": "billed",
+        "compliance_disclaimer": "Deterministic cryptographic evidence bundle only.",
+        "canonicalization_version": "jcs-rfc8785-v1-strdec",
+        "view_key_zeroized": False,
+        "evidence_summary": {"verified_es256_receipts": 1, "disclosed_entries_count": 1, "redacted_out_count": 0},
+        "disclosed_entries": [],
+        "merkle_root_sha256": "0" * 64,
+        "attestation_hash_sha256": "0" * 64,
+        "attestation_hash_keccak256": "0x" + ("0" * 64),
+        "evaluation_time": "2026-12-24T00:00:00Z",
+        "receipt": {"receipt_scope": "off_chain_attestation_only_not_solidity_ecrecover"},
+    },
+    "ootle_template_privacy_auditor": {
+        "verdict": "PASS",
+        "grade": "A+",
+        "privacy_score": 100,
+        "billing_status": "billed",
+        "execution_mode": "static_analysis_only_zero_rce",
+        "canonicalization_version": "jcs-rfc8785-v1-strdec",
+        "template_sha256": "0" * 64,
+        "findings": [],
+        "wasm_summary": {"provided": False},
+        "attestation_hash_sha256": "0" * 64,
+        "attestation_hash_keccak256": "0x" + ("0" * 64),
+        "evaluation_time": "2026-12-24T00:00:00Z",
+        "receipt": {"receipt_scope": "off_chain_attestation_only_not_solidity_ecrecover"},
+    },
+    "agent_kya_attestation": {
+        "operation": "verify",
+        "verdict": "VALID",
+        "billing_status": "billed",
+        "regulatory_disclaimer": "Cryptographic attestation verification utility only.",
+        "canonicalization_version": "jcs-rfc8785-v1-strdec",
+        "card_id": "kya_demo_card_000001",
+        "verify_url": "https://mcpmultitool.com/verify?kya_card=kya_demo_card_000001",
+        "attestation_hash_sha256": "0" * 64,
+        "attestation_hash_keccak256": "0x" + ("0" * 64),
+        "evaluation_time": "2026-12-24T00:00:00Z",
         "receipt": {"receipt_scope": "off_chain_attestation_only_not_solidity_ecrecover"},
     },
 }
@@ -2086,6 +2196,141 @@ def build_full_pricing_registry() -> ToolPricingRegistry:
             active=True,
             category="a2a-trust-oracle",
             tags=("ap2", "intent-mandate", "a2a", "policy", "guardrail", "ed25519", "es256"),
+        )
+    )
+
+    registry.register(
+        ToolPricingSpec(
+            tool_name="agent_spend_policy_cosigner",
+            price_atomic_usdc=int(os.getenv("X402_AGENT_SPEND_COSIGNER_PRICE_ATOMIC_USDC", "50000")),
+            description=(
+                "Stateless non-custodial spend firewall and policy co-signer oracle returning "
+                "APPROVE_COSIGN or DENY across single-tx caps, rolling-window velocity limits, "
+                "merchant allow/blocklists, prompt-injection drain heuristics, and optional "
+                "Tari Ootle Bulletproofs+/Pedersen confidential-budget commitments."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "policy": {"type": "object", "description": "Spend policy (max_single_tx, optional max_window_spend, window_seconds, allowed_chains, allowed_tokens, allowed_merchant_domains, blocked_merchant_domains, max_prompt_risk_score, require_confidential_budget_proof)."},
+                    "proposed_spend": {"type": "object", "description": "Proposed spend action (amount, merchant_domain/payee, chain_id, token_address, optional memo/prompt_context)."},
+                    "recent_spend_history": {"type": "array", "description": "Optional prior spend records within window_seconds for stateless velocity checks."},
+                    "confidential_budget_proof": {"type": "object", "description": "Optional Tari Ootle Pedersen/Bulletproofs+ confidential-budget commitment proving balance >= spend without revealing balance."},
+                    "evaluation_time": {"type": "string", "description": "Optional ISO-8601 UTC timestamp for deterministic replay."},
+                },
+                "required": ["policy", "proposed_spend"],
+                "additionalProperties": False,
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="a2a-confidential-compliance",
+            tags=("policy-cosigner", "anti-drain", "ap2", "ootle", "ed25519"),
+        )
+    )
+
+    registry.register(
+        ToolPricingSpec(
+            tool_name="selective_disclosure_audit_pack",
+            price_atomic_usdc=int(os.getenv("X402_SELECTIVE_DISCLOSURE_AUDIT_PACK_PRICE_ATOMIC_USDC", "2000000")),
+            description=(
+                "RAM-only compliance and tax evidence pack generator verifying ES256 audit receipts, "
+                "Base/Solana/x402 settlement logs, and optional read-only Tari Ootle View Keys "
+                "(zeroized in RAM immediately) with configurable redaction filters and dual ES256 + Ed25519 attestation."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "receipts": {"type": "array", "description": "Optional list of compact ES256 JWS audit receipts or tool receipt objects."},
+                    "ledger_events": {"type": "array", "description": "Optional list of Base/Solana/x402/Stripe settlement records."},
+                    "disclosure_policy": {"type": "object", "description": "Optional redaction and filter policy (auditor_label, start_utc, end_utc, allowed_tools, allowed_vendors, redact_counterparties, redact_exact_amounts, min_amount_usd)."},
+                    "ootle_view_key_hex": {"type": "string", "description": "Optional 64-hex read-only Tari Ootle view key processed strictly in RAM and zeroized immediately."},
+                    "ootle_confidential_outputs": {"type": "array", "description": "Optional Tari Ootle stealth outputs to reconcile against ootle_view_key_hex in RAM."},
+                    "evaluation_time": {"type": "string", "description": "Optional ISO-8601 UTC timestamp."},
+                },
+                "additionalProperties": False,
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="a2a-confidential-compliance",
+            tags=("selective-disclosure", "audit-pack", "eu-ai-act", "ootle-view-key", "es256"),
+        )
+    )
+
+    registry.register(
+        ToolPricingSpec(
+            tool_name="ootle_template_privacy_auditor",
+            price_atomic_usdc=int(os.getenv("X402_OOTLE_TEMPLATE_AUDITOR_PRICE_ATOMIC_USDC", "250000")),
+            description=(
+                "Static-first Tari Ootle Rust template & WASM binary privacy/security linter "
+                "(zero untrusted cargo build execution on host): detects public-log secret leaks, "
+                "missing Bulletproofs+ range checks, AccessRule::AllowAll admin flaws, forbidden WASM host imports, "
+                "and unstripped debug sections with a signed ES256 + Ed25519 receipt."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "rust_source": {"type": "string", "description": "Optional Tari Ootle Rust template source code (<= 256 KB)."},
+                    "wasm_base64": {"type": "string", "description": "Optional base64-encoded compiled wasm32-unknown-unknown binary (<= 512 KB)."},
+                    "template_name": {"type": "string", "description": "Optional human-readable template identifier."},
+                    "evaluation_time": {"type": "string", "description": "Optional ISO-8601 UTC timestamp."},
+                },
+                "additionalProperties": False,
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="a2a-confidential-compliance",
+            tags=("tari-ootle", "wasm-audit", "privacy-linter", "devsecops", "ed25519"),
+        )
+    )
+
+    registry.register(
+        ToolPricingSpec(
+            tool_name="agent_kya_attestation",
+            price_atomic_usdc=int(os.getenv("X402_AGENT_KYA_ATTESTATION_PRICE_ATOMIC_USDC", "100000")),
+            description=(
+                "Accountable, revocable, zero-PII selective-disclosure Know-Your-Agent (KYA) "
+                "Trust Card issuer & verifier (issue_card, verify, revoke) using caller-supplied "
+                "signed proofs (DNS-TXT, EAS UID, Ed25519, Sigstore, SOC2 hash, or Tari Ootle commitment) "
+                "anchored by hash commitment at /verify."
+            ),
+            input_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "operation": {"type": "string", "enum": ["issue_card", "verify", "revoke"], "description": "Operation: issue_card, verify, or revoke."},
+                    "payload": {"type": "object", "description": "Operation payload (zero raw PII; hash commitments & signed proofs only)."},
+                    "evaluation_time": {"type": "string", "description": "Optional ISO-8601 UTC timestamp."},
+                },
+                "required": ["operation", "payload"],
+                "additionalProperties": False,
+            },
+            output_schema={
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {"verified": {"type": "boolean"}, "data": {"type": "object"}},
+                "required": ["verified", "data"],
+            },
+            active=True,
+            category="a2a-confidential-compliance",
+            tags=("kya", "attestation", "revocable", "selective-disclosure", "ootle"),
         )
     )
 

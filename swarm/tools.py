@@ -2207,6 +2207,17 @@ from swarm.tools_trust_oracle import (  # noqa: E402, F41
     run_verify_intent_mandate,
     verify_trust_oracle_ed25519_receipt,
 )
+from swarm.tools_confidential_a2a import (  # noqa: E402, F41
+    AGENT_KYA_ATTESTATION_OUTPUT_SCHEMA,
+    AGENT_SPEND_POLICY_COSIGNER_OUTPUT_SCHEMA,
+    CONFIDENTIAL_A2A_TOOL_NAMES,
+    OOTLE_TEMPLATE_PRIVACY_AUDITOR_OUTPUT_SCHEMA,
+    SELECTIVE_DISCLOSURE_AUDIT_PACK_OUTPUT_SCHEMA,
+    run_agent_kya_attestation,
+    run_agent_spend_policy_cosigner,
+    run_ootle_template_privacy_auditor,
+    run_selective_disclosure_audit_pack,
+)
 
 
 

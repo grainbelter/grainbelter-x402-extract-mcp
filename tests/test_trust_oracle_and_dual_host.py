@@ -383,7 +383,7 @@ async def test_dual_host_storefronts_verify_portal_registry_and_host_allowlist(t
         assert "25,000 credits/mo" in r_mcp.text
         assert "125,000 credits/mo" in r_mcp.text
         assert 'id="sub-claim-banner"' in r_mcp.text
-        assert '<script src="/mcpmultitool.js?v=2.4.2" defer></script>' in r_mcp.text
+        assert '<script src="/mcpmultitool.js?v=2.5.0" defer></script>' in r_mcp.text
         assert "<script>" not in r_mcp.text
 
         # 2. ai-agentz.com stays byte-stable with original Privacy Cleanroom storefront

@@ -62,7 +62,11 @@ from swarm.tools import (
     run_compress_fact_preserving,
     run_crypto_market_brief,
     run_diff_structured_json,
+    run_agent_kya_attestation,
+    run_agent_spend_policy_cosigner,
     run_evaluate_agent_deliverable,
+    run_ootle_template_privacy_auditor,
+    run_selective_disclosure_audit_pack,
     run_extract_table_json,
     run_firewall_payload,
     run_reconcile_consensus_records,
@@ -597,6 +601,50 @@ class A2ABroker:
                 intent_mandate=arguments.get("intent_mandate"),
                 proposed_action=arguments.get("proposed_action"),
                 verify_signature=bool(arguments.get("verify_signature", True)),
+                evaluation_time=arguments.get("evaluation_time"),
+                es256_signing_bundle=getattr(self, "audit_signing_bundle", None),
+            )
+
+        if tool_name == "agent_spend_policy_cosigner":
+            return await asyncio.to_thread(
+                run_agent_spend_policy_cosigner,
+                policy=arguments.get("policy"),
+                proposed_spend=arguments.get("proposed_spend"),
+                recent_spend_history=arguments.get("recent_spend_history"),
+                confidential_budget_proof=arguments.get("confidential_budget_proof"),
+                evaluation_time=arguments.get("evaluation_time"),
+                es256_signing_bundle=getattr(self, "audit_signing_bundle", None),
+            )
+
+        if tool_name == "selective_disclosure_audit_pack":
+            return await asyncio.to_thread(
+                run_selective_disclosure_audit_pack,
+                receipts=arguments.get("receipts"),
+                ledger_events=arguments.get("ledger_events"),
+                disclosure_policy=arguments.get("disclosure_policy"),
+                ootle_view_key_hex=arguments.get("ootle_view_key_hex"),
+                ootle_confidential_outputs=arguments.get("ootle_confidential_outputs"),
+                evaluation_time=arguments.get("evaluation_time"),
+                es256_signing_bundle=getattr(self, "audit_signing_bundle", None),
+            )
+
+        if tool_name == "ootle_template_privacy_auditor":
+            return await asyncio.to_thread(
+                run_ootle_template_privacy_auditor,
+                rust_source=arguments.get("rust_source"),
+                wasm_base64=arguments.get("wasm_base64"),
+                template_name=arguments.get("template_name"),
+                evaluation_time=arguments.get("evaluation_time"),
+                es256_signing_bundle=getattr(self, "audit_signing_bundle", None),
+            )
+
+        if tool_name == "agent_kya_attestation":
+            return await asyncio.to_thread(
+                run_agent_kya_attestation,
+                operation=str(arguments.get("operation", "")),
+                payload=arguments.get("payload"),
+                ledger=self.ledger,
+                public_base_url=str(getattr(self, "public_base_url", "https://mcpmultitool.com") or "https://mcpmultitool.com"),
                 evaluation_time=arguments.get("evaluation_time"),
                 es256_signing_bundle=getattr(self, "audit_signing_bundle", None),
             )

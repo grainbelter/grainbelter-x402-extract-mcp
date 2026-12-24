@@ -1,65 +1,66 @@
-# Tari Ootle RFS Grant Proposal: `ootle_stealth` Private x402 AI Micro-Service Settlement & Stealth Referral Rail
+# Tari Ootle RFS Grant Proposal: Compliant Confidential A2A Commerce Stack (`mcpmultitool.com` · `v2.5.0`)
 
-**Project:** `x402-extract-mcp` (`https://ai-agentz.com`)  
-**Repository:** `https://github.com/grainbelter/grainbelter-x402-extract-mcp`  
-**Target Forum:** `community.tari.com` (Tari Ootle Request-for-Submissions / Ecosystem Grants)  
-**Date:** December 21, 2026
+**Project:** `mcpmultitool.com` & `ai-agentz.com` (`grainbelter-x402-extract-mcp`, MIT Open-Source)  
+**Repository:** https://github.com/grainbelter/grainbelter-x402-extract-mcp  
+**Official MCP Registry:** `com.mcpmultitool/mcp@2.5.0` · `com.ai-agentz/x402-extract-mcp@2.5.0`  
+**Target Forum:** `community.tari.com` (Tari Ootle Request-for-Submissions / Ecosystem Grants & Build Contests)  
+**Date:** December 24, 2026
 
 ---
 
 ## 1. Executive Summary
 
-Autonomous AI agents paying per-API-call over **x402 v2** currently leak their entire operational graph on public blockchains (Base EVM & Solana SPL): wallet balances, tool usage cadence, counterparty relationships, and referral trees are publicly linkable on-chain.
+Autonomous AI agents settling over public chains (138M+ x402 payments in 2026 across Base & Solana) face an enterprise adoption wall: public ledgers expose vendor relationships, treasury balances, negotiated pricing, and regulated healthcare/legal workflows. Conversely, enterprises and regulators reject unaccountable anonymous payment rails.
 
-**`x402-extract-mcp`** is already a live, revenue-generating production x402 v2 micro-service swarm on `https://ai-agentz.com` (**19 active verified tools** across **REST**, **Stateless MCP**, and **A2A v1.0**, indexed in **Coinbase CDP Bazaar** and **PayAI Bazaar**, settling on **Base Mainnet** + **Solana Mainnet** with **Zero-Debit-on-Failure**, **ES256 + RFC 8785 Audit Receipts**, **RFC 9474/9578 Blind-x402 privacy tokens**, and **X25519 + XChaCha20-Poly1305 end-to-end encrypted cleanroom payloads**).
+**Tari Ootle (Tari L2)** is uniquely positioned to solve this through **Compliant Confidentiality**—combining Rust/WASM smart-contract Templates (`TariVM`), Pedersen commitments + aggregated **Bulletproofs+** range proofs, confidential outputs, and read-only **View Keys** for selective auditability.
 
-We propose integrating **Tari Ootle Stealth UTXO settlement (`ootle_stealth`)** and **Stealth 10% referral payouts** directly into our production x402 v2 server and open-source Python/TypeScript client SDK — creating the first production-grade **confidential L2 AI-to-AI micro-payment rail** on Tari Ootle.
+**`mcpmultitool.com` (`v2.5.0`, 32 live stateless MCP + REST tools)** already ships a production, non-custodial **4-Tool Compliant Confidential A2A Stack** serving paying B2B teams (Stripe monthly API keys) and autonomous agents (Base/Solana x402 + Blind-x402) today—bringing immediate commercial agent demand *to* Tari Ootle rather than waiting for L2 liquidity:
+
+> **WHO (`#32`) → MAY IT SPEND (`#29`) → AUDIT IT (`#30`) → BUILD IT SAFELY (`#31`)**
 
 ---
 
 ## 2. What Is Already Built & Verified Live (Zero Vaporware)
 
-| Production Layer | Status on `https://ai-agentz.com` | Verification |
+| Production Tool / Surface | Live Endpoint (`https://mcpmultitool.com`) | Role in Compliant Confidential A2A Stack |
 |---|---|---|
-| **Multi-Rail x402 v2 Engine** | **LIVE** (Base `eip155:8453` + Solana `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`) | `GET /health`, `POST /api/v1/*` |
-| **19 Active Verified Tools** (incl. Zero-Retention Cleanroom PII Firewall & Financial Guardrail) | **LIVE** (REST + MCP + A2A) | `184+` automated tests passing |
-| **Blind-x402 (`RFC 9474 / RFC 9578`)** | **LIVE** (`$1/$5/$25` buckets → uniform `$0.025` `bx402_v1_rsa_` tokens) | `GET /.well-known/blind-x402.json` |
-| **End-to-End Encrypted Cleanroom** | **LIVE** (`X25519-HKDF-SHA256-XChaCha20Poly1305`, `$0.015` floor, optional `reply_pub`) | `server/encrypted_payload.py` |
-| **ES256 + RFC 8785 Audit Receipts** | **LIVE** (`X-Swarm-Audit-Receipt`, offline verifiable via Agent Card JWKS) | `GET /.well-known/agent-card.json` |
-| **`ootle_stealth` Adapter & Stealth Referral Ledger** | **IMPLEMENTED & BENCHMARKED** (`server/tari_stealth.py`, `stealth_referrals` WAL table) | `scripts/benchmark_tari_stealth.py` |
+| **Tool `#32` `agent_kya_attestation`** (`$0.10` / `10 cr`) | `POST /api/v1/agent_kya_attestation` + `GET /api/v1/kya/{card_id}` | Accountable, revocable, expiring (<=90d), zero-PII selective-disclosure **Agent Trust Card** (`issue_card`, `verify`, `revoke`) supporting Bring-Your-Own signed proofs (`Ed25519`, DNS-TXT, EAS UID, Sigstore, SOC2 hash, and **`ootle_credential_commitment`**). Neutralizes institutional concern over unverified counterparties. |
+| **Tool `#29` `agent_spend_policy_cosigner`** (`$0.05` / `5 cr`) | `POST /api/v1/agent_spend_policy_cosigner` | Stateless, **non-custodial** Policy Decision Point & co-signer oracle enforcing single-tx caps, rolling-window velocity limits, merchant allowlists, prompt-injection drain heuristics, and **optional Tari Ootle Bulletproofs+/Pedersen confidential-budget assertions** (`balance >= spend` without exposing balance). |
+| **Tool `#30` `selective_disclosure_audit_pack`** (`$2.00` / `200 cr`) | `POST /api/v1/selective_disclosure_audit_pack` | RAM-only compliance & tax evidence pack generator verifying ES256 audit receipts, Base/Solana/x402 logs, and **optional read-only Tari Ootle View Keys** (strictly zeroized in RAM in `finally:`) with configurable redaction filters and tamper-evident ES256 + Ed25519 receipts. |
+| **Tool `#31` `ootle_template_privacy_auditor`** (`$0.25` / `25 cr`) | `POST /api/v1/ootle_template_privacy_auditor` | **Static-first** Tari Ootle Rust template & pure-Python WASM binary privacy/security linter (zero untrusted `cargo build` execution on host): catches public-log secret leaks (`OOTLE-PRIV-001`), missing `ConfidentialWithdrawProof` checks (`OOTLE-PRIV-002`), `AccessRule::AllowAll` flaws, forbidden WASI imports, and unstripped WASM debug sections. |
+| **Static `/verify` Receipt Portal & JWKS** | `GET /verify` · `GET /.well-known/receipt-jwks.json` | Zero-CDN, CSP-hardened client-side ES256 + pure-JS RFC 8032 Ed25519 verifier for every receipt emitted across all 32 tools. |
+| **Benchmarked Ootle Stealth Adapter** | `server/tari_stealth.py` (`scripts/benchmark_tari_stealth.py`) | `0.070 ms` p50 local X25519 view-tag + Pedersen commitment verification (**7,650× faster** than 1.5s SLA). |
 
-### Empirical Phase C Benchmark Results (`250` iterations, single-core Linux VM)
-- **Tari Stealth UTXO local view-tag + Pedersen commitment + script-signature verify:**
-  - `p50 = 0.070 ms` | `p95 = 0.137 ms` | `p99 = 0.196 ms` (**7,650x faster** than the `1,500 ms` SLA budget)
-- **`X25519-HKDF-SHA256-XChaCha20Poly1305` request seal + in-RAM open:**
-  - `p50 = 0.688 ms` | `p95 = 0.821 ms` | `p99 = 1.070 ms`
-- **SQLite WAL Durable (`synchronous=FULL`) Nullifier Check + Atomic Burn:**
-  - `p50 = 15.35 ms` (`< 1 ms` with WAL `synchronous=NORMAL`)
+### Compliance & Risk Posture (Built for Institutional & Foundation Review)
+- **Strictly Non-Custodial & Non-MSB:** Zero fund custody, zero unilateral signing/sweep keys, zero payment mixing, zero traffic-analysis-evasion batching.
+- **Accountable Confidentiality:** Every KYA Trust Card mandates a verifiable issuer key, finite TTL (<=90d), explicit capability scope, and instant revocation.
+- **Zero-Retention RAM Hygiene:** View Keys in Tool `#30` are overwritten with zeroes in memory immediately after execution and never touch disk, logs, or responses.
 
 ---
 
 ## 3. Proposed Grant Milestones & Deliverables
 
-### Milestone 1 — Live `tari_swarm_daemon` Stealth Settlement Bridge (Weeks 1–3)
-- Stand up a dedicated `tari_swarm_daemon` node (Tari Ootle testnet → mainnet) beside `x402-extract-mcp.service` with JSON-RPC `verify_stealth_utxo` and `claim_stealth_utxo` wired to [`server/tari_stealth.py`](../server/tari_stealth.py).
-- Enable `"scheme": "ootle_stealth"` inside `PAYMENT-REQUIRED` `accepts[]` alongside Base and Solana, preserving strict **Zero-Debit-on-Failure** (stealth claim executes strictly after Draft 2020-12 `PASS`).
-- Publish end-to-end latency & throughput report confirming `< 1.5s` p99 settlement verification against live Tari Ootle validator nodes.
+### Milestone 1 — Live Tari Ootle Esmeralda Testnet → Mainnet `tari_ootle_walletd` Bridge (Weeks 1–3)
+- Attach a dedicated, cgroup-isolated `tari_ootle_walletd` / `tari_swarm_daemon` node alongside `x402-extract-mcp.service` on our production VPS (`135.126.199.74`).
+- Wire live on-chain verification for `ootle_credential_commitment` (Tool `#32`), Bulletproofs+ `ConfidentialOutputStatement` proofs (Tool `#29`), and live Esmeralda/mainnet View-Key output scanning (Tool `#30`).
+- Publish verifiable latency & correctness benchmarks (`< 1.5s` p99 end-to-end).
 
-### Milestone 2 — Confidential 10% Stealth Referral Payout Sweeper (Weeks 4–5)
-- Extend `finance/treasury_sweep.py` to batch-settle accrued `stealth_referrals` (`X-X402-Referrer-Stealth`) via Tari Ootle one-time stealth outputs — enabling autonomous agent routers and MCP directories to earn 10% USDC/tXTR-equivalent rebates with zero public on-chain referral graph leakage.
-- Emit offline-verifiable `X-Swarm-Audit-Receipt` (`payment_scheme: "ootle_stealth"`, `zero_retention: true`) on every stealth-settled cleanroom call.
+### Milestone 2 — Open-Source Tari Ootle Reference Templates & CI GitHub Action (Weeks 4–5)
+- Ship two MIT-licensed reference Tari Ootle Rust templates audited to **Grade A+ (100/100)** by Tool `#31`:
+  1. `ConfidentialPolicyVault` (2-of-2 / policy-gated agent spend vault verified by Tool `#29` co-sign attestations).
+  2. `RevocableAgentBadge` (expiring, revocable organizational KYA commitment anchor for Tool `#32`).
+- Publish a drop-in **10-line GitHub Action** running `ootle_template_privacy_auditor` (`#31`) on every Tari Ootle template PR to eliminate privacy regressions across the ecosystem.
 
-### Milestone 3 — Open-Source Reference SDK & Public Demo (Week 6)
-- Release MIT-licensed Python & TypeScript reference clients demonstrating:
-  1. Discovering `/.well-known/blind-x402.json` + `ootle_stealth` parameters,
-  2. Sealing a sensitive payload with `XChaCha20-Poly1305` + ephemeral `reply_pub`,
-  3. Paying with a Tari Ootle stealth output, and
-  4. Verifying the returned `X-Swarm-Audit-Receipt` offline.
-- Publish full developer guide and live interactive demo at `https://ai-agentz.com`.
+### Milestone 3 — End-to-End Developer Guide, SDKs & Public Verification Demo (Week 6)
+- Release MIT Python (`ai-agentz-cleanroom`) & TypeScript (`@ai-agentz/cleanroom`) examples showing the full 4-step loop:
+  1. Verify counterparty KYA Trust Card (`#32`)
+  2. Policy co-sign confidential spend (`#29`)
+  3. Generate RAM-only View-Key selective-disclosure audit pack (`#30`)
+  4. Verify receipts offline at `https://mcpmultitool.com/verify`
 
 ---
 
 ## 4. Why This Matters for Tari Ootle
-1. **Immediate Real-World Agentic Demand:** Plugs Tari Ootle directly into Coinbase CDP Bazaar, PayAI Bazaar, Glama, and MCP/A2A agent frameworks via an already-live 19-tool production host.
-2. **True End-to-End Privacy:** Combines Tari's confidential Stealth UTXOs (payment privacy) with `XChaCha20-Poly1305` encrypted cleanroom envelopes (payload privacy) and ES256 Audit Receipts (verifiable compliance without data retention).
-3. **100% Open-Source (MIT):** Every middleware, verifier, and client reference ships under MIT for any x402 seller to adopt Tari Ootle in minutes.
+1. **Solves the #1 Institutional Objection:** Proves Tari Ootle delivers **Compliant Confidentiality** (selective disclosure + accountable KYA + policy co-signing), making Ootle usable by regulated AI agencies, fintechs, and enterprises.
+2. **Eliminates Ootle Developer Friction:** Tool `#31` gives every AI coding agent and Rust builder instant zero-install MCP/CI privacy auditing for Ootle templates.
+3. **Live Distribution From Day 1:** Already published on the Official MCP Registry (`com.mcpmultitool/mcp`), Glama, Coinbase CDP Bazaar, and PayAI Bazaar with MIT open-source code.
