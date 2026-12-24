@@ -719,7 +719,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
   </div>
 </footer>
 
-<script src="/mcpmultitool.js" defer></script>
+<script src="/mcpmultitool.js?v=2.4.1" defer></script>
 </body>
 </html>
 """

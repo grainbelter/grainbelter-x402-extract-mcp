@@ -588,7 +588,7 @@ pre{{margin:0;font-family:var(--font-mono);font-size:12px;line-height:1.55;white
   </div>
 </main>
 
-<script src="/verify.js" defer></script>
+<script src="/verify.js?v=2.4.1" defer></script>
 </body>
 </html>
 """

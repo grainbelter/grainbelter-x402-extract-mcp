@@ -379,7 +379,7 @@ async def test_dual_host_storefronts_verify_portal_registry_and_host_allowlist(t
         assert "The deterministic trust, verification &amp; compliance layer for autonomous agents." in r_mcp.text
         assert "evaluate_agent_deliverable" in r_mcp.text
         assert "verify_intent_mandate" in r_mcp.text
-        assert '<script src="/mcpmultitool.js" defer></script>' in r_mcp.text
+        assert '<script src="/mcpmultitool.js?v=2.4.1" defer></script>' in r_mcp.text
         assert "<script>" not in r_mcp.text
 
         # 2. ai-agentz.com stays byte-stable with original Privacy Cleanroom storefront
@@ -391,7 +391,7 @@ async def test_dual_host_storefronts_verify_portal_registry_and_host_allowlist(t
         # 3. /verify static CSP-safe portal + /verify.js + /mcpmultitool.js
         r_ver = await client.get("/verify", headers={"Host": "mcpmultitool.com"})
         assert r_ver.status_code == 200
-        assert '<script src="/verify.js" defer></script>' in r_ver.text
+        assert '<script src="/verify.js?v=2.4.1" defer></script>' in r_ver.text
         assert "<script>" not in r_ver.text
         assert "innerHTML" not in r_ver.text
 
