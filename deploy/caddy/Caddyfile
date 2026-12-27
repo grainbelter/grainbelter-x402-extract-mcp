@@ -14,6 +14,7 @@
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), interest-cohort=()"
 		-Server
 		-X-Powered-By
 	}
@@ -130,6 +131,10 @@
 	}
 
 	handle /.well-known/x402-trust.txt {
+		reverse_proxy 127.0.0.1:{$PORT:8000}
+	}
+
+	handle /.well-known/security.txt {
 		reverse_proxy 127.0.0.1:{$PORT:8000}
 	}
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import hashlib
 import ipaddress
 import json
@@ -18,6 +19,15 @@ import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
+
+_REQUEST_PUBLIC_BASE_URL: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "x402_request_public_base_url",
+    default=None,
+)
+_ALLOWLISTED_MIRROR_HOSTS: dict[str, str] = {
+    "mcpmultitool.com": "https://mcpmultitool.com",
+    "www.mcpmultitool.com": "https://mcpmultitool.com",
+}
 
 import anyio
 import httpx
@@ -2914,19 +2924,20 @@ class X402PaymentMiddleware:
         include_http_bazaar = is_first_party and effective_path.startswith("/api/v1/")
         if include_http_bazaar:
             effective_path = f"/api/v1/{spec.tool_name}"
+        effective_base = (_REQUEST_PUBLIC_BASE_URL.get() or self.config.public_base_url).rstrip("/")
         extensions: dict[str, Any] = {}
         if include_mcp_bazaar:
             extensions["bazaar"] = spec.bazaar_extension(
-                public_base_url=self.config.public_base_url
+                public_base_url=effective_base
             )
         elif include_http_bazaar:
             extensions["bazaar"] = spec.bazaar_http_extension(
-                public_base_url=self.config.public_base_url
+                public_base_url=effective_base
             )
         if brokerage_context is not None:
             extensions["a2aBrokerage"] = dict(brokerage_context)
         if is_first_party:
-            base = self.config.public_base_url.rstrip("/")
+            base = effective_base
             credit_cost = max(1, math.ceil(spec.price_atomic_usdc / 10_000))
             access_ext: dict[str, Any] = {
                 "monthlyApiKey": {
@@ -2935,7 +2946,7 @@ class X402PaymentMiddleware:
                     "creditsPerCall": credit_cost,
                     "plansUrl": f"{base}/api/v1/billing/plans",
                     "subscribeUrl": f"{base}/api/v1/billing/subscribe",
-                    "plansUsdMonthly": [19, 79],
+                    "plansUsdMonthly": [19, 79, 349],
                 },
                 "auditReceiptHeader": "X-Swarm-Audit-Receipt",
             }
@@ -2967,7 +2978,7 @@ class X402PaymentMiddleware:
             "x402Version": 2,
             "error": error,
             "resource": spec.resource_descriptor(
-                public_base_url=self.config.public_base_url,
+                public_base_url=effective_base,
                 mcp_path=effective_path,
             ),
             "accepts": self._build_accepted_requirements(spec),
@@ -3552,11 +3563,32 @@ class X402PaymentMiddleware:
 
         return None, False, False, None
 
+    @staticmethod
+    def _resolve_request_public_base(scope: Scope) -> str | None:
+        xfh = ""
+        host = ""
+        for k, v in scope.get("headers", []):
+            kl = k.lower()
+            if kl == b"x-forwarded-host" and not xfh:
+                xfh = v.decode("latin-1").strip()
+            elif kl == b"host" and not host:
+                host = v.decode("latin-1").strip()
+        raw_host = (xfh or host).split(",")[0].strip().lower()
+        if ":" in raw_host:
+            raw_host = raw_host.split(":", 1)[0]
+        return _ALLOWLISTED_MIRROR_HOSTS.get(raw_host)
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        token = _REQUEST_PUBLIC_BASE_URL.set(self._resolve_request_public_base(scope))
+        try:
+            await self._handle_http_request(scope, receive, send)
+        finally:
+            _REQUEST_PUBLIC_BASE_URL.reset(token)
 
+    async def _handle_http_request(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
         mcp_slash = self.config.mcp_path.rstrip("/") + "/"
         if path == mcp_slash:
@@ -3774,7 +3806,7 @@ class X402PaymentMiddleware:
                         "protocolVersion": "2025-11-25",
                         "serverInfo": {
                             "name": "x402-extract-mcp",
-                            "version": "2.3.2",
+                            "version": "2.5.1",
                         },
                         "capabilities": {"tools": {"listChanged": False}},
                         "tools": [

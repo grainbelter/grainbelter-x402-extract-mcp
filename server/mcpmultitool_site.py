@@ -364,6 +364,14 @@ MCPMULTITOOL_JS = r"""(function () {
     wireCopyButtons();
     wireTabs();
     wireClaimFlow();
+    document.querySelectorAll("details.all-tools").forEach(function (det) {
+      var pill = det.querySelector("[data-dir-toggle]");
+      if (pill) {
+        det.addEventListener("toggle", function () {
+          pill.textContent = det.open ? "Collapse Directory" : "Expand Directory";
+        });
+      }
+    });
     refreshPosture();
     runProbe("jwks");
   });
@@ -474,6 +482,9 @@ def render_mcpmultitool_landing_html(
 <meta property="og:url" content="{base_esc}/">
 <meta property="og:title" content="mcpmultitool.com — Deterministic Trust, Verification &amp; Compliance Layer for AI Agents">
 <meta property="og:description" content="ERC-8183 Escrow Evaluator, Google AP2 Intent Mandate Verifier, Zero-Retention Privacy Cleanroom &amp; Anti-RE Shield over Streamable HTTP MCP, REST, and Stripe/x402 billing.">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="mcpmultitool.com — Deterministic Trust, Verification &amp; Compliance Layer for AI Agents">
+<meta name="twitter:description" content="ERC-8183 Escrow Evaluator, Google AP2 Intent Mandate Verifier, Zero-Retention Privacy Cleanroom &amp; Anti-RE Shield over Streamable HTTP MCP, REST, and Stripe/x402 billing.">
 <style>
 :root {{
   --canvas:#f8f8f5;--surface:#ffffff;--surface-alt:#f2f2ee;--ink:#0b101b;--ink-2:#334155;--muted:#64748b;
@@ -495,19 +506,27 @@ a:hover{{color:var(--ink)}}
 code,pre{{font-family:var(--font-mono)}}
 .topbar{{position:sticky;top:0;z-index:50;background:rgba(248,248,245,0.9);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}}
 .topbar-in{{max-width:1180px;margin:0 auto;padding:0 24px;height:64px;display:flex;align-items:center;justify-content:space-between;gap:16px}}
-.brand{{display:flex;align-items:center;gap:10px;color:var(--ink);font-weight:750;font-size:16px;letter-spacing:-0.03em;white-space:nowrap}}
-.brand-ver{{font-family:var(--font-mono);font-size:11px;font-weight:600;color:var(--muted);background:var(--surface-alt);border:1px solid var(--line);padding:2px 7px;border-radius:6px}}
+.brand{{display:flex;align-items:center;gap:10px;color:var(--ink);font-weight:750;font-size:16px;letter-spacing:-0.03em;white-space:nowrap;min-width:0}}
+.brand-ver{{font-family:var(--font-mono);font-size:11px;font-weight:600;color:var(--muted);background:var(--surface-alt);border:1px solid var(--line);padding:2px 7px;border-radius:6px;white-space:nowrap}}
 .nav-links{{display:flex;align-items:center;gap:20px;font-size:14px;font-weight:500}}
-.nav-links a{{color:var(--ink-2)}}
+.nav-links a{{color:var(--ink-2);white-space:nowrap}}
 .nav-links a:hover{{color:var(--ink)}}
-.nav-cta{{display:flex;align-items:center;gap:10px}}
-.btn-ghost{{display:inline-flex;align-items:center;padding:8px 13px;border-radius:9px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);font-size:13px;font-weight:600}}
-.btn-primary,.btn-emerald{{display:inline-flex;align-items:center;justify-content:center;padding:10px 16px;border-radius:9px;border:1px solid transparent;font-size:13.5px;font-weight:600;cursor:pointer;font-family:var(--font-sans)}}
+.nav-cta{{display:flex;align-items:center;gap:10px;flex-shrink:0}}
+.btn-ghost{{display:inline-flex;align-items:center;padding:8px 13px;border-radius:9px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);font-size:13px;font-weight:600;white-space:nowrap}}
+.btn-primary,.btn-emerald{{display:inline-flex;align-items:center;justify-content:center;padding:10px 16px;border-radius:9px;border:1px solid transparent;font-size:13.5px;font-weight:600;cursor:pointer;font-family:var(--font-sans);white-space:nowrap}}
 .btn-primary{{background:var(--ink);color:#fff}}
 .btn-primary:hover{{background:#1e293b;color:#fff}}
 .btn-emerald{{background:var(--emerald);color:#fff}}
 .btn-emerald:hover{{background:#065f46;color:#fff}}
 @media(max-width:920px){{.nav-links{{display:none}}}}
+@media(max-width:640px){{
+  .topbar-in,.wrap{{padding-left:16px;padding-right:16px}}
+  .topbar-in{{gap:10px}}
+  .brand{{font-size:14.5px;gap:7px}}
+  .brand-ver{{font-size:10px;padding:2px 6px}}
+  .nav-cta .btn-ghost{{display:none}}
+  .nav-cta .btn-primary{{padding:8px 12px;font-size:12.5px}}
+}}
 .wrap{{max-width:1180px;margin:0 auto;padding:0 24px}}
 .hero{{padding:58px 0 46px;border-bottom:1px solid var(--line)}}
 .hero-grid{{display:grid;grid-template-columns:1.15fr 0.85fr;gap:36px;align-items:center}}
@@ -520,7 +539,7 @@ h1{{margin:12px 0 16px;font-size:clamp(34px,4.5vw,52px);line-height:1.06;letter-
 .spec-card{{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:22px;box-shadow:var(--shadow-md)}}
 .spec-head{{display:flex;align-items:center;justify-content:space-between;padding-bottom:12px;border-bottom:1px solid var(--line);margin-bottom:6px}}
 .spec-title{{font-family:var(--font-mono);font-size:11.5px;font-weight:700;letter-spacing:0.08em;color:var(--muted);text-transform:uppercase}}
-.live-pill{{font-family:var(--font-mono);font-size:11px;font-weight:700;color:var(--emerald);background:var(--emerald-bg);border:1px solid var(--emerald-line);padding:3px 9px;border-radius:999px}}
+.live-pill{{font-family:var(--font-mono);font-size:11px;font-weight:700;color:var(--emerald);background:var(--emerald-bg);border:1px solid var(--emerald-line);padding:3px 9px;border-radius:999px;white-space:nowrap}}
 .spec-row{{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--line);font-size:13px}}
 .spec-row:last-child{{border-bottom:none;padding-bottom:0}}
 .spec-k{{color:var(--muted)}}
@@ -536,26 +555,29 @@ section.band{{padding:56px 0;border-bottom:1px solid var(--line)}}
 .card-num{{font-family:var(--font-mono);font-size:11.5px;font-weight:700;color:var(--emerald);letter-spacing:0.06em}}
 .card h3{{margin:6px 0 8px;font-size:19px;letter-spacing:-0.025em}}
 .card p{{margin:0;font-size:14px;color:var(--ink-2)}}
+.pillar-links{{display:flex;flex-wrap:wrap;gap:10px 14px}}
+.pillar-links a{{white-space:nowrap;font-weight:500}}
 .tool-tags{{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}}
-.pill{{font-family:var(--font-mono);font-size:11px;padding:3px 8px;border-radius:6px;background:var(--surface-alt);border:1px solid var(--line);color:var(--ink-2)}}
+.pill{{font-family:var(--font-mono);font-size:11px;padding:3px 8px;border-radius:6px;background:var(--surface-alt);border:1px solid var(--line);color:var(--ink-2);white-space:nowrap}}
 .pill.em{{background:var(--emerald-bg);border-color:var(--emerald-line);color:var(--emerald)}}
 .console-shell{{background:var(--console);border-radius:var(--radius);border:1px solid rgba(15,23,42,0.2);overflow:hidden;box-shadow:var(--shadow-md)}}
 .console-bar{{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;background:var(--console-2);border-bottom:1px solid var(--console-line)}}
 .probe-btns{{display:flex;flex-wrap:wrap;gap:8px}}
 .probe-btn{{background:transparent;color:#cbd5e1;border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:6px 11px;font-family:var(--font-mono);font-size:12px;cursor:pointer}}
 .probe-btn.active,.probe-btn:hover{{background:#1e293b;color:#fff;border-color:#38bdf8}}
-.console-badge{{font-family:var(--font-mono);font-size:11px;font-weight:700;padding:4px 9px;border-radius:999px}}
+.console-badge{{font-family:var(--font-mono);font-size:11px;font-weight:700;padding:4px 9px;border-radius:999px;white-space:nowrap}}
 .console-badge.ok{{background:rgba(16,185,129,0.18);color:#6ee7b7}}
 .console-badge.warn{{background:rgba(245,158,11,0.18);color:#fcd34d}}
 .console-meta{{padding:8px 16px;font-family:var(--font-mono);font-size:11.5px;color:var(--console-muted);border-bottom:1px solid var(--console-line)}}
 .console-pre{{margin:0;padding:16px;color:var(--console-ink);font-size:12px;line-height:1.55;max-height:360px;overflow:auto}}
-.pricing-grid{{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}}
+.pricing-grid{{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;align-items:stretch}}
 @media(max-width:920px){{.pricing-grid{{grid-template-columns:1fr}}}}
 .price-card{{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:24px;display:flex;flex-direction:column;gap:14px}}
 .price-card.featured{{border-color:var(--emerald);box-shadow:var(--shadow-md)}}
 .price-val{{font-size:34px;font-weight:800;letter-spacing:-0.04em}}
 .price-val span{{font-size:14px;font-weight:500;color:var(--muted)}}
-.price-list{{margin:0;padding-left:18px;font-size:13.5px;color:var(--ink-2);display:grid;gap:6px}}
+.price-list{{margin:0;padding-left:18px;font-size:13.5px;color:var(--ink-2);display:grid;gap:6px;flex:1;align-content:start}}
+.price-card > button,.price-card > a{{margin-top:auto}}
 .claim-banner{{margin-bottom:22px;padding:18px 20px;border-radius:var(--radius);border:1px solid var(--cobalt-line);background:var(--cobalt-bg);color:var(--ink)}}
 .claim-banner.ok{{border-color:var(--emerald-line);background:var(--emerald-bg)}}
 .claim-banner.err{{border-color:#fecaca;background:#fef2f2}}
@@ -571,15 +593,16 @@ details.claim-recovery summary{{cursor:pointer;font-weight:600;color:var(--ink-2
 .tab-bar{{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}}
 .tab-btn{{background:var(--surface);border:1px solid var(--line-strong);border-radius:8px;padding:7px 13px;font-size:13px;font-weight:600;cursor:pointer;color:var(--ink-2)}}
 .tab-btn.active{{background:var(--ink);color:#fff;border-color:var(--ink)}}
-.code-box{{position:relative;background:var(--console);color:var(--console-ink);border-radius:12px;padding:16px;overflow-x:auto}}
-.code-box pre{{margin:0;font-size:12px;line-height:1.55}}
-.copy-btn{{position:absolute;top:10px;right:10px;background:#1e293b;color:#e2e8f0;border:1px solid rgba(255,255,255,0.15);border-radius:7px;padding:5px 10px;font-size:11.5px;cursor:pointer}}
+.code-box{{position:relative;background:var(--console);color:var(--console-ink);border-radius:12px;padding:44px 16px 16px;overflow:hidden}}
+.code-box pre{{margin:0;font-size:12px;line-height:1.55;overflow-x:auto}}
+.copy-btn{{position:absolute;top:10px;right:10px;background:#1e293b;color:#e2e8f0;border:1px solid rgba(255,255,255,0.15);border-radius:7px;padding:5px 10px;font-size:11.5px;cursor:pointer;z-index:2}}
 details.all-tools{{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:18px 22px}}
-details.all-tools summary{{cursor:pointer;font-weight:700;font-size:15px;list-style:none;display:flex;align-items:center;justify-content:space-between}}
-.tbl-wrap{{overflow-x:auto;margin-top:16px}}
+details.all-tools summary{{cursor:pointer;font-weight:700;font-size:15px;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:12px}}
+.tbl-wrap{{overflow-x:auto;margin-top:16px;-webkit-overflow-scrolling:touch}}
 table{{width:100%;border-collapse:collapse;font-size:13px}}
 th,td{{text-align:left;padding:10px 10px;border-bottom:1px solid var(--line);vertical-align:top}}
-th{{font-family:var(--font-mono);font-size:11px;text-transform:uppercase;color:var(--muted)}}
+th{{font-family:var(--font-mono);font-size:11px;text-transform:uppercase;color:var(--muted);white-space:nowrap}}
+td .pill,td.mono{{white-space:nowrap}}
 .mono{{font-family:var(--font-mono)}}
 footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
 .footer-grid{{display:grid;grid-template-columns:1.5fr 1fr 1fr;gap:28px;padding-bottom:28px;border-bottom:1px solid var(--line)}}
@@ -594,7 +617,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
   <div class="topbar-in">
     <a class="brand" href="/">
       <img src="/favicon.svg" alt="" width="26" height="26">
-      mcpmultitool.com <span class="brand-ver">v2.5 · {tool_count} Tools</span>
+      mcpmultitool.com <span class="brand-ver">v2.5.1 · {tool_count} Tools</span>
     </a>
     <nav class="nav-links">
       <a href="#pillars">3 Pillars</a>
@@ -668,7 +691,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
               <span class="pill">verify_intent_mandate &middot; 3cr</span>
             </div>
           </div>
-          <div style="display:flex;gap:14px">
+          <div class="pillar-links">
             <a href="/api/v1/kya/official-mcpmultitool">Inspect Live KYA Card &rarr;</a>
             <a href="#quickstart">Quickstart &rarr;</a>
           </div>
@@ -685,7 +708,9 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
               <span class="pill">Blind-x402 Unlinkable</span>
             </div>
           </div>
-          <a href="#inspector">Run Live Keyless Sandbox &rarr;</a>
+          <div class="pillar-links">
+            <a href="#inspector">Run Live Keyless Sandbox &rarr;</a>
+          </div>
         </article>
 
         <article class="card">
@@ -699,7 +724,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
               <span class="pill">inject_clone_canaries &middot; 5cr</span>
             </div>
           </div>
-          <div style="display:flex;gap:14px">
+          <div class="pillar-links">
             <a href="/shield">Open /shield &rarr;</a>
             <a href="/verify">Open /verify &rarr;</a>
           </div>
@@ -829,7 +854,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
       <details class="all-tools">
         <summary>
           <span>All {tool_count} Active Tools (Confidential A2A Loop, Oracles, Cleanroom, Anti-RE Shield, On-Chain &amp; Extraction)</span>
-          <span class="pill">Expand Directory</span>
+          <span class="pill" data-dir-toggle>Expand Directory</span>
         </summary>
         <div class="tbl-wrap">
           <table>
@@ -869,7 +894,7 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
           <li><a href="/shield">/shield (Anti-RE Shield)</a></li>
           <li><a href="https://ai-agentz.com" rel="noopener">ai-agentz.com (x402 Bazaar Hub)</a></li>
           <li><a href="https://github.com/grainbelter/grainbelter-x402-extract-mcp" rel="noopener">GitHub Repository &amp; SDKs</a></li>
-          <li><a href="/robots.txt">/robots.txt</a> &middot; <a href="/sitemap.xml">/sitemap.xml</a></li>
+          <li><a href="/robots.txt">/robots.txt</a> &middot; <a href="/sitemap.xml">/sitemap.xml</a> &middot; <a href="/.well-known/security.txt">security.txt</a></li>
         </ul>
       </div>
     </div>

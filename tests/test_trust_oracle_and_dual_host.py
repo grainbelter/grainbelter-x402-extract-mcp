@@ -386,16 +386,21 @@ async def test_dual_host_storefronts_verify_portal_registry_and_host_allowlist(t
         assert '<script src="/mcpmultitool.js?v=2.5.1" defer></script>' in r_mcp.text
         assert "<script>" not in r_mcp.text
 
-        # 2. ai-agentz.com stays byte-stable with original Privacy Cleanroom storefront
+        # 2. ai-agentz.com serves updated v2.5.1 Privacy Cleanroom storefront with OG/canonical tags
         r_ai = await client.get("/", headers={"Host": "ai-agentz.com"})
         assert r_ai.status_code == 200
         assert "ai-agentz.com" in r_ai.text
-        assert '<script src="/playground.js" defer></script>' in r_ai.text
+        assert "v2.5.1" in r_ai.text
+        assert "v2.3.2" not in r_ai.text
+        assert "52/52" not in r_ai.text
+        assert 'rel="canonical"' in r_ai.text
+        assert 'property="og:title"' in r_ai.text
+        assert '<script src="/playground.js?v=2.5.1" defer></script>' in r_ai.text
 
         # 3. /verify static CSP-safe portal + /verify.js + /mcpmultitool.js
         r_ver = await client.get("/verify", headers={"Host": "mcpmultitool.com"})
         assert r_ver.status_code == 200
-        assert '<script src="/verify.js?v=2.4.1" defer></script>' in r_ver.text
+        assert '<script src="/verify.js?v=2.5.1" defer></script>' in r_ver.text
         assert "<script>" not in r_ver.text
         assert "innerHTML" not in r_ver.text
 
@@ -408,17 +413,51 @@ async def test_dual_host_storefronts_verify_portal_registry_and_host_allowlist(t
         assert r_mjs.status_code == 200
         assert "innerHTML" not in r_mjs.text
         assert "claimSubSession" in r_mjs.text
+        assert "Collapse Directory" in r_mjs.text
 
-        # 4. /.well-known/mcp-registry-auth returns HTTP 200 directly with zero redirects
+        # 4. /.well-known/mcp-registry-auth & RFC 9116 /.well-known/security.txt
         r_reg = await client.get("/.well-known/mcp-registry-auth", headers={"Host": "mcpmultitool.com"})
         assert r_reg.status_code == 200
         assert "TESTPUBLICKEYMCPMULTITOOL" in r_reg.text
 
-        # 5. Rebranded /shield on mcpmultitool.com
+        r_sec_mcp = await client.get("/.well-known/security.txt", headers={"Host": "mcpmultitool.com"})
+        assert r_sec_mcp.status_code == 200
+        assert "Canonical: https://mcpmultitool.com/.well-known/security.txt" in r_sec_mcp.text
+
+        r_sec_ai = await client.get("/.well-known/security.txt", headers={"Host": "ai-agentz.com"})
+        assert r_sec_ai.status_code == 200
+        assert "Canonical: https://ai-agentz.com/.well-known/security.txt" in r_sec_ai.text
+
+        # 5. Rebranded /shield on mcpmultitool.com (no stale v2.3.2 or ai-agentz anchor leaks)
         r_sh = await client.get("/shield", headers={"Host": "mcpmultitool.com"})
         assert r_sh.status_code == 200
         assert "https://mcpmultitool.com/api/v1/audit_re_exposure" in r_sh.text
+        assert "mcpmultitool / shield" in r_sh.text
+        assert 'href="/#pricing"' in r_sh.text
+        assert "v2.3.2" not in r_sh.text
 
-        # 6. Spoofed Host rejected with HTTP 421 Misdirected Request
+        # 6. Host-aware 402 quote URLs on mcpmultitool.com vs canonical ai-agentz.com
+        r_402_mcp = await client.post(
+            "/api/v1/evaluate_agent_deliverable",
+            headers={"Host": "mcpmultitool.com"},
+            json={"job_spec": {"job_id": "j1"}, "provider_deliverable": {"status": "ok"}},
+        )
+        assert r_402_mcp.status_code == 402
+        body_mcp = r_402_mcp.json()
+        assert body_mcp["resource"]["url"] == "https://mcpmultitool.com/api/v1/evaluate_agent_deliverable"
+        assert body_mcp["extensions"]["cleanroomAccess"]["monthlyApiKey"]["plansUrl"] == "https://mcpmultitool.com/api/v1/billing/plans"
+        assert body_mcp["extensions"]["cleanroomAccess"]["monthlyApiKey"]["plansUsdMonthly"] == [19, 79, 349]
+
+        r_402_ai = await client.post(
+            "/api/v1/evaluate_agent_deliverable",
+            headers={"Host": "ai-agentz.com"},
+            json={"job_spec": {"job_id": "j1"}, "provider_deliverable": {"status": "ok"}},
+        )
+        assert r_402_ai.status_code == 402
+        body_ai = r_402_ai.json()
+        assert body_ai["resource"]["url"].startswith("https://")
+        assert "mcpmultitool.com" not in body_ai["resource"]["url"]
+
+        # 7. Spoofed Host rejected with HTTP 421 Misdirected Request
         r_bad = await client.get("/health", headers={"Host": "evil.attacker.example"})
         assert r_bad.status_code == 421

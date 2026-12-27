@@ -384,7 +384,7 @@ VERIFY_JS = r"""(function () {
         : String(res.error || "Unknown verification failure.");
     }
     if (claimsEl) {
-      claimsEl.textContent = res.payload ? JSON.stringify(res.payload, null, 2) : (res.error || "");
+      claimsEl.textContent = res.payload ? JSON.stringify(res.payload, null, 2) : "";
     }
   }
 
@@ -406,7 +406,7 @@ VERIFY_JS = r"""(function () {
     var input = byId("receipt-input");
     var raw = input ? input.value.trim() : "";
     if (!raw) {
-      renderResult({ ok: false, error: "Paste a compact ES256 JWS receipt or Tool #26/#27/#28 JSON receipt first." });
+      renderResult({ ok: false, error: "Paste a compact ES256 JWS receipt, a Tool #27/#28/#29 JSON receipt, or an Anti-RE Shield ownership receipt first." });
       return;
     }
     if (!cachedJwks) {
@@ -496,6 +496,11 @@ def render_verify_html(*, public_url: str = "https://mcpmultitool.com") -> str:
 <meta name="description" content="Client-side, zero-dependency browser verifier for ES256 X-Swarm-Audit-Receipts, ERC-8183/AP2 dual Ed25519+ES256 off-chain receipts, and Anti-RE Shield ownership receipts pinned to /.well-known/receipt-jwks.json.">
 <link rel="canonical" href="{base_esc}/verify">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:url" content="{base_esc}/verify">
+<meta property="og:title" content="Offline Receipt &amp; Attestation Verifier — {host_label}">
+<meta property="og:description" content="Client-side, zero-dependency browser verifier for ES256 X-Swarm-Audit-Receipts, ERC-8183/AP2 dual Ed25519+ES256 off-chain receipts, and Anti-RE Shield ownership receipts.">
+<meta name="twitter:card" content="summary">
 <style>
 :root {{
   --canvas:#f8f8f5;--surface:#ffffff;--surface-alt:#f2f2ee;--ink:#0b101b;--ink-2:#334155;--muted:#64748b;
@@ -588,7 +593,7 @@ pre{{margin:0;font-family:var(--font-mono);font-size:12px;line-height:1.55;white
   </div>
 </main>
 
-<script src="/verify.js?v=2.4.1" defer></script>
+<script src="/verify.js?v=2.5.1" defer></script>
 </body>
 </html>
 """
