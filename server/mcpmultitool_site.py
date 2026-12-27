@@ -527,6 +527,7 @@ code,pre{{font-family:var(--font-mono)}}
   .nav-cta .btn-ghost{{display:none}}
   .nav-cta .btn-primary{{padding:8px 12px;font-size:12.5px}}
 }}
+@media(max-width:480px){{.brand-ver{{display:none}}}}
 .wrap{{max-width:1180px;margin:0 auto;padding:0 24px}}
 .hero{{padding:58px 0 46px;border-bottom:1px solid var(--line)}}
 .hero-grid{{display:grid;grid-template-columns:1.15fr 0.85fr;gap:36px;align-items:center}}
