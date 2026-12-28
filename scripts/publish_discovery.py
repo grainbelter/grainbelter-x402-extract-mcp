@@ -267,6 +267,7 @@ def check_cdp_bazaar_status(
                 elif item_type == "mcp" or base_path.endswith("/mcp"):
                     mcp_urls.append(label)
 
+    scan_complete = False
     try:
         resp0 = client.get(
             f"{fac}/discovery/resources",
@@ -274,6 +275,7 @@ def check_cdp_bazaar_status(
         )
         last_status = resp0.status_code
         if resp0.status_code == 200:
+            scan_complete = True
             body0 = resp0.json()
             items0 = body0.get("items") or body0.get("resources") or []
             if isinstance(items0, list) and items0:
@@ -315,6 +317,7 @@ def check_cdp_bazaar_status(
                         )
                         last_status = resp.status_code
                         if resp.status_code != 200:
+                            scan_complete = False
                             break
                         body = resp.json()
                         items = body.get("items") or body.get("resources") or []
@@ -327,6 +330,7 @@ def check_cdp_bazaar_status(
         return {
             "facilitator_url": fac,
             "http_status": last_status,
+            "scan_complete": scan_complete if last_status == 200 else False,
             "catalog_total_resources": total_catalog,
             "total_catalog_scanned": scanned,
             "indexed_count_for_service": len(matched_urls),

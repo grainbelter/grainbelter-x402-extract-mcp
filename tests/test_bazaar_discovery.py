@@ -174,7 +174,8 @@ def test_middleware_blocks_client_bazaar_poisoning_and_isolates_a2a_catalog(
                 },
                 "schema": {"type": "object"},
             },
-            "customTrace": {"traceId": "abc-123"},
+            "customTrace": {"info": {"traceId": "abc-123"}},
+            "malformedNoInfo": {"raw": "dropped"},
         },
         "payload": {"signature": "0xdeadbeef", "authorization": {}},
     }
@@ -195,7 +196,8 @@ def test_middleware_blocks_client_bazaar_poisoning_and_isolates_a2a_catalog(
         sanitized["extensions"]["bazaar"]["info"]["input"]["description"]
         == spec.description
     )
-    assert sanitized["extensions"]["customTrace"] == {"traceId": "abc-123"}
+    assert sanitized["extensions"]["customTrace"] == {"info": {"traceId": "abc-123"}}
+    assert "malformedNoInfo" not in sanitized["extensions"]
 
     # HIGH-02: Inbound /a2a and delegated peer brokerage must NEVER attach MCP extensions.bazaar
     broker_ctx = {

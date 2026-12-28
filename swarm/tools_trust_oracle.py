@@ -1184,7 +1184,7 @@ def run_verify_intent_mandate(
         )
     checks["mandate_id_and_nonce_ok"] = id_nonce_ok
 
-    # 7. Payee & Merchant Domain Allowlist
+    # 7. Payee & Merchant Domain Allowlist (enforced independently to prevent cross-field bypass)
     payee_ok = True
     allowed_payees_raw = list(intent_mandate.get("allowed_payees") or [])
     allowed_domains_raw = list(intent_mandate.get("allowed_merchant_domains") or [])
@@ -1194,34 +1194,62 @@ def run_verify_intent_mandate(
         allowed_domains_raw.append(str(intent_mandate["merchant_domain"]))
 
     if allowed_payees_raw or allowed_domains_raw:
-        allowed_norm: set[str] = set()
-        for entry in [*allowed_payees_raw, *allowed_domains_raw]:
+        allowed_payees_norm: set[str] = set()
+        for entry in allowed_payees_raw:
             norm_e, entry_spoof = _normalize_payee_or_domain(str(entry))
             if entry_spoof:
                 payee_ok = False
                 failure_reasons.append({"code": "BIDI_OR_ZERO_WIDTH_SPOOFING", "path": "intent_mandate.allowed_payees", "message": "Invalid/spoofed payee allowlist entry."})
             elif norm_e:
-                allowed_norm.add(norm_e)
+                allowed_payees_norm.add(norm_e)
 
-        cand_targets: list[str] = []
-        for field in ("payee", "merchant_domain"):
-            if proposed_action.get(field):
-                norm_t, target_spoof = _normalize_payee_or_domain(str(proposed_action[field]))
-                if target_spoof:
-                    payee_ok = False
-                    failure_reasons.append({"code": "PAYEE_SPOOFING_DETECTED", "path": f"proposed_action.{field}", "message": f"Spoofed or invalid payee/domain in proposed_action.{field}."})
-                elif norm_t:
-                    cand_targets.append(norm_t)
+        allowed_domains_norm: set[str] = set()
+        for entry in allowed_domains_raw:
+            norm_e, entry_spoof = _normalize_payee_or_domain(str(entry))
+            if entry_spoof:
+                payee_ok = False
+                failure_reasons.append({"code": "BIDI_OR_ZERO_WIDTH_SPOOFING", "path": "intent_mandate.allowed_merchant_domains", "message": "Invalid/spoofed merchant domain allowlist entry."})
+            elif norm_e:
+                allowed_domains_norm.add(norm_e)
 
-        if not cand_targets or not any(t in allowed_norm for t in cand_targets):
-            payee_ok = False
-            failure_reasons.append(
-                {
-                    "code": "PAYEE_NOT_AUTHORIZED",
-                    "path": "proposed_action.payee",
-                    "message": f"Proposed payee/domain {cand_targets} is not authorized by mandate allowlist.",
-                }
-            )
+        prop_payee_norm: str | None = None
+        if proposed_action.get("payee"):
+            norm_t, target_spoof = _normalize_payee_or_domain(str(proposed_action["payee"]))
+            if target_spoof:
+                payee_ok = False
+                failure_reasons.append({"code": "PAYEE_SPOOFING_DETECTED", "path": "proposed_action.payee", "message": "Spoofed or invalid payee in proposed_action.payee."})
+            elif norm_t:
+                prop_payee_norm = norm_t
+
+        prop_domain_norm: str | None = None
+        if proposed_action.get("merchant_domain"):
+            norm_t, target_spoof = _normalize_payee_or_domain(str(proposed_action["merchant_domain"]))
+            if target_spoof:
+                payee_ok = False
+                failure_reasons.append({"code": "PAYEE_SPOOFING_DETECTED", "path": "proposed_action.merchant_domain", "message": "Spoofed or invalid domain in proposed_action.merchant_domain."})
+            elif norm_t:
+                prop_domain_norm = norm_t
+
+        if allowed_payees_norm:
+            if not prop_payee_norm or prop_payee_norm not in allowed_payees_norm:
+                payee_ok = False
+                failure_reasons.append(
+                    {
+                        "code": "PAYEE_NOT_AUTHORIZED",
+                        "path": "proposed_action.payee",
+                        "message": f"Proposed payee {prop_payee_norm!r} is not authorized by mandate allowed_payees.",
+                    }
+                )
+        if allowed_domains_norm:
+            if not prop_domain_norm or prop_domain_norm not in allowed_domains_norm:
+                payee_ok = False
+                failure_reasons.append(
+                    {
+                        "code": "PAYEE_NOT_AUTHORIZED",
+                        "path": "proposed_action.merchant_domain",
+                        "message": f"Proposed merchant_domain {prop_domain_norm!r} is not authorized by mandate allowed_merchant_domains.",
+                    }
+                )
     checks["payee_ok"] = payee_ok
 
     # 8. Semantic Action Policy (allowed_actions / forbidden_actions)

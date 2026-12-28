@@ -461,3 +461,47 @@ async def test_dual_host_storefronts_verify_portal_registry_and_host_allowlist(t
         # 7. Spoofed Host rejected with HTTP 421 Misdirected Request
         r_bad = await client.get("/health", headers={"Host": "evil.attacker.example"})
         assert r_bad.status_code == 421
+
+
+def test_tool28_blocks_cross_field_payee_bypass_and_tool29_emits_rule_tx_cap() -> None:
+    from swarm.tools_confidential_a2a import run_agent_spend_policy_cosigner
+    from swarm.tools_trust_oracle import run_verify_intent_mandate
+
+    # P0 security regression: allowed merchant_domain MUST NOT bypass an unauthorized payee wallet
+    res28 = run_verify_intent_mandate(
+        intent_mandate={
+            "mandate_id": "mnd-sec-01",
+            "nonce": "n-sec-01",
+            "chain_id": "eip155:8453",
+            "token_address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "max_amount": "100.00",
+            "allowed_payees": ["0x1111111111111111111111111111111111111111"],
+            "allowed_merchant_domains": ["mcpmultitool.com"],
+            "expires_at": "2027-06-01T00:00:00Z",
+        },
+        proposed_action={
+            "chain_id": "eip155:8453",
+            "token_address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "merchant_domain": "mcpmultitool.com",
+            "payee": "0x9999999999999999999999999999999999999999",
+            "amount": "25.00",
+        },
+        evaluation_time="2026-12-28T00:00:00Z",
+    )
+    assert res28.passed is True
+    assert res28.data is not None
+    assert res28.data["verdict"] == "BLOCK"
+    assert res28.data["policy_checks"]["payee_ok"] is False
+    assert any(r["code"] == "PAYEE_NOT_AUTHORIZED" for r in res28.data["failure_reasons"])
+
+    # Tool #29 rule-code normalization: single-tx violation emits canonical RULE_TX_CAP
+    res29 = run_agent_spend_policy_cosigner(
+        policy={"max_single_tx": "100.00", "allowed_merchant_domains": ["mcpmultitool.com"]},
+        proposed_spend={"merchant_domain": "mcpmultitool.com", "amount": "250.00"},
+        evaluation_time="2026-12-28T00:00:00Z",
+    )
+    assert res29.passed is True
+    assert res29.data is not None
+    assert res29.data["verdict"] == "DENY"
+    assert "RULE_TX_CAP" in res29.data["rule_codes"]
+

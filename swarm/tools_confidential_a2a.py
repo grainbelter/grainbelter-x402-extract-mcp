@@ -500,6 +500,7 @@ def run_agent_spend_policy_cosigner(
     verdict = "APPROVE_COSIGN" if not failure_reasons else "DENY"
 
     _RULE_CODE_MAP = {
+        "SINGLE_TX_CAP_EXCEEDED": "RULE_TX_CAP",
         "MAX_SINGLE_TX_EXCEEDED": "RULE_TX_CAP",
         "VELOCITY_SPEND_CAP_EXCEEDED": "RULE_VELOCITY_CAP",
         "VELOCITY_TX_COUNT_EXCEEDED": "RULE_VELOCITY_CAP",

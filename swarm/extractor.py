@@ -641,11 +641,18 @@ class StructuredExtractor:
         http_client: httpx.AsyncClient | None = None,
         system_prompt: str | None = None,
     ) -> str:
+        num_predict = max(128, int(os.getenv("OLLAMA_NUM_PREDICT", "512")))
+        num_ctx = max(1024, int(os.getenv("OLLAMA_NUM_CTX", "2048")))
         payload = {
             "model": self.config.ollama_model,
             "stream": False,
+            "keep_alive": -1,
             "format": schema,
-            "options": {"temperature": 0.0},
+            "options": {
+                "temperature": 0.0,
+                "num_predict": num_predict,
+                "num_ctx": num_ctx,
+            },
             "messages": _build_messages(
                 cleaned_text, schema, instruction, system_prompt=system_prompt
             ),

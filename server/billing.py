@@ -53,7 +53,7 @@ class SubscriptionPlanSpec:
             "effective_price_per_call_usd": f"{(self.price_usd_cents / 100) / self.monthly_credits:.4f}",
             "description": self.description,
             "features": [
-                "All 28 active tools: 2 A2A Escrow/AP2 Oracles (3–5 cr/call), 6 Privacy Cleanroom & EU AI Act Art. 12 tools (1 cr/call), 3 Anti-RE Shield tools (2/3/5 cr/call) & 17 x402/extraction tools",
+                "All 32 active tools: 6 Confidential A2A Trust & Escrow/AP2/KYA/Co-Signer/Ootle tools (3–200 cr/call), 6 Privacy Cleanroom & EU AI Act Art. 12 tools (1 cr/call), 3 Anti-RE Shield tools (2/3/5 cr/call) & 17 x402/extraction tools",
                 "Zero-Debit-on-Failure (pre-eval HTTP 400/413/422 never decrements credits)",
                 "Optional X25519 + XChaCha20-Poly1305 end-to-end payload encryption",
                 "Offline-verifiable, issuer-pinned ES256 + Ed25519 receipts (/verify portal)",
@@ -68,7 +68,7 @@ SUBSCRIPTION_PLANS: dict[str, SubscriptionPlanSpec] = {
         name="Starter Monthly API Key",
         price_usd_cents=1900,
         monthly_credits=5000,
-        description="5,000 monthly credits across all 28 A2A Oracle, Cleanroom, Anti-RE Shield & EU AI Act tools ($0.0038/credit).",
+        description="5,000 monthly credits across all 32 Confidential A2A, Cleanroom, Anti-RE Shield & EU AI Act tools ($0.0038/credit).",
         stripe_price_env="STRIPE_PRICE_STARTER_MONTHLY",
     ),
     "team_monthly": SubscriptionPlanSpec(
@@ -76,7 +76,7 @@ SUBSCRIPTION_PLANS: dict[str, SubscriptionPlanSpec] = {
         name="Team Monthly API Key",
         price_usd_cents=7900,
         monthly_credits=25000,
-        description="25,000 monthly credits across all 28 tools + CI/CD Anti-RE Shield + XChaCha20 E2E + corporate Stripe invoicing ($0.0032/credit).",
+        description="25,000 monthly credits across all 32 tools + CI/CD Anti-RE Shield + XChaCha20 E2E + corporate Stripe invoicing ($0.0032/credit).",
         stripe_price_env="STRIPE_PRICE_TEAM_MONTHLY",
     ),
     "agency_monthly": SubscriptionPlanSpec(
@@ -84,7 +84,7 @@ SUBSCRIPTION_PLANS: dict[str, SubscriptionPlanSpec] = {
         name="Agency & Compliance Monthly API Key",
         price_usd_cents=34900,
         monthly_credits=125000,
-        description="125,000 monthly credits across all 28 tools for compliance-blocked healthcare, legal & fintech AI agencies + EU AI Act Art. 12 receipt bundles ($0.0028/credit).",
+        description="125,000 monthly credits across all 32 tools for compliance-blocked healthcare, legal & fintech AI agencies + EU AI Act Art. 12 receipt bundles ($0.0028/credit).",
         stripe_price_env="STRIPE_PRICE_AGENCY_MONTHLY",
         stripe_price_fallback_env="STRIPE_PRICE_AGENCY",
     ),

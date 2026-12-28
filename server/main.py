@@ -1008,7 +1008,12 @@ def create_app(
                 "Trust Card issuer & verifier (issue_card, verify, revoke) using caller-supplied "
                 "signed proofs anchored by hash commitment at /verify ($0.10 / 10 cr)."
             ),
-            annotations=_ann_local,
+            annotations=types.ToolAnnotations(
+                readOnlyHint=False,
+                destructiveHint=False,
+                idempotentHint=False,
+                openWorldHint=False,
+            ),
         )
         async def agent_kya_attestation(
             operation: str,
@@ -2478,7 +2483,7 @@ def create_app(
                     "issuer_key_id": signing_bundle[1],
                     "org_domain": "mcpmultitool.com",
                     "mcp_namespace": "com.mcpmultitool/mcp",
-                    "claim_bitmask": 3,
+                    "claim_bitmask": 5,
                     "capabilities": showcase_core["capabilities"],
                     "proof_types": showcase_core["proof_types"],
                     "proof_verifications": [
@@ -4179,15 +4184,16 @@ def create_app(
                 "openapi": "3.1.0",
                 "info": {
                     "title": "ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse",
-                    "version": "2.3.2",
+                    "version": "2.5.1",
                     "description": (
-                        "Deterministic zero-retention Privacy Cleanroom ($0.010/call pay-as-you-go or $19/mo & $79/mo B2B API keys: "
+                        "Deterministic zero-retention Privacy Cleanroom ($0.010/call or $19/mo Starter, $79/mo Team & $349/mo Agency B2B API keys: "
                         "PII & Prompt Firewall, HIPAA Safe Harbor, DevSecOps Secret Scanner, Financial Policy Guardrail, "
-                        "Legal Contract Risk Audit, and EU AI Act Art. 12 Evidence Packs) plus Five-Attack x402 security auditing, "
+                        "Legal Contract Risk Audit, and EU AI Act Art. 12 Evidence Packs), Confidential A2A Trust Loop (KYA, Spend Co-Signer, "
+                        "ERC-8183 Escrow, AP2 Mandate, Selective-Disclosure Audit Packs, Ootle Privacy Auditor), Anti-RE Shield, "
                         "Base/Solana on-chain intel, and structured JSON guardrails. Supports keyless sandbox preview "
                         "(X-Cleanroom-Sandbox: true), monthly Bearer agz_live_... API keys, unlinkable Blind-x402 (RFC 9474/9578) packs "
                         "($1=100, $5=500, $25=2,500) via Stripe Card or Base/Solana USDC, XChaCha20-Poly1305 E2E encryption, and "
-                        f"hash-chained ES256 audit receipts on {net_label}."
+                        f"hash-chained ES256 + Ed25519 audit receipts on {net_label}."
                     ),
                 },
                 "servers": [{"url": base, "description": f"{net_label} Server"}],
@@ -4532,18 +4538,22 @@ def create_app(
             }
         )
 
-    async def mcp_server_card(_request: Request) -> JSONResponse:
+    async def mcp_server_card(request: Request) -> JSONResponse:
         """Standard MCP Server Card (`/.well-known/mcp.json` & `/.well-known/mcp/server-card.json`)."""
-        base = active_x402.public_base_url
+        base, is_mcp_host = _resolve_request_host_info(request)
         active_specs = sorted(
             active_registry.list_active(),
             key=lambda s: (0 if s.category == "privacy-cleanroom" else 1),
         )
         return JSONResponse(
             {
-                "name": "com.ai-agentz/x402-extract-mcp",
-                "title": "ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse",
-                "version": "2.3.2",
+                "name": "com.mcpmultitool/mcp" if is_mcp_host else "com.ai-agentz/x402-extract-mcp",
+                "title": (
+                    "mcpmultitool.com — Deterministic Trust, Verification & Compliance Layer for Autonomous Agents"
+                    if is_mcp_host
+                    else "ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse"
+                ),
+                "version": "2.5.1",
                 "description": (
                     f"{len(active_specs)} x402 v2 Base & Solana Mainnet USDC MCP & REST tools: zero-retention "
                     "PII/HIPAA/Secrets/Finance/Contract Privacy Cleanroom, Anti-RE Shield (bundle/HAR audits & "

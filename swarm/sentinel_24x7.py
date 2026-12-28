@@ -157,6 +157,12 @@ _SYNTHETIC_UA_TOKENS = (
     "x402-census",
     "solana-endpoint-record",
     "ocean_observer",
+    "agentvalcon-collector",
+    "agent-trust-collector",
+    "valid8-probe",
+    "vokkobot",
+    "younanix-x402-benchmark",
+    "sovereignbench-ai",
 )
 
 # Self-declared unpaid bots, uptime monitors, crawlers, and directory indexers.
@@ -164,6 +170,9 @@ _SYNTHETIC_UA_TOKENS = (
 _SELF_DECLARED_UNPAID_UA_PHRASES = (
     "never pays",
     "never-pays",
+    "no payment is made",
+    "no payments",
+    "health check",
     "unpaid",
     "list-only",
     "never calls tools",
@@ -1179,7 +1188,22 @@ class Sentinel24x7:
                     )
 
                 cdp_total = marketplace_snapshot["cdp_indexed_total"]
-                if self.cfg.cdp_signer is not None and 0 < cdp_total < expected_total_endpoints:
+                cdp_scan_complete = bool(cdp_cat.get("scan_complete", True))
+                if self.cfg.cdp_signer is not None:
+                    if cdp_total >= expected_total_endpoints:
+                        prev_state["cdp_drop_streak"] = 0
+                    elif cdp_scan_complete and cdp_total < expected_total_endpoints:
+                        prev_state["cdp_drop_streak"] = int(prev_state.get("cdp_drop_streak", 0)) + 1
+                    else:
+                        # Incomplete pagination (mid-scan HTTP 429/5xx): do not increment drop streak
+                        prev_state["cdp_drop_streak"] = int(prev_state.get("cdp_drop_streak", 0))
+
+                if (
+                    self.cfg.cdp_signer is not None
+                    and cdp_scan_complete
+                    and cdp_total < expected_total_endpoints
+                    and int(prev_state.get("cdp_drop_streak", 0)) >= 2
+                ):
                     findings.append(
                         SentinelEvent(
                             fingerprint="cdp_bazaar_partial_delisting",
@@ -1188,8 +1212,9 @@ class Sentinel24x7:
                             source="vps_sentinel",
                             title=f"Coinbase CDP Bazaar Indexing Dropped Below {expected_total_endpoints} ({cdp_total}/{expected_total_endpoints})",
                             evidence=(
-                                f"CDP `/discovery/resources` lists {marketplace_snapshot['cdp_indexed_rest']} REST + "
-                                f"{marketplace_snapshot['cdp_indexed_mcp']} MCP endpoints (expected {len(active_tools)} + {len(active_tools)})."
+                                f"CDP `/discovery/resources` listed {marketplace_snapshot['cdp_indexed_rest']} REST + "
+                                f"{marketplace_snapshot['cdp_indexed_mcp']} MCP endpoints across {prev_state['cdp_drop_streak']} "
+                                f"consecutive complete scans (expected {len(active_tools)} + {len(active_tools)})."
                             ),
                             recommended_action="Run `scripts/publish_discovery.py --seed-cdp-catalog --confirm-live-spend` for any missing tools.",
                             created_at=ts,

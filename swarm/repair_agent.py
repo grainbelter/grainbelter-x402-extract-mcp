@@ -872,20 +872,29 @@ class AutonomousRepairAgent:
                     repair_log=[f"Verified bridge `/health` 200 OK; HTTP {status_code} on `{fingerprint}` is expected protocol behavior."],
                 )
 
-        # 2b. Low-volume (<5x) unpaid HTTP 400/404/405 probes, or unpaid root-path GET /:404 web scanner bursts
-        #     while /health is 200 OK -> L1 auto-triage.
-        #     (Paid 4xx, >=5x API/MCP/A2A spikes, 403/429, 500s, or degraded /health still escalate to L3_ANTIGRAVITY.)
-        if status_code in (400, 404, 405) and "paid_attempt=false" in ev_lower:
-            m_cnt = re.search(r"recorded\s+(\d+)\s+response", ev_lower)
-            err_count = int(m_cnt.group(1)) if m_cnt else 1
+        # 2b. Low-volume (<5x) unpaid HTTP 400/404/405 probes, unpaid root-path GET /:404 web scanner bursts,
+        #     or single-hit GET /api/v1/*:404 unknown-slug/KYA-card lookups while /health is 200 OK -> L1 auto-triage.
+        #     (Paid non-404 errors, >=5x API/MCP/A2A spikes, 403/429, 500s, or degraded /health still escalate to L3_ANTIGRAVITY.)
+        m_cnt = re.search(r"recorded\s+(\d+)\s+response", ev_lower)
+        err_count = int(m_cnt.group(1)) if m_cnt else 1
+        is_single_get_api_404 = (
+            status_code == 404
+            and err_count == 1
+            and "GET /api/v1/*:404" in fingerprint
+        )
+        if (status_code in (400, 404, 405) and "paid_attempt=false" in ev_lower) or is_single_get_api_404:
             is_root_get_404 = status_code == 404 and fingerprint.endswith(":GET /:404")
             if err_count < 5 or is_root_get_404:
                 health_ok, _ = probe_local(client)
                 if health_ok:
                     kind_label = (
-                        "unpaid root-path HTTP 404 scanner burst"
-                        if is_root_get_404 and err_count >= 5
-                        else f"low-volume unpaid HTTP {status_code} probe"
+                        "single-hit GET /api/v1/* HTTP 404 lookup"
+                        if is_single_get_api_404
+                        else (
+                            "unpaid root-path HTTP 404 scanner burst"
+                            if is_root_get_404 and err_count >= 5
+                            else f"low-volume unpaid HTTP {status_code} probe"
+                        )
                     )
                     return RepairDecision(
                         playbook_id="kb_benign_external_scanner_4xx",
@@ -898,7 +907,7 @@ class AutonomousRepairAgent:
                             f"local `{target_svc}` `/health` verified 200 OK."
                         ),
                         repair_log=[
-                            f"Verified paid_attempt=False, status={status_code}, count={err_count}, root_404={is_root_get_404}, and `/health` 200 OK on `{fingerprint}`.",
+                            f"Verified status={status_code}, count={err_count}, root_404={is_root_get_404}, and `/health` 200 OK on `{fingerprint}`.",
                             "Auto-resolved without L3 escalation (paid errors, 500s, and >=5x API/MCP/A2A spikes still escalate).",
                         ],
                     )

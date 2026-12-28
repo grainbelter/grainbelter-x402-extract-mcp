@@ -4301,7 +4301,9 @@ class X402PaymentMiddleware:
                     pinned_url=pinned_facilitator_url,
                 )
             except Exception as exc:
-                self.ledger.fail_settlement_authorization(auth_key=auth_key)
+                await anyio.to_thread.run_sync(
+                    lambda: self.ledger.fail_settlement_authorization(auth_key=auth_key)
+                )
                 self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="settle_error")
                 failure_receipt = {
                     "success": False,
@@ -4318,7 +4320,9 @@ class X402PaymentMiddleware:
                 return
 
             if not settle_res.get("success", False):
-                self.ledger.fail_settlement_authorization(auth_key=auth_key)
+                await anyio.to_thread.run_sync(
+                    lambda: self.ledger.fail_settlement_authorization(auth_key=auth_key)
+                )
                 self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="settle_rejected")
                 err_reason = str(settle_res.get("errorReason") or "unknown")
                 failure_receipt = {
@@ -4394,26 +4398,30 @@ class X402PaymentMiddleware:
             referrer_wallet = self._extract_referrer_wallet(scope, rpc_body)
 
             try:
-                _, split = self.ledger.record_settlement(
-                    tx_id=tx_hash,
-                    tool_name=spec.tool_name,
-                    worker_id=worker_id,
-                    payer=settled_payer,
-                    amount_atomic=selected_amount_atomic,
-                    compute_cost_atomic=effective_cost_atomic,
-                    passthrough_vendor_cost_atomic=passthrough_vendor_cost,
-                    metadata=entry_metadata,
-                    auth_key=auth_key,
-                    receipt=settlement_receipt,
-                    referrer_wallet=referrer_wallet,
-                    referrer_bps=self.config.referrer_bps if (referrer_wallet and not is_self_seed) else 0,
-                    is_self_seed=is_self_seed,
-                    network=settled_network,
-                    payment_scheme=selected_scheme,
+                _, split = await anyio.to_thread.run_sync(
+                    lambda: self.ledger.record_settlement(
+                        tx_id=tx_hash,
+                        tool_name=spec.tool_name,
+                        worker_id=worker_id,
+                        payer=settled_payer,
+                        amount_atomic=selected_amount_atomic,
+                        compute_cost_atomic=effective_cost_atomic,
+                        passthrough_vendor_cost_atomic=passthrough_vendor_cost,
+                        metadata=entry_metadata,
+                        auth_key=auth_key,
+                        receipt=settlement_receipt,
+                        referrer_wallet=referrer_wallet,
+                        referrer_bps=self.config.referrer_bps if (referrer_wallet and not is_self_seed) else 0,
+                        is_self_seed=is_self_seed,
+                        network=settled_network,
+                        payment_scheme=selected_scheme,
+                    )
                 )
                 settlement_receipt["treasurySplit"] = split.as_dict()
             except SybilWashTradingError as exc:
-                self.ledger.fail_settlement_authorization(auth_key=auth_key)
+                await anyio.to_thread.run_sync(
+                    lambda: self.ledger.fail_settlement_authorization(auth_key=auth_key)
+                )
                 self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="sybil_rejected")
                 resp = self._payment_required_response(
                     spec,
@@ -4426,6 +4434,9 @@ class X402PaymentMiddleware:
                 await resp(scope, receive, send)
                 return
             except Exception as exc:
+                # Facilitator /settle has ALREADY moved USDC on-chain. Never revert the auth lock
+                # to 'failed' or withhold the buyer's paid response: log CRITICAL for reconciliation
+                # and still deliver the verified 200 payload + PAYMENT-RESPONSE receipt.
                 import logging
 
                 logging.getLogger(__name__).critical(
@@ -4437,14 +4448,8 @@ class X402PaymentMiddleware:
                     auth_key,
                     exc,
                 )
-                self.ledger.fail_settlement_authorization(auth_key=auth_key)
-                self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="settle_error")
-                resp = JSONResponse(
-                    status_code=500,
-                    content={"error": f"Ledger recording failed after /settle (tx={tx_hash}): {exc}"},
-                )
-                await resp(scope, receive, send)
-                return
+                settlement_receipt["ledgerWarning"] = "post_settle_reconciliation_required"
+                self.metrics.record_request(endpoint=endpoint_label, tool=spec.tool_name, outcome="settle_ledger_warn")
 
             self.metrics.record_request(
                 endpoint=endpoint_label,
