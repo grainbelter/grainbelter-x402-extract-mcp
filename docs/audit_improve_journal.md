@@ -87,3 +87,11 @@ This journal persists empirical baselines, faults repaired, market winner/underp
   1. Zero paid `HTTP 499` timeouts from `agentic-router/0.1` on `classify_content_json` / `summarize_structured_json` (p95 `<12s`).
   2. First npm/PyPI `ai-agentz-cleanroom` installs & Cleanroom sandbox/API-key conversions from updated `/`, `/shield`, and `/llms.txt` copy.
   3. Repeat organic settlements across newly PayAI-indexed `#18–#32` and continued `128/128` Bazaar + `32/32` HorizonScout green streak.
+
+---
+
+## Price Experiment & 24-Hour Soak Gate — 2026-12-28 17:40 UTC (11:40 AM CST)
+- **Human-Approved Pricing Experiment (`x402_cleanroom_pii_firewall`):** Set `X402_CLEANROOM_PII_PRICE_ATOMIC_USDC=5000` (`\$0.005` USDC, strictly below the `\$0.010` x402 market median ceiling) on VPS `/opt/x402-extract-mcp/.env` while preserving `X25519+XChaCha20-Poly1305` E2E encryption on `privacy-cleanroom` tools, Blind-x402 compatibility, and Stripe monthly plans (`\$19`/`\$79`/`\$349`).
+- **24-Hour Production Code-Freeze Soak Gate (Dec 28 17:45 UTC → Dec 29 17:45 UTC):**
+  - Target before warm founder outreach (`agenticrouter.io`, Electra Finance, Dan / Somehow Internet `CORTX` & `Zetta`): **2 consecutive 12-hour Audit/Improve cycles** (`2026-12-29 04:30 UTC` / `10:30 PM CST` & `2026-12-29 16:30 UTC` / `10:30 AM CST`) with **`0` restarts, `0` L3 escalations, `0` paid `HTTP 499`s, and `128/128` CDP+PayAI steady**.
+  - **Experiment Hypothesis to Measure in Next 24–48h:** Dropping `x402_cleanroom_pii_firewall` from `\$0.010` → `\$0.005` unlocks first organic sub-penny x402 settlements from `agentic-router/0.1` and autonomous penny-bots.

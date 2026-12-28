@@ -732,3 +732,25 @@ async def test_cycle1_bazaar_examples_kya_showcase_and_plaintext_fastpath(
             assert "ai-agentz-cleanroom" in r_doc.text
 
 
+@pytest.mark.asyncio
+async def test_cleanroom_intro_price_5000_preserves_e2e_and_quotes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("X402_CLEANROOM_PII_PRICE_ATOMIC_USDC", "5000")
+    app, _ledger, _raw_key, _key_hash = _make_app_and_key(tmp_path, initial_credits=10)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://ai-agentz.com") as client:
+        r_402 = await client.post("/api/v1/x402_cleanroom_pii_firewall", json={"text": "alice@acme.io"})
+        assert r_402.status_code == 402
+        accepts = r_402.json()["accepts"]
+        assert all(a["amount"] == "5000" for a in accepts)
+
+        # Encrypted envelope must NOT be rejected with 400 "require tools priced >= $0.010" on privacy-cleanroom
+        r_enc = await client.post(
+            "/api/v1/x402_cleanroom_pii_firewall",
+            headers={"X-Cleanroom-Sandbox": "true"},
+            json={"encrypted_envelope": {"alg": "X25519-HKDF-SHA256-XChaCha20Poly1305", "epk": "AA", "nonce": "AA", "ct": "AA"}},
+        )
+        assert "require tools priced >=" not in r_enc.text
+
+
+

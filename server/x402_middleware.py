@@ -4583,7 +4583,7 @@ class X402PaymentMiddleware:
             open_encrypted_envelope,
         )
 
-        if spec.price_atomic_usdc < ENCRYPTED_PAYLOAD_MIN_ATOMIC_USDC:
+        if spec.price_atomic_usdc < ENCRYPTED_PAYLOAD_MIN_ATOMIC_USDC and spec.category != "privacy-cleanroom":
             return (
                 replay,
                 None,
