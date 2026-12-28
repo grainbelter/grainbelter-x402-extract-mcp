@@ -1005,6 +1005,24 @@ class AutonomousRepairAgent:
                 diagnostic_bundle=bundle,
             )
 
+        # Isolated 1x HTTP 499 (client closed connection early) while /health is 200 OK -> L1 triage;
+        # >=2x HTTP 499 bursts in 12m still escalate L3_ANTIGRAVITY as a systemic timeout regression.
+        if status_code == 499 and err_count == 1:
+            health_ok, _ = probe_local(client)
+            if health_ok:
+                return RepairDecision(
+                    playbook_id="kb_benign_external_scanner_4xx",
+                    tier="L1_AUTO",
+                    outcome="suppressed_benign",
+                    auto_fixed=True,
+                    escalation_level="NONE",
+                    resolution_note=(
+                        f"Auto-triaged isolated 1x client disconnect (HTTP 499) on `{target_svc}`; "
+                        "`/health` verified 200 OK (bursts >=2x still escalate L3)."
+                    ),
+                    repair_log=[f"Verified `{target_svc}` `/health` 200 OK; isolated 1x HTTP 499 client abort triaged at L1."],
+                )
+
         # Other recurring 4xx (e.g. real buyer SDK protocol mismatch or 403/429) -> escalate L3_ANTIGRAVITY
         bundle = self._collect_diagnostic_bundle(
             client,

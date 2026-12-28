@@ -252,6 +252,60 @@ def _run_deterministic_canary_suite() -> list[str]:
                         max_tokens=args.get("max_tokens"),
                         required_facts=args.get("required_facts"),
                     )
+                elif spec.tool_name == "evaluate_agent_deliverable":
+                    from swarm.tools_trust_oracle import run_evaluate_agent_deliverable
+
+                    res = run_evaluate_agent_deliverable(
+                        job_spec=args.get("job_spec"),
+                        provider_deliverable=args.get("provider_deliverable"),
+                    )
+                elif spec.tool_name == "verify_intent_mandate":
+                    from swarm.tools_trust_oracle import run_verify_intent_mandate
+
+                    res = run_verify_intent_mandate(
+                        intent_mandate=args.get("intent_mandate"),
+                        proposed_action=args.get("proposed_action"),
+                        verify_signature=bool(args.get("verify_signature", True)),
+                    )
+                    if getattr(res, "passed", False) and (res.data or {}).get("verdict") != "ALLOW":
+                        failures.append("verify_intent_mandate:expected_ALLOW_verdict")
+                elif spec.tool_name == "agent_spend_policy_cosigner":
+                    from swarm.tools_confidential_a2a import run_agent_spend_policy_cosigner
+
+                    res = run_agent_spend_policy_cosigner(
+                        policy=args.get("policy"),
+                        proposed_spend=args.get("proposed_spend"),
+                        recent_spend_history=args.get("recent_spend_history"),
+                    )
+                    if getattr(res, "passed", False) and (res.data or {}).get("verdict") != "APPROVE_COSIGN":
+                        failures.append("agent_spend_policy_cosigner:expected_APPROVE_COSIGN_verdict")
+                elif spec.tool_name == "selective_disclosure_audit_pack":
+                    from swarm.tools_confidential_a2a import run_selective_disclosure_audit_pack
+
+                    res = run_selective_disclosure_audit_pack(
+                        receipts=args.get("receipts"),
+                        ledger_events=args.get("ledger_events"),
+                        disclosure_policy=args.get("disclosure_policy"),
+                    )
+                elif spec.tool_name == "ootle_template_privacy_auditor":
+                    from swarm.tools_confidential_a2a import run_ootle_template_privacy_auditor
+
+                    res = run_ootle_template_privacy_auditor(
+                        rust_source=args.get("rust_source"),
+                        wasm_base64=args.get("wasm_base64"),
+                        template_name=args.get("template_name"),
+                    )
+                    if getattr(res, "passed", False) and (res.data or {}).get("verdict") != "PASS":
+                        failures.append("ootle_template_privacy_auditor:expected_PASS_verdict")
+                elif spec.tool_name == "agent_kya_attestation":
+                    from swarm.tools_confidential_a2a import run_agent_kya_attestation
+
+                    res = run_agent_kya_attestation(
+                        operation=str(args.get("operation", "verify")),
+                        payload=args.get("payload"),
+                    )
+                    if getattr(res, "passed", False) and (res.data or {}).get("verdict") != "VALID":
+                        failures.append("agent_kya_attestation:expected_VALID_verdict")
                 else:
                     continue
 
@@ -591,6 +645,9 @@ class HorizonScout:
                 )
             )
         else:
+            from server.x402_middleware import build_full_pricing_registry
+
+            active_count = len(build_full_pricing_registry().list_active())
             findings.append(
                 HorizonFinding(
                     finding_id="h1-tool-canaries-green",
@@ -598,8 +655,8 @@ class HorizonScout:
                     horizon_label="Step +1: Runtime & Storage Hygiene",
                     severity="INFO",
                     status="guarded",
-                    title="All 12 Bazaar Schemas & Deterministic Tool Canaries Verified Green",
-                    current_signal="12/12 Draft 2020-12 Bazaar declarations & 9/9 deterministic dry-runs passed.",
+                    title=f"All {active_count} Bazaar Schemas & Deterministic Tool Canaries Verified Green",
+                    current_signal=f"{active_count}/{active_count} Draft 2020-12 Bazaar declarations & 15/15 deterministic dry-runs passed.",
                     causal_chain_ahead="Prevents marketplace indexer probe rejections and buyer first-call errors.",
                     preemptive_remedy="Guarded continuously every 30 minutes.",
                 )

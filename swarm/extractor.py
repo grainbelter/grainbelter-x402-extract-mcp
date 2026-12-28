@@ -556,6 +556,26 @@ def compute_result_cache_key(
     return cache_key, source_hash, schema_hash
 
 
+def _compact_schema_hint(schema: dict[str, Any]) -> str:
+    """Build a compact field summary for the user prompt while Ollama `format: schema` enforces full Draft 2020-12 grammar."""
+    props = schema.get("properties")
+    if isinstance(props, dict) and props and schema.get("type") == "object":
+        required = set(schema.get("required") or [])
+        parts: list[str] = []
+        for k, v in props.items():
+            if isinstance(v, dict):
+                if isinstance(v.get("enum"), list):
+                    t_desc = "enum(" + "|".join(str(x) for x in v["enum"][:8]) + ")"
+                else:
+                    t_desc = str(v.get("type") or "any")
+            else:
+                t_desc = "any"
+            req_mark = "*" if k in required else ""
+            parts.append(f"{k}{req_mark}:{t_desc}")
+        return "Required(*) & optional JSON keys: " + ", ".join(parts)
+    return json.dumps(schema, sort_keys=True, separators=(",", ":"))
+
+
 def _build_messages(
     cleaned_text: str,
     schema: dict[str, Any],
@@ -566,8 +586,8 @@ def _build_messages(
     user_parts = []
     if instruction:
         user_parts.append(f"Extraction instruction:\n{instruction.strip()}")
-    user_parts.append(f"Target JSON Schema (Draft 2020-12):\n{json.dumps(schema, sort_keys=True)}")
-    user_parts.append(f"Cleaned DOM Content:\n{cleaned_text}")
+    user_parts.append(f"Target JSON Schema:\n{_compact_schema_hint(schema)}")
+    user_parts.append(f"Content:\n{cleaned_text}")
     return [
         {"role": "system", "content": resolved_system},
         {"role": "user", "content": "\n\n".join(user_parts)},
@@ -648,7 +668,7 @@ class StructuredExtractor:
         http_client: httpx.AsyncClient | None = None,
         system_prompt: str | None = None,
     ) -> str:
-        num_predict = max(128, int(os.getenv("OLLAMA_NUM_PREDICT", "512")))
+        num_predict = max(128, int(os.getenv("OLLAMA_NUM_PREDICT", "384")))
         num_ctx = max(1024, int(os.getenv("OLLAMA_NUM_CTX", "2048")))
         payload = {
             "model": self.config.ollama_model,

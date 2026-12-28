@@ -73,7 +73,7 @@ DEFAULT_MARKETPLACE_AUDIT_INTERVAL_SECONDS = 1_800  # 30m marketplace catalog ch
 DEFAULT_SLOW_REQUEST_SECONDS = 20.0
 DEFAULT_BRIDGE_SLOW_REQUEST_SECONDS = 300.0  # /bridge/mcp synchronous cross-agent handoffs legitimately run 20-120s
 DEFAULT_COLAB_STALE_SECONDS = 2_700  # 45m stale threshold once Colab sentinel connects
-DEFAULT_GHA_STALE_SECONDS = 28_800  # 8h stale threshold for GitHub Actions free-tier cron jitter
+DEFAULT_GHA_STALE_SECONDS = 43_200  # 12h stale threshold for GitHub Actions public-repo cron jitter
 DEFAULT_DISK_WARN_PCT = 80.0
 DEFAULT_TLS_WARN_DAYS = 14
 MAX_RETAINED_EVENTS = 200
@@ -155,6 +155,7 @@ _SYNTHETIC_UA_TOKENS = (
     "paidbybotsprobe",
     "x402apis-probe",
     "x402-census",
+    "x402 census",
     "solana-endpoint-record",
     "ocean_observer",
     "agentvalcon-collector",
@@ -164,6 +165,8 @@ _SYNTHETIC_UA_TOKENS = (
     "younanix-x402-benchmark",
     "sovereignbench-ai",
     "market402probe",
+    "fiderail-livenessprobe",
+    "phoenix402-radar",
 )
 
 # Self-declared unpaid bots, uptime monitors, crawlers, and directory indexers.
@@ -175,6 +178,7 @@ _SELF_DECLARED_UNPAID_UA_PHRASES = (
     "no payment attached",
     "no payments",
     "verification probe",
+    "livenessprobe",
     "health check",
     "unpaid",
     "list-only",

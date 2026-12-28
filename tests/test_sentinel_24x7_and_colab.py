@@ -498,10 +498,13 @@ def test_sentinel_gha_heartbeat_uses_8h_stale_threshold(tmp_path: Path) -> None:
         _is_synthetic_or_unpaid_scanner_ua,
     )
 
-    assert DEFAULT_GHA_STALE_SECONDS == 28_800
+    assert DEFAULT_GHA_STALE_SECONDS == 43_200
     assert DEFAULT_COLAB_STALE_SECONDS == 2_700
     assert DEFAULT_BRIDGE_SLOW_REQUEST_SECONDS == 300.0
     assert _is_synthetic_or_unpaid_scanner_ua("x402-census/0.1 (+https://goodmeta.co)") is True
+    assert _is_synthetic_or_unpaid_scanner_ua("Mozilla/5.0 (x402 census)") is True
+    assert _is_synthetic_or_unpaid_scanner_ua("FideRail-LivenessProbe/2.0") is True
+    assert _is_synthetic_or_unpaid_scanner_ua("phoenix402-radar/1.0") is True
     assert _is_synthetic_or_unpaid_scanner_ua("solana-endpoint-record/0.5") is True
     assert _is_synthetic_or_unpaid_scanner_ua("OCEAN_OBSERVER-002.1 (read-only public research)") is True
 
@@ -639,5 +642,60 @@ def test_market402_probe_filtered_as_unpaid_scanner() -> None:
     assert _is_synthetic_or_unpaid_scanner_ua("CustomVerifier/1.0 (no payment attached)") is True
     assert _is_synthetic_or_unpaid_scanner_ua("ElectraFinanceBot/1.0") is False
     assert _is_synthetic_or_unpaid_scanner_ua("httpx/0.28.1") is False
+
+
+def test_cycle2_http_499_triage_compact_prompt_and_32_tool_horizon_canaries(tmp_path: Path) -> None:
+    from swarm.extractor import _build_messages
+    from swarm.horizon_scout import _run_deterministic_canary_suite
+    from swarm.repair_agent import AutonomousRepairAgent
+
+    # 1. HorizonScout deterministic canary suite passes all 32 schemas + 15 dry-runs (incl. Tools #27-#32)
+    assert _run_deterministic_canary_suite() == []
+
+    # 2. Compact schema hint replaces verbose Draft 2020-12 JSON blob in user prompt
+    schema = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+            "headline": {"type": "string", "minLength": 1},
+            "bullet_points": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["headline", "bullet_points"],
+        "additionalProperties": False,
+    }
+    msgs = _build_messages("Acme Q4 summary", schema, "Summarize concisely.")
+    assert "headline*:string" in msgs[1]["content"]
+    assert "additionalProperties" not in msgs[1]["content"]
+
+    # 3. RepairAgent triages isolated 1x HTTP 499 as L1 while escalating >=2x bursts to L3
+    def _ok_health(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"status": "ok", "solana_enabled": True, "audit_receipt_enabled": True})
+
+    agent = AutonomousRepairAgent(
+        db_path=tmp_path / "ledger.db",
+        local_base_url="http://127.0.0.1:8000",
+        cmd_runner=lambda _cmd, timeout=5.0: (0, "active\n", ""),
+    )
+    with httpx.Client(transport=httpx.MockTransport(_ok_health)) as client:
+        dec_1x = agent._handle_caddy_error(
+            fingerprint="caddy_http_error:POST /api/v1/*:499",
+            evidence="Caddy access log recorded 1 response(s) with HTTP 499 on `POST /api/v1/*` (paid_attempt=True, sample User-Agent='agentic-router/0.1').",
+            repair_history={},
+            client=client,
+            now=1_900_000_000,
+        )
+        assert dec_1x.tier == "L1_AUTO"
+        assert dec_1x.escalation_level == "NONE"
+
+        dec_burst = agent._handle_caddy_error(
+            fingerprint="caddy_http_error:POST /api/v1/*:499",
+            evidence="Caddy access log recorded 3 response(s) with HTTP 499 on `POST /api/v1/*` (paid_attempt=True, sample User-Agent='agentic-router/0.1').",
+            repair_history={},
+            client=client,
+            now=1_900_000_000,
+        )
+        assert dec_burst.tier == "L3_ESCALATE"
+        assert dec_burst.escalation_level == "L3_ANTIGRAVITY"
+
 
 
