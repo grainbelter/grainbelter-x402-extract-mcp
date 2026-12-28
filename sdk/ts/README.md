@@ -1,17 +1,17 @@
-# `@ai-agentz/cleanroom` (TypeScript / Node SDK)
+# `ai-agentz-cleanroom` (TypeScript / Node SDK)
 
 Zero-dependency TypeScript/Node 20+ Privacy Cleanroom & Anti-RE Shield client SDK for [`x402-extract-mcp`](https://ai-agentz.com) using WebCrypto (`crypto.subtle`) + Node built-in `crypto` and `fetch`.
 
 ## Installation
 
 ```bash
-npm install @ai-agentz/cleanroom
+npm install ai-agentz-cleanroom
 ```
 
 ## 3-Line Quickstart
 
 ```ts
-import { CleanroomGuard } from "@ai-agentz/cleanroom";
+import { CleanroomGuard } from "ai-agentz-cleanroom";
 
 const guard = new CleanroomGuard(); // free keyless sandbox (10 calls/day/IP) at https://ai-agentz.com
 // Or use a $19/mo Starter B2B API key from https://ai-agentz.com/shield:
