@@ -54,7 +54,7 @@ Autonomous AI agents settling over public chains (138M+ x402 payments in 2026 ac
 - Publish a drop-in **10-line GitHub Action** running `ootle_template_privacy_auditor` (`#31`) on every Tari Ootle template PR to eliminate privacy regressions across the ecosystem.
 
 ### Milestone 3 — End-to-End Developer Guide, SDKs & Public Verification Demo (Week 6)
-- Expand MIT Python (`ai-agentz-cleanroom`) & TypeScript (`@ai-agentz/cleanroom`) + `examples/x402-spend-guard-starter` demos showing the full 4-step loop:
+- Expand MIT Python (`ai-agentz-cleanroom`) & TypeScript (`ai-agentz-cleanroom`) + `examples/x402-spend-guard-starter` demos showing the full 4-step loop:
   1. Verify counterparty KYA Trust Card (`#32`, e.g., `GET /api/v1/kya/official-mcpmultitool`)
   2. Policy co-sign `$1–$500+` confidential spend (`#29`)
   3. Generate RAM-only View-Key selective-disclosure audit pack (`#30`)

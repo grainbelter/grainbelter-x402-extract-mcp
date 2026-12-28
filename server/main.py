@@ -4259,15 +4259,16 @@ def create_app(
         lines = [
             "# ai-agentz.com — Zero-Retention Privacy Cleanroom, Anti-RE Shield & x402 Trust Clearinghouse (v2.5.1)",
             "",
-            f"> Deterministic zero-retention PII/HIPAA/Secrets/Finance/Contract Privacy Cleanroom ($0.010/call), Anti-RE Shield (bundle/HAR exposure audits & issuer-pinned Ed25519 clone canaries), Confidential A2A Trust Loop (KYA, Spend Co-Signer, ERC-8183, AP2, Audit Packs, Ootle), EU AI Act Art. 12 hash-chained ES256 audit receipts, and live Base/Solana/web intelligence across {tool_total} MCP & REST tools on {net_label} (Coinbase CDP Bazaar {cdp_total}/{cdp_total} · PayAI Bazaar {tool_total}/{tool_total}).",
+            f"> Deterministic zero-retention PII/HIPAA/Secrets/Finance/Contract Privacy Cleanroom ($0.010/call), Anti-RE Shield (bundle/HAR exposure audits & issuer-pinned Ed25519 clone canaries), Confidential A2A Trust Loop (KYA, Spend Co-Signer, ERC-8183, AP2, Audit Packs, Ootle), EU AI Act Art. 12 hash-chained ES256 audit receipts, and live Base/Solana/web intelligence across {tool_total} MCP & REST tools on {net_label} (Coinbase CDP Bazaar {cdp_total}/{cdp_total} · PayAI Bazaar {cdp_total}/{cdp_total}).",
             "",
             "## Instant Keyless Free Sandbox (No Wallet or API Key Required)",
             "- Send `X-Cleanroom-Sandbox: true` on any of the 5 core Cleanroom tools (10 free calls/day/IP, <=2KB) and receive a real signed ES256 `X-Swarm-Audit-Receipt`.",
             f"- Interactive Browser Playground + 1-Click Card Checkout ($1 = 100 tokens / $5 = 500 tokens / $25 = 2,500 tokens) + Monthly API Keys ($19/mo Starter = 5,000 credits / $79/mo Team = 25,000 credits / $349/mo Agency = 125,000 credits across all {len(ordered_specs)} tools): {base}/",
             "",
-            "## 3-Line Python & TypeScript SDKs (v0.2.0 — Cleanroom, Anti-RE Shield, XChaCha20 E2E, ES256 & Pinned Ed25519 Verification)",
+            "## 3-Line Python & TypeScript SDKs (v0.2.0 — Live on PyPI & npm: Cleanroom, Anti-RE Shield, XChaCha20 E2E, ES256 & Pinned Ed25519 Verification)",
             "```bash",
-            'pip install "git+https://github.com/grainbelter/grainbelter-x402-extract-mcp.git#subdirectory=sdk/python"',
+            "pip install ai-agentz-cleanroom    # Python SDK (PyPI)",
+            "npm install ai-agentz-cleanroom    # TypeScript / Node 20+ SDK (npm)",
             "```",
             "```python",
             "from ai_agentz_cleanroom import CleanroomGuard",
@@ -4765,7 +4766,7 @@ def create_app(
             for spec in active_specs
         )
         sdk_example = (
-            '# Install Python SDK v0.2.0: pip install "git+https://github.com/grainbelter/grainbelter-x402-extract-mcp.git#subdirectory=sdk/python"\n'
+            "# Install Python SDK v0.2.0 (PyPI): pip install ai-agentz-cleanroom\n"
             "from ai_agentz_cleanroom import CleanroomGuard\n\n"
             "guard = CleanroomGuard(\n"
             f'    base_url="{base}",\n'
@@ -4781,8 +4782,8 @@ def create_app(
             '  -d \'{"text":"Contact alice@acme.io, SSN 123-45-6789"}\''
         )
         ts_example = (
-            '// TypeScript SDK v0.2.0 (@ai-agentz/cleanroom) — Cleanroom, Anti-RE Shield, Sandbox, API Key, Blind-x402, or @x402/fetch\n'
-            'import { CleanroomGuard } from "@ai-agentz/cleanroom";\n'
+            "// Install TypeScript SDK v0.2.0 (npm): npm install ai-agentz-cleanroom\n"
+            'import { CleanroomGuard } from "ai-agentz-cleanroom";\n'
             "const guard = new CleanroomGuard({\n"
             f'  baseUrl: "{base}",\n'
             '  mode: "sandbox", // or mode: "api_key", apiKey: process.env.AI_AGENTZ_API_KEY\n'
@@ -5882,8 +5883,8 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
             "from ai_agentz_cleanroom import verify_ed25519_ownership_receipt\n\n"
             f'card = httpx.get("{base}/.well-known/agent-card.json").json()\n'
             "ok = verify_ed25519_ownership_receipt(receipt, agent_card=card)  # rejects forged/self-signed receipts\n\n"
-            "// TypeScript SDK v0.2.0 (@ai-agentz/cleanroom) — full UTF-8 cross-SDK parity\n"
-            'import { verifyEd25519OwnershipReceipt } from "@ai-agentz/cleanroom";\n'
+            "// TypeScript SDK v0.2.0 (npm: ai-agentz-cleanroom) — full UTF-8 cross-SDK parity\n"
+            'import { verifyEd25519OwnershipReceipt } from "ai-agentz-cleanroom";\n'
             f'const card = await fetch("{base}/.well-known/agent-card.json").then((r) => r.json());\n'
             "const verified = await verifyEd25519OwnershipReceipt(receipt, { agentCard: card });"
         )

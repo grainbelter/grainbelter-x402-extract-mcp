@@ -667,8 +667,14 @@ class StructuredExtractor:
         instruction: str | None,
         http_client: httpx.AsyncClient | None = None,
         system_prompt: str | None = None,
+        max_predict_tokens: int | None = None,
     ) -> str:
-        num_predict = max(128, int(os.getenv("OLLAMA_NUM_PREDICT", "384")))
+        default_predict = max(128, int(os.getenv("OLLAMA_NUM_PREDICT", "384")))
+        num_predict = (
+            min(default_predict, max(64, int(max_predict_tokens)))
+            if max_predict_tokens is not None
+            else default_predict
+        )
         num_ctx = max(1024, int(os.getenv("OLLAMA_NUM_CTX", "2048")))
         payload = {
             "model": self.config.ollama_model,
@@ -731,6 +737,7 @@ class StructuredExtractor:
         harness_version: str | None = None,
         cache_tool_name: str = "extract_structured_json",
         bypass_cache: bool = False,
+        max_predict_tokens: int | None = None,
     ) -> ExtractionResult:
         """Fetch/clean HTML with SSRF protection, check verified TTL cache, run bounded Tier 1 Ollama, verify, and optionally escalate."""
         from jsonschema import Draft202012Validator, SchemaError
@@ -979,6 +986,7 @@ class StructuredExtractor:
                 instruction=instruction,
                 http_client=http_client,
                 system_prompt=system_prompt,
+                max_predict_tokens=max_predict_tokens,
             )
             tier1_verification = verify_json_output(raw_tier1, schema, strip_fences=True)
         except OllamaQueueTimeoutError as exc:

@@ -473,7 +473,10 @@ async def run_classify_content_json(
     }
     source_html = html if html is not None else None
     source_text = text if (html is None and text) else None
-    prompt_note = instruction or f"Classify the content into exactly one of: {', '.join(unique_cats)}."
+    prompt_note = (
+        instruction
+        or f"Classify the content into exactly one of: {', '.join(unique_cats)}. Keep rationale concise (<=15 words)."
+    )
 
     res = await extractor.extract(
         url=url,
@@ -485,6 +488,7 @@ async def run_classify_content_json(
         system_prompt=system_prompt,
         harness_version=harness_version,
         cache_tool_name=tool_name,
+        max_predict_tokens=96,
     )
     return ToolExecutionResult(
         passed=res.passed,
@@ -548,7 +552,7 @@ async def run_summarize_structured_json(
     source_text = text if (html is None and text) else None
     prompt_note = (
         instruction
-        or f"Summarize the content into a concise headline, {min_bullets}-{max_bullets} factual bullet points, and key entities."
+        or f"Summarize concisely into a short headline, {min_bullets}-{max_bullets} brief factual bullet points, and key entities."
     )
 
     res = await extractor.extract(
@@ -561,6 +565,7 @@ async def run_summarize_structured_json(
         system_prompt=system_prompt,
         harness_version=harness_version,
         cache_tool_name=tool_name,
+        max_predict_tokens=220,
     )
     return ToolExecutionResult(
         passed=res.passed,

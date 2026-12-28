@@ -690,8 +690,11 @@ async def test_cycle1_bazaar_examples_kya_showcase_and_plaintext_fastpath(
 
     monkeypatch.setattr(extractor_mod, "clean_dom", _boom_clean_dom)
 
-    async def _fake_ollama(self, *, cleaned_text: str, **_kwargs) -> str:
+    async def _fake_ollama(self, *, cleaned_text: str, max_predict_tokens=None, **_kwargs) -> str:
         assert "Acme Corp" in cleaned_text
+        if max_predict_tokens == 96:
+            return json.dumps({"category": "positive", "confidence": 0.95, "rationale": "Strong revenue growth."})
+        assert max_predict_tokens == 220
         return json.dumps(
             {
                 "headline": "Acme Q4 Summary",
@@ -710,5 +713,22 @@ async def test_cycle1_bazaar_examples_kya_showcase_and_plaintext_fastpath(
     )
     assert res.passed is True
     assert res.data and res.data["headline"] == "Acme Q4 Summary"
+
+    from swarm.tools import run_classify_content_json
+
+    res_cls = await run_classify_content_json(
+        extractor=ext,
+        text="  Acme Corp revenue grew 40% in Q4.  ",
+        categories=["positive", "neutral", "negative"],
+    )
+    assert res_cls.passed is True
+    assert res_cls.data and res_cls.data["category"] == "positive"
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://ai-agentz.com") as client:
+        for route in ("/", "/shield", "/llms.txt"):
+            r_doc = await client.get(route, headers={"Host": "ai-agentz.com"})
+            assert r_doc.status_code == 200
+            assert "@ai-agentz/cleanroom" not in r_doc.text
+            assert "ai-agentz-cleanroom" in r_doc.text
 
 

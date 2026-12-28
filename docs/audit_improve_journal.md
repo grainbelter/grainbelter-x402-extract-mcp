@@ -68,3 +68,22 @@ This journal persists empirical baselines, faults repaired, market winner/underp
   1. Zero `colab_24x7_heartbeat_stale` alerts under the `:17` hourly GHA cron + `12h` threshold.
   2. Zero paid `HTTP 499` client aborts from `agentic-router/0.1` once `swarm/extractor.py` compact prompt + `384`-token cap syncs to VPS.
   3. Continued organic quote-to-settlement growth on newly PayAI-indexed Tools `#18–#32` and repeat velocity on our 15 winning sub-penny tools.
+
+---
+
+## Cycle #3 — 2026-12-28 17:15 UTC (11:15 AM CST — Interactive VPS Forensic Run)
+- **Live System & Registry Verification:**
+  - All `16/16` live routes across `https://ai-agentz.com` and `https://mcpmultitool.com` (`200 OK`, `80–243ms`), `RAM 2,840/7,424 MB`, `DISK 9.4/155 GB (7%)`, `7/7` systemd services & timers `active`, `0` journalctl warnings/errors in 12h.
+  - **Dual-Bazaar & Dual-SDK Milestones Live:** CDP **`64/64`** + PayAI **`64/64`** (**`128/128`** parity), PyPI **`ai-agentz-cleanroom` `0.2.0`** live, and npm **`ai-agentz-cleanroom` `0.2.0`** live & propagated (`latest: 0.2.0`).
+- **VPS Deep Forensic Findings (SQLite Organic Ledger + 12h Caddy Access Logs):**
+  - **Organic Buyer Cohorts:** `35` organic calls (`\$0.112` USDC) across **`11` unique paying wallets** (`10` Base + `1` Solana). Top 3 repeat power wallets (`0xeda6e1203f...` `9` calls, `0xa1d1c0cf71...` `8` calls, `0x20bba3132e...` `8` calls) drive **`71.4%`** of total volume.
+  - **Smoking Gun #1 (`agentic-router/0.1` Paid `HTTP 499` at `14.78s`):** Caddy logs proved `agentic-router/0.1 (+https://agenticrouter.io)` generated **5 of our last 6 paid calls** (`0.73–0.88s` on deterministic tools) and hit a `15.0s` client timeout (`14.78s` `HTTP 499`) on `POST /api/v1/classify_content_json`! Live VPS Ollama benchmark reproduced `16.78s` (`69` tokens) under the old `384`-token budget vs. **`9.93s` (`35` tokens, `-40.8%` latency cut!)** under our tuned `96`-token budget + concise rationale instruction!
+  - **Smoking Gun #2 (Live Website & Docs Broken SDK Copy):** `/llms.txt`, `ai-agentz.com/`, `/shield`, `README.md`, and `docs/` still showed legacy `git+https://...` and nonexistent `@ai-agentz/cleanroom` imports instead of our live `pip install ai-agentz-cleanroom` and `npm install ai-agentz-cleanroom` (`v0.2.0`).
+  - **Smoking Gun #3 (`axios/1.20.0` Resolved):** Caddy logs proved `axios/1.20.0` ran two clean 32-tool discovery sweeps across `/mcp` (`64` GET + `64` POST 402) and newly PayAI-seeded REST tools (`#24`, `#27–#32`) — confirming our `128/128` catalog is actively indexed across ecosystem routers.
+- **2 High-ROI Improvements Shipped, Verified (`42/42` pytest), Pushed & Deployed Live:**
+  1. **Per-Tool Output Token Budgets (`swarm/extractor.py` + `swarm/tools.py`):** Added `max_predict_tokens` (`96` + concise `<=15`-word rationale on `classify_content_json`; `220` + concise bullets on `#1` earner `summarize_structured_json`) — empirically cutting live VPS `classify_content_json` latency from **`16.78s` → `9.93s` (`-40.8%`)**, safely inside `agentic-router/0.1`'s `15s` client timeout!
+  2. **Live PyPI + npm `v0.2.0` Copy & `64/64` PayAI Parity (`server/main.py`, `README.md`, `docs/`):** Eliminated all broken `@ai-agentz/cleanroom` imports and slow `git+https://...` install strings across `/`, `/shield`, `/llms.txt`, `README.md`, and docs, replacing them with live 1-line `pip install ai-agentz-cleanroom` & `npm install ai-agentz-cleanroom` commands and `PayAI Bazaar 64/64`.
+- **Cycle #4 Measurement Hypotheses (Check at 2026-12-29 04:30 UTC / 10:30 PM CST):**
+  1. Zero paid `HTTP 499` timeouts from `agentic-router/0.1` on `classify_content_json` / `summarize_structured_json` (p95 `<12s`).
+  2. First npm/PyPI `ai-agentz-cleanroom` installs & Cleanroom sandbox/API-key conversions from updated `/`, `/shield`, and `/llms.txt` copy.
+  3. Repeat organic settlements across newly PayAI-indexed `#18–#32` and continued `128/128` Bazaar + `32/32` HorizonScout green streak.

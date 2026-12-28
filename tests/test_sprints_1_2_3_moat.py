@@ -809,7 +809,8 @@ def test_sprint1_v212_redenomination_stripe_webhook_self_describing_and_sdk_pers
             assert "example" in oas["paths"][path]["post"]["requestBody"]["content"]["application/json"]
 
         llms = client.get("/llms.txt").text
-        assert 'pip install "git+https://github.com/grainbelter/grainbelter-x402-extract-mcp.git#subdirectory=sdk/python"' in llms
+        assert "pip install ai-agentz-cleanroom" in llms
+        assert "npm install ai-agentz-cleanroom" in llms
         assert "100 tokens" in llms and "500 tokens" in llms and "2,500 tokens" in llms
 
         home = client.get("/").text

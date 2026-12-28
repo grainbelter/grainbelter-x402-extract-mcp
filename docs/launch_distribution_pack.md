@@ -11,7 +11,7 @@
   - **Starter:** `$19/mo` → **5,000 credits/mo** (`$0.0038/cr`, flat key, zero seat fees)
   - **Team:** `$79/mo` → **25,000 credits/mo** (`$0.0032/cr`, beats per-seat AppSec/DevSecOps tools)
   - **Agency & Compliance:** `$349/mo` → **125,000 credits/mo** (`$0.0028/cr`, strict 5× ladder for regulated AI agencies & high-volume A2A oracles)
-- **Open-Source Repo & MIT SDKs:** https://github.com/grainbelter/grainbelter-x402-extract-mcp (`pip install ai-agentz-cleanroom`, `npm install @ai-agentz/cleanroom`)
+- **Open-Source Repo & MIT SDKs:** https://github.com/grainbelter/grainbelter-x402-extract-mcp (`pip install ai-agentz-cleanroom`, `npm install ai-agentz-cleanroom`)
 - **Discovery Parity:** Official MCP Registry (`com.mcpmultitool/mcp` + `com.ai-agentz/x402-extract-mcp`), Coinbase CDP Bazaar, PayAI Bazaar, Glama, ERC-8004 (`/.well-known/erc-8004.json`), `/openapi.json`, `/llms.txt`
 
 ---

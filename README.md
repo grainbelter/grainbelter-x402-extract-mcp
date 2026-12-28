@@ -26,7 +26,8 @@ Every paid request enforces **Zero-Debit-on-Failure**, **Privacy-Preserving Exec
 Try the Privacy Cleanroom **free right now** (no wallet or API key required — up to 10 keyless sandbox calls/day/IP with real ES256 `X-Swarm-Audit-Receipt` chaining):
 
 ```bash
-pip install "git+https://github.com/grainbelter/grainbelter-x402-extract-mcp.git#subdirectory=sdk/python"
+pip install ai-agentz-cleanroom    # Python SDK v0.2.0 (PyPI)
+npm install ai-agentz-cleanroom    # TypeScript / Node 20+ SDK v0.2.0 (npm)
 ```
 
 ```python
@@ -40,8 +41,8 @@ assert res.receipt_verified and "[REDACTED:SSN]" in res.data["redacted_text"]
 - **MIT Spend-Guard Starter Kit (Tool #32 KYA + Tool #29 Co-Signer):** [`examples/x402-spend-guard-starter/`](examples/x402-spend-guard-starter/README.md) (`spend_guard.py` + zero-dep `spend_guard.mjs`)
 - **Offline Audit Pack Verifier (Merkle Root + ES256 JWS):** [`examples/verify_audit_pack_offline.py`](examples/verify_audit_pack_offline.py)
 - **Tari Ootle Sample Templates (Good + Bad Fixtures for Tool #31):** [`examples/ootle_templates/`](examples/ootle_templates/)
-- **Python SDK:** [`sdk/python/README.md`](sdk/python/README.md) (`ai-agentz-cleanroom`)
-- **TypeScript / Node 22 SDK:** [`sdk/ts/README.md`](sdk/ts/README.md) (`@ai-agentz/cleanroom`, zero runtime dependencies)
+- **Python SDK (PyPI):** [`sdk/python/README.md`](sdk/python/README.md) (`pip install ai-agentz-cleanroom`)
+- **TypeScript / Node 20+ SDK (npm):** [`sdk/ts/README.md`](sdk/ts/README.md) (`npm install ai-agentz-cleanroom`, zero runtime dependencies)
 
 ---
 
