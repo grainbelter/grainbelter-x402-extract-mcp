@@ -676,13 +676,13 @@ def test_triad_v211_reliability_security_and_conversion_upgrades(
         assert llms.index("x402_cleanroom_pii_firewall") < llms.index("validate_json_schema")
 
         oas = client.get("/openapi.json").json()
-        assert oas["info"]["version"] == "2.3.2"
+        assert oas["info"]["version"] == "2.5.1"
         assert "/api/v1/blind/mint/fiat-checkout" in oas["paths"]
         pii_params = {p["name"] for p in oas["paths"]["/api/v1/x402_cleanroom_pii_firewall"]["post"]["parameters"]}
         assert {"X-Blind-x402-Token", "X-Cleanroom-Sandbox", "X-Swarm-Prev-Receipt"}.issubset(pii_params)
 
         mcp_card = client.get("/.well-known/mcp.json").json()
-        assert mcp_card["version"] == "2.3.2"
+        assert mcp_card["version"] == "2.5.1"
         assert "32 x402 v2" in mcp_card["description"]
 
         paycheck = client.get("/.well-known/paycheck.json").json()
@@ -1298,7 +1298,7 @@ def test_v242_stripe_webhook_hardening_disputes_and_b2b_telemetry(
                     "chain_id": "eip155:8453",
                     "token_address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
                     "max_amount": "50.00",
-                    "expires_at": "2027-01-01T00:00:00Z",
+                    "expires_at": "2028-01-01T00:00:00Z",
                 },
                 "proposed_action": {
                     "chain_id": "eip155:8453",

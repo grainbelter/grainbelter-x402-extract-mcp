@@ -163,6 +163,7 @@ _SYNTHETIC_UA_TOKENS = (
     "vokkobot",
     "younanix-x402-benchmark",
     "sovereignbench-ai",
+    "market402probe",
 )
 
 # Self-declared unpaid bots, uptime monitors, crawlers, and directory indexers.
@@ -171,7 +172,9 @@ _SELF_DECLARED_UNPAID_UA_PHRASES = (
     "never pays",
     "never-pays",
     "no payment is made",
+    "no payment attached",
     "no payments",
+    "verification probe",
     "health check",
     "unpaid",
     "list-only",

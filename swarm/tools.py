@@ -471,16 +471,14 @@ async def run_classify_content_json(
         "required": ["category", "confidence", "rationale"],
         "additionalProperties": False,
     }
-    source_html = (
-        html
-        if html is not None
-        else (f"<html><body><main>{_html_escape(text)}</main></body></html>" if text else None)
-    )
+    source_html = html if html is not None else None
+    source_text = text if (html is None and text) else None
     prompt_note = instruction or f"Classify the content into exactly one of: {', '.join(unique_cats)}."
 
     res = await extractor.extract(
         url=url,
         html=source_html,
+        raw_text=source_text,
         schema=schema,
         instruction=prompt_note,
         http_client=http_client,
@@ -546,11 +544,8 @@ async def run_summarize_structured_json(
         "required": ["headline", "bullet_points", "key_entities"],
         "additionalProperties": False,
     }
-    source_html = (
-        html
-        if html is not None
-        else (f"<html><body><main>{_html_escape(text)}</main></body></html>" if text else None)
-    )
+    source_html = html if html is not None else None
+    source_text = text if (html is None and text) else None
     prompt_note = (
         instruction
         or f"Summarize the content into a concise headline, {min_bullets}-{max_bullets} factual bullet points, and key entities."
@@ -559,6 +554,7 @@ async def run_summarize_structured_json(
     res = await extractor.extract(
         url=url,
         html=source_html,
+        raw_text=source_text,
         schema=schema,
         instruction=prompt_note,
         http_client=http_client,

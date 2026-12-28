@@ -633,3 +633,82 @@ async def test_phase0_v251_hardening_showcase_kya_fixtures_and_offline_verifier(
         r_leaky = await client.post("/api/v1/ootle_template_privacy_auditor", headers=headers, json={"rust_source": leaky_src})
         assert r_leaky.status_code == 200 and r_leaky.json()["data"]["verdict"] == "FAIL"
 
+
+@pytest.mark.asyncio
+async def test_cycle1_bazaar_examples_kya_showcase_and_plaintext_fastpath(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    from server.x402_middleware import build_full_pricing_registry
+    from swarm import extractor as extractor_mod
+    from swarm.extractor import ExtractorConfig, StructuredExtractor
+    from swarm.tools import run_summarize_structured_json
+
+    app, _ledger, raw_key, _key_hash = _make_app_and_key(tmp_path, initial_credits=400)
+    headers = {
+        "Host": "mcpmultitool.com",
+        "Authorization": f"Bearer {raw_key}",
+        "Content-Type": "application/json",
+    }
+    specs = {s.tool_name: s for s in build_full_pricing_registry().list_active()}
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://mcpmultitool.com") as client:
+        # 1. Tool #32 Bazaar example verifies official-mcpmultitool as VALID (never CARD_NOT_FOUND)
+        kya_body = specs["agent_kya_attestation"].bazaar_http_extension(public_base_url="https://mcpmultitool.com")["info"]["input"]["body"]
+        assert kya_body["payload"]["card_id"] == "official-mcpmultitool"
+        r32 = await client.post("/api/v1/agent_kya_attestation", headers=headers, json=kya_body)
+        assert r32.status_code == 200, r32.text
+        d32 = r32.json()
+        assert d32["verified"] is True
+        assert d32["data"]["verdict"] == "VALID"
+        assert d32["data"]["card_record"]["showcase"] is True
+        assert d32["data"]["failure_reasons"] == []
+
+        # Revoking the built-in showcase card must remain rejected (immutable)
+        r32_rev = await client.post(
+            "/api/v1/agent_kya_attestation",
+            headers=headers,
+            json={
+                "operation": "revoke",
+                "payload": {"card_id": "official-mcpmultitool", "issuer_signature_b64url": "AAAA"},
+            },
+        )
+        assert r32_rev.status_code == 422 or r32_rev.json().get("verified") is False
+
+        # 2. Tool #28 Bazaar example expires >= 2028 and evaluates to ALLOW today
+        mnd_body = specs["verify_intent_mandate"].bazaar_http_extension(public_base_url="https://mcpmultitool.com")["info"]["input"]["body"]
+        assert mnd_body["intent_mandate"]["expires_at"] >= "2028-01-01T00:00:00Z"
+        r28 = await client.post("/api/v1/verify_intent_mandate", headers=headers, json=mnd_body)
+        assert r28.status_code == 200, r28.text
+        d28 = r28.json()
+        assert d28["verified"] is True
+        assert d28["data"]["verdict"] == "ALLOW"
+
+    # 3. Plain-text summarize_structured_json (#1 revenue winner) bypasses clean_dom()
+    def _boom_clean_dom(*_args, **_kwargs):
+        raise AssertionError("clean_dom() must not run on plain-text fast path")
+
+    monkeypatch.setattr(extractor_mod, "clean_dom", _boom_clean_dom)
+
+    async def _fake_ollama(self, *, cleaned_text: str, **_kwargs) -> str:
+        assert "Acme Corp" in cleaned_text
+        return json.dumps(
+            {
+                "headline": "Acme Q4 Summary",
+                "bullet_points": ["Acme Corp revenue grew 40%."],
+                "key_entities": ["Acme Corp"],
+            }
+        )
+
+    monkeypatch.setattr(StructuredExtractor, "_invoke_ollama", _fake_ollama)
+    ext = StructuredExtractor(config=ExtractorConfig())
+    res = await run_summarize_structured_json(
+        extractor=ext,
+        text="  Acme   Corp   revenue   grew 40% in Q4.  ",
+        min_bullets=1,
+        max_bullets=3,
+    )
+    assert res.passed is True
+    assert res.data and res.data["headline"] == "Acme Q4 Summary"
+
+

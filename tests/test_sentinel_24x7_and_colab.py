@@ -626,3 +626,18 @@ def test_triad_sentinel_hardening_public_log_sanitization_and_race_free_queue_co
     assert q_after["colab_heartbeat"]["bridge_latency_ms"] == 120.5
     assert q_after["colab_heartbeat"]["checks_completed"] == 10
 
+
+def test_market402_probe_filtered_as_unpaid_scanner() -> None:
+    from swarm.sentinel_24x7 import _is_synthetic_or_unpaid_scanner_ua
+
+    assert (
+        _is_synthetic_or_unpaid_scanner_ua(
+            "Market402Probe/0.1 (+https://market402.com; verification probe; no payment attached)"
+        )
+        is True
+    )
+    assert _is_synthetic_or_unpaid_scanner_ua("CustomVerifier/1.0 (no payment attached)") is True
+    assert _is_synthetic_or_unpaid_scanner_ua("ElectraFinanceBot/1.0") is False
+    assert _is_synthetic_or_unpaid_scanner_ua("httpx/0.28.1") is False
+
+

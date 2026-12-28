@@ -510,6 +510,7 @@ def compute_result_cache_key(
     *,
     url: str | None,
     html: str | None,
+    raw_text: str | None = None,
     instruction: str | None,
     schema: dict[str, Any],
     harness_version: str,
@@ -517,8 +518,14 @@ def compute_result_cache_key(
 ) -> tuple[str, str, str]:
     """Build canonical SHA-256 (cache_key, source_hash, schema_hash) for verified-result caching."""
     norm_instruction = (instruction or "").strip()
-    if html is not None:
+    if raw_text is not None:
         source_obj: dict[str, Any] = {
+            "kind": "text",
+            "content": raw_text,
+            "instruction": norm_instruction,
+        }
+    elif html is not None:
+        source_obj = {
             "kind": "html",
             "content": html,
             "instruction": norm_instruction,
@@ -697,6 +704,7 @@ class StructuredExtractor:
         schema: dict[str, Any],
         url: str | None = None,
         html: str | None = None,
+        raw_text: str | None = None,
         instruction: str | None = None,
         http_client: httpx.AsyncClient | None = None,
         system_prompt: str | None = None,
@@ -756,13 +764,13 @@ class StructuredExtractor:
                 source_url=url,
             )
 
-        if not url and html is None:
+        if not url and html is None and raw_text is None:
             issue = VerificationIssue(
                 path="/",
                 schema_path="/",
                 validator="input_error",
                 constraint="missing_source",
-                message="Either 'url' or 'html' must be provided.",
+                message="Either 'url', 'html', or 'text' must be provided.",
             )
             verification = VerificationResult(
                 passed=False,
@@ -781,7 +789,7 @@ class StructuredExtractor:
             )
 
         # Security invariant: asynchronously validate outbound URL BEFORE checking cache so SSRF targets are never served from cache.
-        if html is None and url is not None:
+        if html is None and raw_text is None and url is not None:
             try:
                 await resolve_and_validate_outbound_url(
                     url,
@@ -824,6 +832,7 @@ class StructuredExtractor:
             cache_key, source_hash, schema_hash = compute_result_cache_key(
                 url=url,
                 html=html,
+                raw_text=raw_text,
                 instruction=instruction,
                 schema=schema,
                 harness_version=effective_harness,
@@ -855,89 +864,92 @@ class StructuredExtractor:
                     )
             self._record_cache_metric(cache_tool_name, "miss")
 
-        raw_html = html
-        if raw_html is None and url is not None:
-            try:
-                raw_html = await fetch_html(
-                    url,
-                    timeout_seconds=self.config.http_timeout_seconds,
-                    client=http_client,
-                    max_response_bytes=self.config.max_response_bytes,
-                    max_redirects=self.config.max_redirects,
-                    allow_private_urls=self.config.allow_private_urls,
-                    dns_resolver=self.dns_resolver,
-                )
-            except SSRFBlockedError as exc:
-                issue = VerificationIssue(
-                    path="/",
-                    schema_path="/",
-                    validator="ssrf_blocked",
-                    constraint="ssrf_guard",
-                    message=str(exc),
-                )
-                verification = VerificationResult(
-                    passed=False,
-                    data=None,
-                    errors=[issue],
-                    error_hash=compute_error_hash([issue]),
-                )
-                return ExtractionResult(
-                    passed=False,
-                    data=None,
-                    tier_used="none",
-                    model_used=self.config.ollama_model,
-                    verification=verification,
-                    cleaned_dom_chars=0,
-                    source_url=url,
-                )
-            except ResponseTooLargeError as exc:
-                issue = VerificationIssue(
-                    path="/",
-                    schema_path="/",
-                    validator="response_too_large",
-                    constraint="max_response_bytes",
-                    message=str(exc),
-                )
-                verification = VerificationResult(
-                    passed=False,
-                    data=None,
-                    errors=[issue],
-                    error_hash=compute_error_hash([issue]),
-                )
-                return ExtractionResult(
-                    passed=False,
-                    data=None,
-                    tier_used="none",
-                    model_used=self.config.ollama_model,
-                    verification=verification,
-                    cleaned_dom_chars=0,
-                    source_url=url,
-                )
-            except Exception as exc:
-                issue = VerificationIssue(
-                    path="/",
-                    schema_path="/",
-                    validator="fetch_error",
-                    constraint=type(exc).__name__,
-                    message=f"Failed to fetch URL: {exc}",
-                )
-                verification = VerificationResult(
-                    passed=False,
-                    data=None,
-                    errors=[issue],
-                    error_hash=compute_error_hash([issue]),
-                )
-                return ExtractionResult(
-                    passed=False,
-                    data=None,
-                    tier_used="none",
-                    model_used=self.config.ollama_model,
-                    verification=verification,
-                    cleaned_dom_chars=0,
-                    source_url=url,
-                )
+        if raw_text is not None:
+            cleaned_text = " ".join(raw_text.split())[: self.config.max_dom_chars]
+        else:
+            raw_html = html
+            if raw_html is None and url is not None:
+                try:
+                    raw_html = await fetch_html(
+                        url,
+                        timeout_seconds=self.config.http_timeout_seconds,
+                        client=http_client,
+                        max_response_bytes=self.config.max_response_bytes,
+                        max_redirects=self.config.max_redirects,
+                        allow_private_urls=self.config.allow_private_urls,
+                        dns_resolver=self.dns_resolver,
+                    )
+                except SSRFBlockedError as exc:
+                    issue = VerificationIssue(
+                        path="/",
+                        schema_path="/",
+                        validator="ssrf_blocked",
+                        constraint="ssrf_guard",
+                        message=str(exc),
+                    )
+                    verification = VerificationResult(
+                        passed=False,
+                        data=None,
+                        errors=[issue],
+                        error_hash=compute_error_hash([issue]),
+                    )
+                    return ExtractionResult(
+                        passed=False,
+                        data=None,
+                        tier_used="none",
+                        model_used=self.config.ollama_model,
+                        verification=verification,
+                        cleaned_dom_chars=0,
+                        source_url=url,
+                    )
+                except ResponseTooLargeError as exc:
+                    issue = VerificationIssue(
+                        path="/",
+                        schema_path="/",
+                        validator="response_too_large",
+                        constraint="max_response_bytes",
+                        message=str(exc),
+                    )
+                    verification = VerificationResult(
+                        passed=False,
+                        data=None,
+                        errors=[issue],
+                        error_hash=compute_error_hash([issue]),
+                    )
+                    return ExtractionResult(
+                        passed=False,
+                        data=None,
+                        tier_used="none",
+                        model_used=self.config.ollama_model,
+                        verification=verification,
+                        cleaned_dom_chars=0,
+                        source_url=url,
+                    )
+                except Exception as exc:
+                    issue = VerificationIssue(
+                        path="/",
+                        schema_path="/",
+                        validator="fetch_error",
+                        constraint=type(exc).__name__,
+                        message=f"Failed to fetch URL: {exc}",
+                    )
+                    verification = VerificationResult(
+                        passed=False,
+                        data=None,
+                        errors=[issue],
+                        error_hash=compute_error_hash([issue]),
+                    )
+                    return ExtractionResult(
+                        passed=False,
+                        data=None,
+                        tier_used="none",
+                        model_used=self.config.ollama_model,
+                        verification=verification,
+                        cleaned_dom_chars=0,
+                        source_url=url,
+                    )
 
-        cleaned_text = clean_dom(raw_html or "", max_chars=self.config.max_dom_chars)
+            cleaned_text = clean_dom(raw_html or "", max_chars=self.config.max_dom_chars)
 
         raw_tier1: str | None = None
         try:

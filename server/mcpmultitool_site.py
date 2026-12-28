@@ -86,7 +86,7 @@ MCPMULTITOOL_JS = r"""(function () {
               chain_id: "eip155:8453",
               token_address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
               max_amount: "50.00",
-              expires_at: "2027-01-01T00:00:00Z"
+              expires_at: "2028-01-01T00:00:00Z"
             },
             proposed_action: {
               chain_id: "eip155:8453",
@@ -443,7 +443,7 @@ def render_mcpmultitool_landing_html(
         '      "chain_id": "eip155:8453",\n'
         '      "token_address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",\n'
         '      "max_amount": "50.00", "allowed_merchant_domains": ["mcpmultitool.com"],\n'
-        '      "expires_at": "2027-01-01T00:00:00Z"\n'
+        '      "expires_at": "2028-01-01T00:00:00Z"\n'
         '    },\n'
         '    "proposed_action": {\n'
         '      "chain_id": "eip155:8453",\n'

@@ -348,7 +348,7 @@ _CURATED_TOOL_EXAMPLES: dict[str, dict[str, Any]] = {
             "allowed_merchant_domains": ["mcpmultitool.com"],
             "allowed_actions": ["purchase_credits"],
             "not_before": "2026-01-01T00:00:00Z",
-            "expires_at": "2027-01-01T00:00:00Z",
+            "expires_at": "2028-01-01T00:00:00Z",
         },
         "proposed_action": {
             "mandate_id": "ap2-mnd-001",
@@ -402,8 +402,8 @@ _CURATED_TOOL_EXAMPLES: dict[str, dict[str, Any]] = {
     "agent_kya_attestation": {
         "operation": "verify",
         "payload": {
-            "card_id": "kya_demo_card_000001",
-            "required_capabilities": ["a2a_escrow"],
+            "card_id": "official-mcpmultitool",
+            "required_capabilities": ["agent_spend_policy_cosigner"],
             "max_ttl_days": 90,
         },
     },
@@ -1021,8 +1021,8 @@ _CURATED_OUTPUT_EXAMPLES: dict[str, dict[str, Any]] = {
         "billing_status": "billed",
         "regulatory_disclaimer": "Cryptographic attestation verification utility only.",
         "canonicalization_version": "jcs-rfc8785-v1-strdec",
-        "card_id": "kya_demo_card_000001",
-        "verify_url": "https://mcpmultitool.com/verify?kya_card=kya_demo_card_000001",
+        "card_id": "official-mcpmultitool",
+        "verify_url": "https://mcpmultitool.com/verify?kya_card=official-mcpmultitool",
         "attestation_hash_sha256": "0" * 64,
         "attestation_hash_keccak256": "0x" + ("0" * 64),
         "evaluation_time": "2026-12-24T00:00:00Z",

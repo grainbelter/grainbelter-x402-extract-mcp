@@ -280,7 +280,7 @@ async def test_tool28_intent_mandate_allow_block_sig_and_bidi_spoofing(tmp_path:
         "allowed_merchant_domains": ["mcpmultitool.com"],
         "allowed_actions": ["purchase_credits"],
         "not_before": "2026-01-01T00:00:00Z",
-        "expires_at": "2027-01-01T00:00:00Z",
+        "expires_at": "2028-01-01T00:00:00Z",
     }
     sig_b64u = _b64u_encode(caller_priv.sign(canonicalize_jcs_strdec(unsigned_mandate)))
     signed_mandate = {
@@ -355,7 +355,7 @@ async def test_tool28_intent_mandate_allow_block_sig_and_bidi_spoofing(tmp_path:
                     "amount": "50.01",
                     "action": "purchase_credits",
                 },
-                "evaluation_time": "2028-01-01T00:00:00Z",
+                "evaluation_time": "2029-01-01T00:00:00Z",
             },
         )
         assert r_block.status_code == 200
