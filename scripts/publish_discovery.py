@@ -472,8 +472,10 @@ async def seed_payai_bazaar_catalog_paid(
     public_base_url: str,
     buyer_private_key: str,
     tools_filter: list[str] | None = None,
+    include_rest: bool = False,
+    include_mcp: bool = True,
 ) -> list[dict[str, Any]]:
-    """Execute 1 real paid micro-call per selected MCP tool to trigger permanent PayAI Bazaar indexing."""
+    """Execute 1 real paid micro-call per selected MCP/REST tool to trigger permanent PayAI Bazaar indexing."""
     base = public_base_url.rstrip("/")
     reg = build_full_pricing_registry()
     specs = [
@@ -489,10 +491,16 @@ async def seed_payai_bazaar_catalog_paid(
         referrer_wallet=None,
         timeout_seconds=120.0,
     )
-    for spec in specs:
-        example_args = spec.bazaar_extension(public_base_url=base)["info"]["input"]["example"]
-        outcome = await agent.call_tool(spec.tool_name, example_args)
-        results.append(outcome.as_dict())
+    if include_rest:
+        for spec in specs:
+            rest_body = spec.bazaar_http_extension(public_base_url=base)["info"]["input"]["body"]
+            outcome = await agent.call_rest_tool(spec.tool_name, rest_body)
+            results.append({"channel": "rest", **outcome.as_dict()})
+    if include_mcp:
+        for spec in specs:
+            example_args = spec.bazaar_extension(public_base_url=base)["info"]["input"]["example"]
+            outcome = await agent.call_tool(spec.tool_name, example_args)
+            results.append({"channel": "mcp", **outcome.as_dict()})
     return results
 
 
@@ -669,11 +677,15 @@ def _cli(argv: list[str] | None = None) -> int:
                 "ERROR: Set BAZAAR_SEED_BUYER_PRIVATE_KEY (or AGENT_BUYER_PRIVATE_KEY / TREASURY_ENV_FILE) in the environment."
             )
         subset = [t.strip() for t in args.tools.split(",") if t.strip()] or None
+        inc_rest = True if args.rest_only else False
+        inc_mcp = False if args.rest_only else True
         output["payai_paid_seed_results"] = asyncio.run(
             seed_payai_bazaar_catalog_paid(
                 public_base_url=cfg.public_base_url,
                 buyer_private_key=buyer_key,
                 tools_filter=subset,
+                include_rest=inc_rest,
+                include_mcp=inc_mcp,
             )
         )
 
