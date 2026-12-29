@@ -59,7 +59,11 @@ What you can test right now with zero signup or API key:
     https://mcpmultitool.com/verify
     https://mcpmultitool.com/.well-known/receipt-jwks.json
 
-4. Offline Python Merkle + ES256 audit-pack verifier & known-good / known-bad Rust template fixtures:
+4. Drop-in E2E-encrypted Cleanroom SDKs (X25519 + XChaCha20-Poly1305 envelope + offline ES256 receipt verification, live on PyPI & npm `v0.2.0`):
+    pip install ai-agentz-cleanroom
+    npm install ai-agentz-cleanroom
+
+5. Offline Python Merkle + ES256 audit-pack verifier & known-good / known-bad Rust template fixtures:
     examples/verify_audit_pack_offline.py
     examples/ootle_templates/
     examples/x402-spend-guard-starter/
@@ -71,7 +75,7 @@ A few deliberate engineering trade-offs & honest limitations:
 - Explicit proof tiers: KYA Trust Cards (`agent_kya_attestation`) distinguish `verification_tier: "cryptographic"` (real Ed25519 verification) from `"format_commitment_only"` (hashes/UIDs) rather than pretending a hash check is live compliance verification.
 - Zero-debit-on-failure: Pre-evaluation malformed inputs (400/413/422) never debit credits or settle payment.
 
-Billing supports both standard monthly Stripe API keys (starting at $19/mo for 5,000 credits) and pay-per-call HTTP 402 (x402 v2 USDC on Base/Solana). If you prefer self-hosting, the entire codebase is MIT.
+Billing supports both standard monthly Stripe API keys (starting at $19/mo for 5,000 credits) and pay-per-call HTTP 402 (x402 v2 USDC on Base & Solana — indexed 128/128 across Coinbase CDP 64/64 + PayAI Bazaar 64/64, with `x402_cleanroom_pii_firewall` live at $0.005/call intro pricing alongside the keyless free sandbox). If you prefer self-hosting, the entire codebase is MIT.
 
 Would love brutal HN feedback on the threat model, the pure-Python WASM parser bounds, and the canonicalization (`jcs-rfc8785-v1-strdec`) + dual-receipt verification flow.
 ```
