@@ -774,3 +774,53 @@ def test_prior_24h_revenue_breakdown_and_pre_briefing_triad_improve_ingestion(
     assert "## Pre-Briefing Triad \"Improve\" Session (Antigravity × Gemini Pro)" in report.summary_markdown
     assert "Raise RESULT_CACHE_TTL_SECONDS to 600s" in report.summary_markdown
     assert "Monitor Base L2 gas balance" in report.summary_markdown
+
+
+def test_growth_strategist_exposes_all_tools_and_zero_settlement_quotes(tmp_path: Path) -> None:
+    """Verify growth-brief metrics_snapshot exposes >12 tools and surfaces zero-settlement quoted tools."""
+    db_path = tmp_path / "swarm_ledger_all_tools.sqlite3"
+    ledger = SwarmLedger(db_path)
+    ledger.register_worker("tier1-ollama-primary", "qwen2.5:3b", initial_balance_atomic=50_000)
+    now_ts = 1_900_050_000
+
+    # Populate 14 settled tools + 2 zero-settlement tools with 402 quote demand
+    for idx in range(14):
+        ledger.record_settlement(
+            tx_id=f"0xsettled-{idx}",
+            tool_name=f"settled_tool_{idx:02d}",
+            worker_id="tier1-ollama-primary",
+            payer="0x4444444444444444444444444444444444444444",
+            amount_atomic=5_000 + idx * 100,
+            timestamp=now_ts - 600,
+        )
+    for idx in range(11):
+        assert ledger.record_demand_signal(
+            "rest_402_challenge",
+            "x402_cleanroom_pii_firewall",
+            now=now_ts - 300 + idx,
+        )
+    for idx in range(5):
+        assert ledger.record_demand_signal(
+            "rest_402_challenge",
+            "agent_kya_attestation",
+            now=now_ts - 200 + idx,
+        )
+
+    report = GrowthStrategist(db_path=db_path, use_llm_note=False).generate_brief(
+        persist=False,
+        now=now_ts,
+    )
+    snap = report.metrics_snapshot
+    tool_names = [t["tool_name"] for t in snap["tools"]]
+    assert len(tool_names) == 16
+    assert "x402_cleanroom_pii_firewall" in tool_names
+    assert "agent_kya_attestation" in tool_names
+
+    zero_quoted = snap["zero_settlement_quoted_tools"]
+    assert [t["tool_name"] for t in zero_quoted] == [
+        "x402_cleanroom_pii_firewall",
+        "agent_kya_attestation",
+    ]
+    assert zero_quoted[0]["challenges_402"] == 11
+    assert zero_quoted[0]["settled_calls"] == 0
+

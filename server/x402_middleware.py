@@ -5398,6 +5398,15 @@ class X402PaymentMiddleware:
             "active": True,
             "remaining_today": remaining,
             "upgrade_url": f"{self.config.public_base_url}/.well-known/blind-x402.json",
+            "stripe_plans_url": f"{self.config.public_base_url}/api/v1/billing/plans",
+            "stripe_subscribe_url": f"{self.config.public_base_url}/api/v1/billing/subscribe",
+            "verify_receipt_url": f"{self.config.public_base_url}/verify",
+            "x402_price_atomic_usdc": int(spec.price_atomic_usdc),
+            "x402_price_usdc": round(int(spec.price_atomic_usdc) / 1_000_000, 6),
+            "sdks": {
+                "python": "pip install ai-agentz-cleanroom",
+                "typescript": "npm install ai-agentz-cleanroom",
+            },
         }
         if audit_receipt_jws is not None:
             meta_obj["swarm/audit-receipt"] = audit_receipt_jws

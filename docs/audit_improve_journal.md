@@ -119,3 +119,30 @@ This journal persists empirical baselines, faults repaired, market winner/underp
   2. First organic settlement on `x402_cleanroom_pii_firewall` at `\$0.005` or newly quote-active `#18–#32` tools (`audit_re_exposure`, `inject_clone_canaries`, `#19`, `#30`).
   3. Post-soak telemetry enhancement: expose per-tool 402 quote counts for `#18–#32` (including `x402_cleanroom_pii_firewall`) in `/api/operator/growth-brief`.
 
+---
+
+## Cycle #5 — 2026-12-29 16:30 UTC (10:30 AM CST — 24h Soak Checkpoint #2 of 2: GREEN LIGHT)
+- **24-Hour Production Code-Freeze Soak Gate (`~22.75h` across 2 Consecutive 12h Cycles): 100% PASS — WARM OUTREACH GREEN LIGHT:**
+  - **Zero Faults / Zero Unplanned Restarts Across Full Soak:** `0` L3 escalations (`l3_escalations: []`), `0` open problems, `0` open issues, `0` slow requests, `0` paid `HTTP 499` aborts, `0` failed zero-debit calls in 24h, `6/6` systemd units `active`, `ollama_warm_in_ram: true`, disk `6.19%`, TLS `78d`/`84d`.
+  - **All Live Endpoints & Sandbox Verified:** `9/9` `ai-agentz.com` public routes `200 OK` (`78–113ms`), `mcpmultitool.com` bridge `public_ok: true` (`261.1ms`), GHA external sentinel green (Run #28, `294.0ms`), Tari Ootle Esmeralda RPC connected (`24.51ms`), npm `ai-agentz-cleanroom` `latest: 0.2.0`, `POST /api/v1/x402_cleanroom_pii_firewall` confirmed quoting `"amount": "5000"` (`\$0.005`) on Base + Solana, and live `X-Cleanroom-Sandbox: true` E2E verified (`200 OK`, `[REDACTED:EMAIL]` + `[REDACTED:SSN]`, signed ES256 `X-Swarm-Audit-Receipt`).
+  - **Minor Marketplace Watch Item (Non-Blocking):** `marketplace_snapshot` showed **PayAI `64/64` steady** and **CDP `63/64`** (`32/32` MCP + `31/32` REST — `1` transient pagination wobble vs. `64/64` two hours earlier at `14:06 UTC`; `cdp_auth_ok: true`, `0` L3 alerts). Monitor on next scan / interactive VPS check.
+  - **Sentinel Hygiene:** Acknowledged `1` benign open opportunity (`evt-bc81c5b988b8`: `node` `4x` quote probe on `/api/v1/validate_json_schema`, `acknowledged_count: 1`).
+- **Prior-Cycle Experiment Scoreboard (24h Soak Impact):**
+  - **Cycle #3 Ollama Latency Cut (`-40.8%`):** **CONFIRMED WIN** — both LLM-backed `summarize_structured_json` (`\$0.006`) and `classify_content_json` (`\$0.005`) settled cleanly with `0` slow requests and `0` paid `HTTP 499`s across the full soak.
+  - **PayAI `64/64` REST Seeding:** **CONFIRMED WIN** — unlocked our **first-ever organic conversion on `solana_onchain_intel` (`\$0.008`)** plus fresh external quote waves onto newly seeded `#24–#30` (`audit_re_exposure`, `inject_clone_canaries`, `agent_kya_attestation` via `allow402-quote/1.0`, `evaluate_agent_deliverable` via `apix402data-network-verifier/5.9`).
+  - **`\$0.005` Cleanroom Pricing Experiment (`~22.75h` live):** Active on Base + Solana (`"5000"` atomic); `0` paid conversions yet (still inside the 24–48h discovery propagation window).
+- **Market Diagnosis (Winners vs. Underperformers):**
+  - **Organic Surge During Soak (`+7` Sales, `+\$0.042` USDC → `42` Total / `\$0.154` USDC):** Cumulative reached `41` Base (`\$0.153`) + `1` Solana (`\$0.001`) across **`16/32` selling tools** (`+1` new winning tool: `solana_onchain_intel`!). Trailing 24h hit **`\$0.042` USDC (`+42.37%` DoD)** across `7` tools (`base_onchain_intel` `\$0.008`, `crypto_market_brief` `\$0.008`, `solana_onchain_intel` `\$0.008`, `summarize_structured_json` `\$0.006`, `web_research_search` `\$0.006`, `audit_x402_endpoint` `\$0.005`, `validate_json_schema` `\$0.001`). Funnel reached **`13,433` quotes** (`10,952` REST + `2,481` MCP, `+1,677` during soak). Pending owner sweep `4,300` atomic (`700` atomic from automatic Rabby sweep #5).
+  - **Two Root Conversion & Observability Gaps Found & Fixed:**
+    1. **Cleanroom Sandbox B2B Upgrade Dead-End (`server/x402_middleware.py`):** Live E2E test revealed `_meta["x402/sandbox"]` ONLY returned `"upgrade_url": ".../.well-known/blind-x402.json"` — hiding Stripe monthly plans (`\$19/mo` Starter), live x402 per-call pricing (`\$0.005`), offline `/verify`, and live `pip/npm install ai-agentz-cleanroom` SDKs from every developer testing the free sandbox!
+    2. **Zero-Settlement Quote Blindspot (`swarm/growth_strategist.py`):** `metrics_snapshot["tools"]` truncated at `[:12]`, hiding per-tool 402 quote counts for all `20` remaining tools (including `x402_cleanroom_pii_firewall` and `#18–#32`) over HTTPS telemetry.
+- **2 High-ROI Improvements Built & Verified (`26/26` pytest passed in `16.95s`):**
+  1. **Rich Sandbox-to-Paid Upgrade Metadata (`server/x402_middleware.py`):** Added `stripe_plans_url`, `stripe_subscribe_url`, `verify_receipt_url`, dynamic `x402_price_atomic_usdc` / `x402_price_usdc`, and `sdks` (`pip/npm install ai-agentz-cleanroom`) to `_meta["x402/sandbox"]` while keeping existing keys backwards-compatible.
+  2. **Full 32-Tool + Zero-Settlement Quote Telemetry (`swarm/growth_strategist.py`):** Expanded `metrics_snapshot["tools"]` from `[:12]` → `[:40]` and added `zero_settlement_quoted_tools` sorted by descending `challenges_402`, giving every 12h cycle full HTTPS visibility into `#18–#32` and the `\$0.005` Cleanroom experiment.
+- **Deployment Status:** Committed locally on `fix-sentinel-alerts` (headless cron sandbox blocks SSH port 22 and `git push` with `HTTP 403`, which also cleanly preserves our 24h VPS code-freeze through `17:45 UTC`). Ready for 1-word `deploy` after `17:45 UTC` (or anytime interactively).
+- **Cycle #6 Measurement Hypotheses (Check at 2026-12-30 04:30 UTC / Dec 29 10:30 PM CST):**
+  1. Confirm CDP Bazaar rebounds `63/64` → `64/64` (or diagnose the single REST URL if persistent).
+  2. Trigger automatic Rabby Owner Sweep #5 (`4,300` → `>=5,000` atomic) as organic velocity continues.
+  3. Measure first post-outreach B2B sandbox trials / Stripe checkouts and first `\$0.005` `x402_cleanroom_pii_firewall` organic conversions.
+
+

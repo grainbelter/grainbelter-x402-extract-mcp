@@ -99,6 +99,15 @@ def test_sprint1_ucp_erc8004_server_json_and_sandbox_trial(
         assert r_sb1.headers.get("x-cleanroom-sandbox-remaining") == "1"
         assert "no-store" in (r_sb1.headers.get("cache-control") or "").lower()
         assert "[REDACTED:EMAIL]" in r_sb1.json()["data"]["redacted_text"]
+        sb_meta = r_sb1.json()["_meta"]["x402/sandbox"]
+        assert sb_meta["active"] is True
+        assert sb_meta["remaining_today"] == 1
+        assert sb_meta["stripe_plans_url"].endswith("/api/v1/billing/plans")
+        assert sb_meta["stripe_subscribe_url"].endswith("/api/v1/billing/subscribe")
+        assert sb_meta["verify_receipt_url"].endswith("/verify")
+        assert sb_meta["x402_price_atomic_usdc"] > 0
+        assert sb_meta["sdks"]["python"] == "pip install ai-agentz-cleanroom"
+        assert sb_meta["sdks"]["typescript"] == "npm install ai-agentz-cleanroom"
         rec1 = r_sb1.headers[AUDIT_RECEIPT_HEADER_NAME]
         ok1, c1, err1 = verify_audit_receipt(rec1, jwks=card["jwks"])
         assert ok1, err1

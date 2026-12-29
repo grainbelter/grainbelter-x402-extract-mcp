@@ -786,7 +786,11 @@ def _collect_economy_telemetry(
                 "peer_vendor_earned_atomic": peer_vendor_earned,
                 "brokerage_spread_earned_atomic": brokerage_spread_earned,
             },
-            "tools": formatted_tools[:12],
+            "tools": formatted_tools[:40],
+            "zero_settlement_quoted_tools": sorted(
+                [t for t in formatted_tools if int(t["settled_calls"]) == 0 and int(t["challenges_402"]) > 0],
+                key=lambda d: (-int(d["challenges_402"]), str(d["tool_name"])),
+            )[:32],
             "top_error_clusters": top_errors,
             "unmet_demand": {
                 "mcp": mcp_unmet[:10],
