@@ -388,6 +388,14 @@ def render_mcpmultitool_landing_html(
     base = public_url.rstrip("/")
     base_esc = _html.escape(base)
     tool_count = len(active_specs)
+    bazaar_total = tool_count * 2
+    pii_spec = next((s for s in active_specs if s.tool_name == "x402_cleanroom_pii_firewall"), None)
+    pii_price_usd = (pii_spec.price_atomic_usdc / 1_000_000) if pii_spec is not None else 0.010
+    cleanroom_price_pill = (
+        f"6 Cleanroom Tools &middot; From ${pii_price_usd:.3f} / 1cr"
+        if pii_price_usd < 0.010
+        else "6 Cleanroom Tools &middot; $0.010 / 1cr"
+    )
 
     all_tools_rows = "\n".join(
         f"""<tr>
@@ -411,6 +419,21 @@ def render_mcpmultitool_landing_html(
         '    }\n'
         '  }\n'
         '}'
+    )
+
+    sdk_snippet = _html.escape(
+        '# Install live v0.2.0 SDKs (PyPI & npm — XChaCha20 E2E + offline ES256/Ed25519 verify)\n'
+        'pip install ai-agentz-cleanroom\n'
+        'npm install ai-agentz-cleanroom\n\n'
+        '# Python quickstart (free keyless sandbox or monthly agz_live_... API key)\n'
+        'from ai_agentz_cleanroom import CleanroomGuard\n'
+        f'guard = CleanroomGuard(base_url="{base}", mode="sandbox")  # or mode="api_key", api_key="agz_live_..."\n'
+        'res = guard.scrub_pii("Contact alice@acme.io, SSN 123-45-6789")\n'
+        'assert res.receipt_verified and res.data["zero_retention"] is True\n\n'
+        '// TypeScript / Node 20+ quickstart\n'
+        'import { CleanroomGuard } from "ai-agentz-cleanroom";\n'
+        f'const guard = new CleanroomGuard({{ baseUrl: "{base}", mode: "sandbox" }});\n'
+        'const res = await guard.scrubPii("Contact alice@acme.io, SSN 123-45-6789");'
     )
 
     escrow_curl = _html.escape(
@@ -457,6 +480,11 @@ def render_mcpmultitool_landing_html(
         '<button class="btn-primary" type="button" data-checkout-plan="starter_monthly">Start Starter ($19/mo)</button>'
         if stripe_ready
         else '<a class="btn-primary" href="/api/v1/billing/plans">View Starter ($19/mo)</a>'
+    )
+    inspector_starter_btn = (
+        '<button class="btn-emerald" type="button" data-checkout-plan="starter_monthly">Get Instant Starter API Key ($19/mo · 5,000 cr) &rarr;</button>'
+        if stripe_ready
+        else '<a class="btn-emerald" href="#pricing">Get Starter API Key ($19/mo) &rarr;</a>'
     )
     team_btn = (
         '<button class="btn-emerald" type="button" data-checkout-plan="team_monthly">Start Team ($79/mo)</button>'
@@ -662,9 +690,10 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
           <div class="spec-row"><span class="spec-k">Health Endpoint</span><span id="spec-health-val" class="spec-v ok">200 OK</span></div>
           <div class="spec-row"><span class="spec-k">MCP Namespace</span><span class="spec-v">com.mcpmultitool/mcp</span></div>
           <div class="spec-row"><span class="spec-k">Active Surface</span><span id="spec-tools-val" class="spec-v">{tool_count} Stateless MCP + REST Tools</span></div>
+          <div class="spec-row"><span class="spec-k">Bazaar Discovery</span><span class="spec-v ok">CDP {bazaar_total}/{bazaar_total} &middot; PayAI {bazaar_total}/{bazaar_total}</span></div>
           <div class="spec-row"><span class="spec-k">Live KYA Showcase</span><span class="spec-v"><a href="/api/v1/kya/official-mcpmultitool">/api/v1/kya/official-mcpmultitool</a></span></div>
           <div class="spec-row"><span class="spec-k">Receipt JWKS</span><span class="spec-v">/.well-known/receipt-jwks.json</span></div>
-          <div class="spec-row"><span class="spec-k">Billing Rails</span><span class="spec-v">Stripe API Keys + x402 USDC</span></div>
+          <div class="spec-row"><span class="spec-k">Billing Rails</span><span class="spec-v">Stripe API Keys + Base/Solana x402</span></div>
         </aside>
       </div>
     </div>
@@ -704,13 +733,14 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
             <h3>Zero-Retention Compliance Cleanroom</h3>
             <p>Scrub PII, HIPAA Safe Harbor PHI, leaked credentials, financial payloads, and contract risks in RAM with optional X25519 + XChaCha20-Poly1305 envelope encryption and hash-chained ES256 technical recordkeeping receipts.</p>
             <div class="tool-tags">
-              <span class="pill">6 Cleanroom Tools &middot; $0.010 / 1cr</span>
+              <span class="pill em">{cleanroom_price_pill}</span>
               <span class="pill">10/day Keyless Sandbox</span>
-              <span class="pill">Blind-x402 Unlinkable</span>
+              <span class="pill">PyPI &amp; npm SDK v0.2.0</span>
             </div>
           </div>
           <div class="pillar-links">
             <a href="#inspector">Run Live Keyless Sandbox &rarr;</a>
+            <a href="#quickstart">Install SDK &rarr;</a>
           </div>
         </article>
 
@@ -755,6 +785,16 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
         </div>
         <div id="probe-meta" class="console-meta">Select a live endpoint probe above.</div>
         <pre id="probe-output" class="console-pre">Loading live /.well-known/receipt-jwks.json...</pre>
+      </div>
+      <div style="margin-top:16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:16px 20px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius)">
+        <div style="font-size:13.5px;color:var(--ink-2)">
+          <strong style="color:var(--ink)">Ready for production?</strong> Save <strong>62%</strong> vs pay-per-call x402 with an instant monthly <code>agz_live_...</code> API key across all {tool_count} tools, or install the live SDK (<code>pip</code> / <code>npm install ai-agentz-cleanroom</code>).
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+          {inspector_starter_btn}
+          <a class="btn-ghost" href="#quickstart">Install SDK (v0.2.0)</a>
+          <a class="btn-ghost" href="/verify">Verify Receipt</a>
+        </div>
       </div>
     </div>
   </section>
@@ -828,14 +868,19 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
     <div class="wrap">
       <div class="block-head">
         <div class="eyebrow">Developer Quickstart</div>
-        <h2>Connect in 60 seconds over Streamable HTTP MCP or REST.</h2>
+        <h2>Connect in 60 seconds via Python/TS SDK, Streamable HTTP MCP, or REST.</h2>
       </div>
       <div class="tab-bar" role="tablist">
-        <button class="tab-btn active" type="button" data-tab="mcp" aria-selected="true">MCP Client Config</button>
+        <button class="tab-btn active" type="button" data-tab="sdk" aria-selected="true">Python / TS SDK (v0.2.0)</button>
+        <button class="tab-btn" type="button" data-tab="mcp" aria-selected="false">MCP Client Config</button>
         <button class="tab-btn" type="button" data-tab="escrow" aria-selected="false">Tool #27 Escrow (cURL)</button>
         <button class="tab-btn" type="button" data-tab="mandate" aria-selected="false">Tool #28 AP2 Mandate (cURL)</button>
       </div>
-      <div class="code-box" data-tab-panel="mcp">
+      <div class="code-box" data-tab-panel="sdk">
+        <button class="copy-btn" type="button" data-copy-target="code-sdk">Copy</button>
+        <pre id="code-sdk">{sdk_snippet}</pre>
+      </div>
+      <div class="code-box" data-tab-panel="mcp" hidden>
         <button class="copy-btn" type="button" data-copy-target="code-mcp">Copy</button>
         <pre id="code-mcp">{mcp_config_snippet}</pre>
       </div>

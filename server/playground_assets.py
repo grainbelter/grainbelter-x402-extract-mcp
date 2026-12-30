@@ -596,8 +596,10 @@ PLAYGROUND_JS = r"""(function (root) {
             }
           } else {
             statusEl.textContent =
-              "Free daily sandbox limit reached (or payload > 2KB) — unlock 100 unlimited production calls for $1 below.";
-            if (upgradeCta) upgradeCta.style.display = "inline-block";
+              "Free daily sandbox limit reached (or payload > 2KB) — start a $19/mo API key or unlock a $1 pack below.";
+            const upgradeBar = document.getElementById("pg-upgrade-bar");
+            if (upgradeBar) upgradeBar.style.display = "flex";
+            if (upgradeCta) upgradeCta.style.display = "inline-flex";
           }
           outputEl.textContent = JSON.stringify(data, null, 2);
           return;
@@ -613,6 +615,12 @@ PLAYGROUND_JS = r"""(function (root) {
             ? " • " + remaining + " free sandbox calls left today"
             : "");
         outputEl.textContent = JSON.stringify(data.data || data, null, 2);
+
+        if (!usingBlind && resp.status === 200) {
+          const upgradeBar = document.getElementById("pg-upgrade-bar");
+          if (upgradeBar) upgradeBar.style.display = "flex";
+          if (upgradeCta) upgradeCta.style.display = "inline-flex";
+        }
 
         if (receipt) {
           const ver = await verifyEs256Receipt(receipt);

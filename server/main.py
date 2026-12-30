@@ -4221,17 +4221,40 @@ def create_app(
 
     async def llms_txt(request: Request) -> PlainTextResponse:
         base, is_mcp_host = _resolve_request_host_info(request)
+        active_specs_llms = active_registry.list_active()
+        pii_spec_llms = next(
+            (s for s in active_specs_llms if s.tool_name == "x402_cleanroom_pii_firewall"),
+            None,
+        )
+        pii_price_llms = (
+            (pii_spec_llms.price_atomic_usdc / 1_000_000)
+            if pii_spec_llms is not None
+            else 0.010
+        )
+        cleanroom_price_text = (
+            f"from ${pii_price_llms:.3f}/call"
+            if pii_price_llms < 0.010
+            else "$0.010/call"
+        )
         if is_mcp_host:
-            active_specs = active_registry.list_active()
+            active_specs = active_specs_llms
+            bazaar_total = len(active_specs) * 2
             mcp_lines = [
                 f"# mcpmultitool.com — The Deterministic Trust, Verification & Compliance Layer for Autonomous Agents (v2.5.1 · {len(active_specs)} Tools)",
                 "",
-                "> Compliant Confidential A2A Commerce Suite (KYA Attestations, Non-Custodial Spend Policy Co-Signer for $1-$500+ agent payouts, Selective-Disclosure Audit Packs as technical recordkeeping aids, Static Tari Ootle Privacy Auditor), ERC-8183 Escrow Evaluator, AP2 Intent Oracle, Zero-Retention Privacy Cleanroom, and Anti-RE Shield over stateless Streamable HTTP MCP and REST.",
+                f"> Compliant Confidential A2A Commerce Suite (KYA Attestations, Non-Custodial Spend Policy Co-Signer for $1-$500+ agent payouts, Selective-Disclosure Audit Packs as technical recordkeeping aids, Static Tari Ootle Privacy Auditor), ERC-8183 Escrow Evaluator, AP2 Intent Oracle, Zero-Retention Privacy Cleanroom ({cleanroom_price_text}), and Anti-RE Shield over stateless Streamable HTTP MCP and REST (Coinbase CDP Bazaar {bazaar_total}/{bazaar_total} · PayAI Bazaar {bazaar_total}/{bazaar_total}).",
+                "",
+                "## Instant Keyless Sandbox & Live SDKs (v0.2.0 on PyPI & npm)",
+                "```bash",
+                "pip install ai-agentz-cleanroom    # Python SDK (PyPI)",
+                "npm install ai-agentz-cleanroom    # TypeScript / Node 20+ SDK (npm)",
+                f'curl -i -X POST {base}/api/v1/x402_cleanroom_pii_firewall -H "Content-Type: application/json" -H "X-Cleanroom-Sandbox: true" -d \'{{"text":"Contact alice@acme.io, SSN 123-45-6789"}}\'',
+                "```",
                 "",
                 "## Flagship Pillars",
                 f"1. **Compliant Confidential A2A Loop (WHO -> SPEND -> AUDIT -> BUILD)**: `POST {base}/api/v1/agent_kya_attestation` ($0.100 / 10 cr), `POST {base}/api/v1/agent_spend_policy_cosigner` ($0.050 / 5 cr, non-custodial advisory oracle for $1-$500+ payouts & procurement), `POST {base}/api/v1/selective_disclosure_audit_pack` ($2.00 / 200 cr, RAM-only best-effort bytearray zeroization, non-TEE), and `POST {base}/api/v1/ootle_template_privacy_auditor` ($0.250 / 25 cr, static-first zero-RCE Rust/WASM linter).",
                 f"2. **A2A Escrow Evaluator & Intent Oracle**: `POST {base}/api/v1/evaluate_agent_deliverable` ($0.050 / 5 cr) and `POST {base}/api/v1/verify_intent_mandate` ($0.025 / 3 cr) with `jcs-rfc8785-v1-strdec` canonicalization, SHA-256 + Keccak-256 hashes, and issuer-pinned off-chain ES256 + Ed25519 receipts.",
-                f"3. **Zero-Retention Compliance Cleanroom & Anti-RE Shield**: 6 deterministic PII/PHI/Secrets/Finance/Contract tools ($0.010 / 1 cr, 10/day keyless sandbox), `{base}/shield` CI gate, and static client-side receipt verifier at `{base}/verify`.",
+                f"3. **Zero-Retention Compliance Cleanroom & Anti-RE Shield**: 6 deterministic PII/PHI/Secrets/Finance/Contract tools ({cleanroom_price_text} / 1 cr, 10/day keyless sandbox), `{base}/shield` CI gate, and static client-side receipt verifier at `{base}/verify`.",
                 "",
                 "## Endpoints & Discovery",
                 f"- Streamable HTTP MCP (`com.mcpmultitool/mcp`): {base}{active_x402.mcp_path}",
@@ -4242,7 +4265,7 @@ def create_app(
                 f"- Receipt JWKS (EC P-256 ES256 + OKP Ed25519): {base}/.well-known/receipt-jwks.json",
                 f"- MCP Registry Domain Verification: {base}/.well-known/mcp-registry-auth",
                 f"- OpenAPI 3.1: {base}/openapi.json",
-                f"- Billing Plans ($19/mo Starter 5k cr = 25 Audit Packs vs $20 for 10 on x402 — save 62%; $79/mo Team 25k cr; $349/mo Agency 125k cr): {base}/api/v1/billing/plans",
+                f"- Billing Plans ($19/mo Starter 5k cr = 25 Audit Packs vs $20 for 10 on x402 — save 62%; $79/mo Team 25k cr; $349/mo Agency 125k cr): GET {base}/api/v1/billing/plans · Self-Serve Stripe Checkout: POST {base}/api/v1/billing/subscribe",
                 "- Sister x402 Bazaar Clearinghouse: https://ai-agentz.com",
                 "",
             ]
@@ -4251,7 +4274,7 @@ def create_app(
         base = active_x402.public_base_url
         net_label = _network_display_label(active_x402.network)
         ordered_specs = sorted(
-            active_registry.list_active(),
+            active_specs_llms,
             key=lambda s: (0 if s.category == "privacy-cleanroom" else 1),
         )
         tool_total = len(ordered_specs)
@@ -4259,7 +4282,7 @@ def create_app(
         lines = [
             "# ai-agentz.com — Zero-Retention Privacy Cleanroom, Anti-RE Shield & x402 Trust Clearinghouse (v2.5.1)",
             "",
-            f"> Deterministic zero-retention PII/HIPAA/Secrets/Finance/Contract Privacy Cleanroom ($0.010/call), Anti-RE Shield (bundle/HAR exposure audits & issuer-pinned Ed25519 clone canaries), Confidential A2A Trust Loop (KYA, Spend Co-Signer, ERC-8183, AP2, Audit Packs, Ootle), EU AI Act Art. 12 hash-chained ES256 audit receipts, and live Base/Solana/web intelligence across {tool_total} MCP & REST tools on {net_label} (Coinbase CDP Bazaar {cdp_total}/{cdp_total} · PayAI Bazaar {cdp_total}/{cdp_total}).",
+            f"> Deterministic zero-retention PII/HIPAA/Secrets/Finance/Contract Privacy Cleanroom ({cleanroom_price_text}), Anti-RE Shield (bundle/HAR exposure audits & issuer-pinned Ed25519 clone canaries), Confidential A2A Trust Loop (KYA, Spend Co-Signer, ERC-8183, AP2, Audit Packs, Ootle), EU AI Act Art. 12 hash-chained ES256 audit receipts, and live Base/Solana/web intelligence across {tool_total} MCP & REST tools on {net_label} (Coinbase CDP Bazaar {cdp_total}/{cdp_total} · PayAI Bazaar {cdp_total}/{cdp_total}).",
             "",
             "## Instant Keyless Free Sandbox (No Wallet or API Key Required)",
             "- Send `X-Cleanroom-Sandbox: true` on any of the 5 core Cleanroom tools (10 free calls/day/IP, <=2KB) and receive a real signed ES256 `X-Swarm-Audit-Receipt`.",
@@ -4789,7 +4812,9 @@ def create_app(
             '  mode: "sandbox", // or mode: "api_key", apiKey: process.env.AI_AGENTZ_API_KEY\n'
             "});\n"
             'const res = await guard.scrubPii("Contact alice@acme.io or 415-555-0199");\n'
-            "console.log(res.receiptVerified, res.data.redacted_text);"
+            "console.log(res.receiptVerified, res.data.redacted_text);\n\n"
+            "// Autonomous x402 USDC agents (Base & Solana): npm install @x402/fetch\n"
+            '// import { wrapFetchWithPayment } from "@x402/fetch";'
         )
         mcp_example = json.dumps(
             {
@@ -4848,18 +4873,32 @@ def create_app(
         extract_count = sum(1 for s in active_specs if _cat_group(s.category) == "extract")
         tool_total = len(active_specs)
         cdp_total = tool_total * 2
+        pii_spec_home = next(
+            (s for s in active_specs if s.tool_name == "x402_cleanroom_pii_firewall"),
+            None,
+        )
+        pii_price_home = (
+            (pii_spec_home.price_atomic_usdc / 1_000_000)
+            if pii_spec_home is not None
+            else 0.010
+        )
+        cleanroom_price_label = (
+            f"from ${pii_price_home:.3f}/call"
+            if pii_price_home < 0.010
+            else "$0.010/call"
+        )
         canonical_base = _html_escape(active_x402.public_base_url.rstrip("/"))
         html = f"""<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ai-agentz.com — Zero-Retention Privacy Cleanroom, Anti-RE Shield &amp; x402 Clearinghouse</title>
-<meta name="description" content="Zero-retention PII, HIPAA Safe Harbor, secrets &amp; contract Privacy Cleanroom ($0.010/call), Anti-RE Shield (bundle/HAR audits &amp; Ed25519 clone canaries), Confidential A2A Trust Loop, EU AI Act Art. 12 ES256 audit receipts, and {tool_total} REST/MCP tools indexed on Coinbase CDP ({cdp_total}/{cdp_total}) &amp; PayAI ({tool_total}/{tool_total}).">
+<meta name="description" content="Zero-retention PII, HIPAA Safe Harbor, secrets &amp; contract Privacy Cleanroom ({cleanroom_price_label}), Anti-RE Shield (bundle/HAR audits &amp; Ed25519 clone canaries), Confidential A2A Trust Loop, EU AI Act Art. 12 ES256 audit receipts, and {tool_total} REST/MCP tools indexed on Coinbase CDP ({cdp_total}/{cdp_total}) &amp; PayAI ({cdp_total}/{cdp_total}).">
 <link rel="canonical" href="{canonical_base}/">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
 <meta property="og:url" content="{canonical_base}/">
 <meta property="og:title" content="ai-agentz.com — Zero-Retention Privacy Cleanroom, Anti-RE Shield &amp; x402 Clearinghouse">
-<meta property="og:description" content="Zero-retention PII/HIPAA/Secrets Privacy Cleanroom, Anti-RE Shield, Confidential A2A Trust Loop &amp; {tool_total} REST/MCP tools indexed on Coinbase CDP ({cdp_total}/{cdp_total}) &amp; PayAI ({tool_total}/{tool_total}).">
+<meta property="og:description" content="Zero-retention PII/HIPAA/Secrets Privacy Cleanroom ({cleanroom_price_label}), Anti-RE Shield, Confidential A2A Trust Loop &amp; {tool_total} REST/MCP tools indexed on Coinbase CDP ({cdp_total}/{cdp_total}) &amp; PayAI ({cdp_total}/{cdp_total}).">
 <meta name="twitter:card" content="summary">
 <style>
 :root{{
@@ -5230,9 +5269,9 @@ input.txt{{min-width:200px;flex:1}}
 input.txt:focus,select.sel:focus{{outline:none;border-color:var(--cobalt);box-shadow:0 0 0 3px rgba(15,76,129,0.12)}}
 
 /* Pricing Cards */
-.pricing-sub-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-top:20px}}
+.pricing-sub-grid{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-top:20px}}
 .packs{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:18px}}
-@media (max-width:820px){{.pricing-sub-grid,.packs{{grid-template-columns:minmax(0,1fr)}}}}
+@media (max-width:920px){{.pricing-sub-grid,.packs{{grid-template-columns:minmax(0,1fr)}}}}
 .pack{{
   background:var(--surface);border:1px solid var(--line);
   border-radius:var(--radius);padding:24px;
@@ -5403,7 +5442,7 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
       <div>
         <p class="eyebrow">Zero-Retention Cleanroom &middot; Anti-RE Shield &middot; EU AI Act Art. 12 &middot; x402 v2</p>
         <h1>Cryptographic privacy &amp; Anti-RE guardrails for AI.</h1>
-        <p class="hero-sub">Deterministic in-RAM scrubbing for PII, HIPAA Safe Harbor, secrets, financial policy, and legal contracts (<strong>$0.010/call</strong>) plus <strong>Anti-RE Shield</strong> bundle/HAR audits and issuer-pinned <strong>Ed25519 clone canaries</strong> across <strong>{tool_total} verified REST, MCP &amp; A2A tools</strong>. Zero payload retention on disk, <strong>Zero-Debit-on-Failure</strong>, and offline-verifiable audit receipts on every pass.</p>
+        <p class="hero-sub">Deterministic in-RAM scrubbing for PII, HIPAA Safe Harbor, secrets, financial policy, and legal contracts (<strong>{cleanroom_price_label}</strong>) plus <strong>Anti-RE Shield</strong> bundle/HAR audits and issuer-pinned <strong>Ed25519 clone canaries</strong> across <strong>{tool_total} verified REST, MCP &amp; A2A tools</strong>. Zero payload retention on disk, <strong>Zero-Debit-on-Failure</strong>, and offline-verifiable audit receipts on every pass.</p>
         <div class="hero-actions">
           <a href="#playground" class="btn btn-primary">Try Live Cleanroom &mdash; Free</a>
           <a href="/shield" class="btn btn-sec">Explore Anti-RE Shield</a>
@@ -5411,7 +5450,7 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
         </div>
         <div class="hero-note">
           <span>10 free keyless sandbox calls/day</span>
-          <span>CDP Bazaar {cdp_total}/{cdp_total} &middot; PayAI {tool_total}/{tool_total}</span>
+          <span>CDP Bazaar {cdp_total}/{cdp_total} &middot; PayAI {cdp_total}/{cdp_total}</span>
           <span>&lt;2ms local Blind-x402 settlement</span>
         </div>
       </div>
@@ -5422,7 +5461,7 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
           <span class="spec-live">v2.5.1 OPERATIONAL</span>
         </div>
         <div class="spec-row"><span class="spec-k">Security Posture</span><span class="spec-v ok">Grade A+ (100/100) &middot; Anti-RE</span></div>
-        <div class="spec-row"><span class="spec-k">Bazaar Discovery</span><span class="spec-v ok">CDP {cdp_total}/{cdp_total} &middot; PayAI {tool_total}/{tool_total}</span></div>
+        <div class="spec-row"><span class="spec-k">Bazaar Discovery</span><span class="spec-v ok">CDP {cdp_total}/{cdp_total} &middot; PayAI {cdp_total}/{cdp_total}</span></div>
         <div class="spec-row"><span class="spec-k">On-Chain Identity</span><span class="spec-v">{erc8004_val}</span></div>
         <div class="spec-row"><span class="spec-k">Settlement Rails</span><span class="spec-v">{rails_display}</span></div>
         <div class="spec-row"><span class="spec-k">Privacy Engine</span><span class="spec-v">RFC 9474 Blind-x402 &middot; XChaCha20</span></div>
@@ -5509,7 +5548,7 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
       <div class="aud-card">
         <div class="aud-kicker">Autonomous Agents &amp; MCP Builders</div>
         <h3>Multi-agent fleets &amp; x402 developers</h3>
-        <p>Equip agents with {tool_total} verified REST, MCP, and A2A tools indexed on <strong>Coinbase CDP ({cdp_total}/{cdp_total})</strong> and <strong>PayAI ({tool_total}/{tool_total})</strong> covering Cleanroom privacy, Confidential A2A Trust, Anti-RE Shield, and Base/Solana on-chain intel.</p>
+        <p>Equip agents with {tool_total} verified REST, MCP, and A2A tools indexed on <strong>Coinbase CDP ({cdp_total}/{cdp_total})</strong> and <strong>PayAI ({cdp_total}/{cdp_total})</strong> covering Cleanroom privacy, Confidential A2A Trust, Anti-RE Shield, and Base/Solana on-chain intel.</p>
       </div>
     </div>
 
@@ -5611,7 +5650,10 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
             <span id="pg-receipt-badge" class="badge ok"></span>
             <pre id="pg-receipt-json"></pre>
           </div>
-          <button type="button" id="pg-upgrade-cta" class="btn btn-emerald" style="display:none;margin-top:12px">Unlock 100 Unlimited Production Calls ($1 Card Pack) &rarr;</button>
+          <div id="pg-upgrade-bar" style="display:none;flex-wrap:wrap;gap:10px;margin-top:12px">
+            <button type="button" class="btn btn-primary" data-stripe-plan="starter_monthly">Start Monthly API Key ($19/mo &middot; 5,000 cr) &rarr;</button>
+            <button type="button" id="pg-upgrade-cta" class="btn btn-emerald" style="display:none">Buy $1 Card Pack (100 Calls) &rarr;</button>
+          </div>
         </div>
       </div>
     </div>
@@ -5627,7 +5669,7 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
     </div>
 
     <div class="pricing-sub-grid">
-      <div class="pack featured">
+      <div class="pack">
         <div>
           <div class="pack-label">Starter Monthly &middot; Save 62%</div>
           <div class="price">$19<small> / month</small></div>
@@ -5642,9 +5684,9 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
         <button type="button" class="btn btn-primary" data-stripe-plan="starter_monthly">Get Instant Monthly API Key ($19/mo)</button>
       </div>
 
-      <div class="pack">
+      <div class="pack featured">
         <div>
-          <div class="pack-label">Team Monthly &middot; Save 68%</div>
+          <div class="pack-label">Most Popular &middot; Team Monthly &middot; Save 68%</div>
           <div class="price">$79<small> / month</small></div>
           <p class="pack-meta"><strong>25,000 monthly credits</strong> ($0.0032 / credit &middot; high-volume CI/CD &amp; multi-agent fleets)</p>
           <ul class="pack-list">
@@ -5654,7 +5696,22 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
             <li>Usage telemetry at <code>GET /api/v1/billing/usage</code></li>
           </ul>
         </div>
-        <button type="button" class="btn sec" data-stripe-plan="team_monthly">Get Team API Key ($79/mo)</button>
+        <button type="button" class="btn btn-emerald" data-stripe-plan="team_monthly">Get Team API Key ($79/mo)</button>
+      </div>
+
+      <div class="pack">
+        <div>
+          <div class="pack-label">Agency &amp; Compliance &middot; Save 72%</div>
+          <div class="price">$349<small> / month</small></div>
+          <p class="pack-meta"><strong>125,000 monthly credits</strong> ($0.0028 / credit &middot; flat org pricing, zero seat fees)</p>
+          <ul class="pack-list">
+            <li>Built for regulated AI agencies, CFO audit packs, &amp; high-volume KYA/Co-Signer fleets</li>
+            <li>Up to 625 Selective-Disclosure Audit Packs or 25,000 Spend Co-Signer runs/mo</li>
+            <li>Instant 1-click Stripe Checkout, corporate invoicing &amp; self-service Billing Portal</li>
+            <li>Zero retention, XChaCha20 E2E, &amp; offline ES256 + Ed25519 receipts</li>
+          </ul>
+        </div>
+        <button type="button" class="btn btn-primary" data-stripe-plan="agency_monthly">Get Agency API Key ($349/mo)</button>
       </div>
     </div>
     <p id="sub-status" class="muted" style="margin:14px 0 0">Programmatic discovery: <code>GET /api/v1/billing/plans</code> &middot; Usage: <code>GET /api/v1/billing/usage</code> &middot; Billing Portal: <code>POST /api/v1/billing/portal</code>.</p>
@@ -5830,7 +5887,7 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
     </div>
 
     <div class="footer-bottom">
-      <span>ai-agentz.com v2.5.1 &mdash; Zero-Retention Privacy Cleanroom, Anti-RE Shield &amp; x402 Clearinghouse (CDP {cdp_total}/{cdp_total} &middot; PayAI {tool_total}/{tool_total})</span>
+      <span>ai-agentz.com v2.5.1 &mdash; Zero-Retention Privacy Cleanroom, Anti-RE Shield &amp; x402 Clearinghouse (CDP {cdp_total}/{cdp_total} &middot; PayAI {cdp_total}/{cdp_total})</span>
       <span><a href="https://github.com/grainbelter/grainbelter-x402-extract-mcp">GitHub Repository</a> &middot; <a href="/shield">Anti-RE Shield</a> &middot; <a href="/verify">/verify</a> &middot; <a href="/api/v1/billing/plans">Billing Plans JSON</a> &middot; <a href="/.well-known/security.txt">security.txt</a></span>
     </div>
   </div>
@@ -5986,7 +6043,7 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
       <a href="/" class="btn btn-sec">Back to Home</a>
     </div>
     <div class="spec-pills" aria-label="Verified Shield Specifications">
-      <span class="spec-pill ok">CDP Bazaar {cdp_total}/{cdp_total} &middot; PayAI {tool_total}/{tool_total}</span>
+      <span class="spec-pill ok">CDP Bazaar {cdp_total}/{cdp_total} &middot; PayAI {cdp_total}/{cdp_total}</span>
       <span class="spec-pill ok">Grade A+ (100/100)</span>
       <span class="spec-pill">Ed25519 Issuer Key Pinning</span>
       <span class="spec-pill">JS Regex-Safe Injection</span>
@@ -6022,7 +6079,7 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
   <section class="block" id="shield-plans">
     <p class="eyebrow">1-Click Card Billing &middot; Instant Bearer API Key</p>
     <h2>Monthly API Key Plans (Works Across All {tool_total} Tools)</h2>
-    <div class="grid-2">
+    <div class="grid-3">
       <div class="card">
         <span class="tag">Starter Monthly &middot; Save 62%</span>
         <div class="price">$19 <small style="font-size:12px;color:var(--muted)">/ month &middot; 5,000 credits</small></div>
@@ -6031,11 +6088,18 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
         <button type="button" class="btn btn-primary" style="cursor:pointer" data-stripe-plan="starter_monthly">Get Starter API Key ($19/mo)</button>
       </div>
       <div class="card">
-        <span class="tag">Team Monthly &middot; Save 68%</span>
+        <span class="tag">Most Popular &middot; Team Monthly &middot; Save 68%</span>
         <div class="price">$79 <small style="font-size:12px;color:var(--muted)">/ month &middot; 25,000 credits</small></div>
         <h3>Multi-Repo Teams &amp; Coding Agent Fleets</h3>
-        <p style="margin-bottom:14px">High-volume monthly credits across all {tool_total} endpoints (plus $349/mo Agency 125k credits via <code>/api/v1/billing/plans</code>), corporate Stripe invoicing, self-service Billing Portal, and offline ES256 + Ed25519 receipts.</p>
-        <button type="button" class="btn btn-sec" style="cursor:pointer" data-stripe-plan="team_monthly">Get Team API Key ($79/mo)</button>
+        <p style="margin-bottom:14px">25,000 monthly credits across all {tool_total} endpoints ($0.0032/credit), corporate Stripe invoicing, self-service Billing Portal, XChaCha20 E2E encryption, and offline ES256 + Ed25519 receipts.</p>
+        <button type="button" class="btn btn-primary" style="cursor:pointer" data-stripe-plan="team_monthly">Get Team API Key ($79/mo)</button>
+      </div>
+      <div class="card">
+        <span class="tag">Agency &amp; Compliance &middot; Save 72%</span>
+        <div class="price">$349 <small style="font-size:12px;color:var(--muted)">/ month &middot; 125,000 credits</small></div>
+        <h3>High-Volume CI &amp; Regulated AI Agencies</h3>
+        <p style="margin-bottom:14px">125,000 monthly credits ($0.0028/credit, zero seat fees) covering high-frequency release gates, Ed25519 clone canaries, CFO audit packs, and KYA/Co-Signer fleets.</p>
+        <button type="button" class="btn btn-sec" style="cursor:pointer" data-stripe-plan="agency_monthly">Get Agency API Key ($349/mo)</button>
       </div>
     </div>
     <p id="sub-status" style="margin:14px 0 0;font-size:13.5px;color:var(--muted)">Instant live Stripe Checkout &rarr; one-time <code>Authorization: Bearer agz_live_...</code> key. Already subscribed? <a href="{recover_href}">Recover an unclaimed session</a>. Crypto agents can pay per call directly on Base or Solana USDC.</p>
@@ -6077,7 +6141,7 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
 </main>
 
 <footer class="wrap">
-  {brand_domain} Anti-RE Shield v2.5.1 &middot; CDP Bazaar {cdp_total}/{cdp_total} &middot; PayAI Bazaar {tool_total}/{tool_total} &middot; Defensive Use Only (<code>authorized_owner: true</code>) &middot; <a href="/">Home</a> &middot; <a href="/verify">/verify</a> &middot; <a href="/.well-known/x402.json">x402 Manifest</a> &middot; <a href="/openapi.json">OpenAPI 3.1</a> &middot; <a href="/.well-known/security.txt">security.txt</a>
+  {brand_domain} Anti-RE Shield v2.5.1 &middot; CDP Bazaar {cdp_total}/{cdp_total} &middot; PayAI Bazaar {cdp_total}/{cdp_total} &middot; Defensive Use Only (<code>authorized_owner: true</code>) &middot; <a href="/">Home</a> &middot; <a href="/verify">/verify</a> &middot; <a href="/.well-known/x402.json">x402 Manifest</a> &middot; <a href="/openapi.json">OpenAPI 3.1</a> &middot; <a href="/.well-known/security.txt">security.txt</a>
 </footer>
 <script src="/playground.js?v=2.5.1" defer></script>
 </body></html>"""

@@ -269,7 +269,7 @@ def test_repair_agent_auto_triages_low_volume_unpaid_404_but_escalates_paid_or_s
         assert d_paid.outcome == "escalated_l3"
         assert d_paid.escalation_level == "L3_ANTIGRAVITY"
 
-        # High-volume (>=5x) unpaid 404 spike -> MUST escalate L3_ANTIGRAVITY!
+        # High-volume (>=5x) unpaid 404 spike from SDK/API client -> MUST escalate L3_ANTIGRAVITY!
         d_spike = agent.evaluate_and_repair(
             fingerprint="caddy_http_error:GET /api/v1/*:404",
             kind="PROBLEM",
@@ -280,6 +280,19 @@ def test_repair_agent_auto_triages_low_volume_unpaid_404_but_escalates_paid_or_s
         )
         assert d_spike.outcome == "escalated_l3"
         assert d_spike.escalation_level == "L3_ANTIGRAVITY"
+
+        # High-volume (>=5x) unpaid browser-UA GET /api/v1/* 404 directory scanner -> L1 auto-suppressed
+        d_browser_scan = agent.evaluate_and_repair(
+            fingerprint="caddy_http_error:GET /api/v1/*:404",
+            kind="PROBLEM",
+            severity="HIGH",
+            evidence="Caddy access log recorded 14 response(s) with HTTP 404 on `GET /api/v1/*` (paid_attempt=False, sample User-Agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:148.0) Gecko/20100101 Firefox/148.0').",
+            repair_history=history,
+            now=1_900_000_030,
+        )
+        assert d_browser_scan.outcome == "suppressed_benign"
+        assert d_browser_scan.auto_fixed is True
+        assert d_browser_scan.escalation_level == "NONE"
 
 
 def test_repair_agent_redacts_api_keys_and_client_secrets() -> None:

@@ -145,4 +145,27 @@ This journal persists empirical baselines, faults repaired, market winner/underp
   2. Trigger automatic Rabby Owner Sweep #5 (`4,300` → `>=5,000` atomic) as organic velocity continues.
   3. Measure first post-outreach B2B sandbox trials / Stripe checkouts and first `\$0.005` `x402_cleanroom_pii_firewall` organic conversions.
 
+---
+
+## Cycle #6 — 2026-12-30 04:30 UTC (Dec 29 10:30 PM CST — Dual-Website Profitability Upgrade & Post-Soak Deploy)
+- **Prior-Cycle Hypotheses Verified (3 of 3 Hit!):**
+  1. **CDP Bazaar Rebounded `63/64` → `64/64` (`128/128` Full Parity Steady):** `cdp_indexed_mcp: 32`, `cdp_indexed_rest: 32`, `payai_indexed_total: 64`, `cdp_auth_ok: true`, GHA Run #31 green (`262.3ms`, bridge `233.4ms`).
+  2. **Automatic On-Chain Rabby Owner Sweep `#5` Executed:** Confirmed **`5` sweeps (`15,300` atomic / `\$0.0153` USDC cumulative)**, `owner_sweep` reset `4,300` → `200` atomic, Operating `93,000`, Reserve `46,500` (**`31` funded evolution cycles**).
+  3. **VPS Full 32-Tool Funnel Forensic Breakthrough (`finance/ledger.db`):**
+     - **17 of 17 (`100%`!) of our tools priced `<= \$0.008` have converted organically** (`43` calls / `\$0.155` USDC cumulative; trailing 24h `\$0.037` USDC, `+32.14%` DoD, `0` failed zero-debit calls; `14,173` total 402 quotes).
+     - **0 of 15 (`0%`) of tools priced `>= \$0.010` (Cleanroom, Anti-RE Shield, Trust Oracles) have converted yet** despite `215–513` quotes each (`x402_cleanroom_pii_firewall` leads at `513` quotes, `agent_spend_policy_cosigner` `337`, `hipaa_phi_scrubber` `307`, `compliance_evidence_pack` `305`, `audit_re_exposure` `302`).
+- **Dual-Website Profitability Audit & 6 Concrete Conversion/Reliability Upgrades Shipped (`51/51` pytest passed in `28.15s`):**
+  1. **`ai-agentz.com` & `/shield` High-ARPU Anchoring (`server/main.py`):** Upgraded `.pricing-sub-grid` (home) and `#shield-plans` (served on both `ai-agentz.com/shield` and `mcpmultitool.com/shield`) from 2 columns → **3 columns** by adding the missing **`\$349/mo` Agency & Compliance (125,000 credits, `\$0.0028/cr`, Save 72%)** 1-click Stripe Checkout card (`data-stripe-plan="agency_monthly"`), matching `mcpmultitool.com` and anchoring `\$79/mo` Team as the highlighted center option.
+  2. **Immediate Post-Run Recurring MRR CTA in Cleanroom Playground (`server/main.py` + `server/playground_assets.py`):** Previously `#pg-upgrade-cta` ONLY appeared after hitting HTTP 402 (exhausting all 10 daily calls) and only pitched a one-time `\$1` pack. Now `#pg-upgrade-bar` appears **immediately after the first successful free sandbox run** with **`Start Monthly API Key (\$19/mo · 5,000 cr)`** primary + **`Buy \$1 Card Pack`** secondary.
+  3. **`mcpmultitool.com` Live Inspector Conversion Bar + `Python / TS SDK (v0.2.0)` Quickstart Tab (`server/mcpmultitool_site.py`):** Added a 1-click Stripe Starter (`\$19/mo`) + SDK + `/verify` conversion strip directly beneath `#inspector`, promoted a new default **`Python / TS SDK (v0.2.0)`** tab (`pip`/`npm install ai-agentz-cleanroom`) in `#quickstart`, added `Bazaar Discovery: CDP 64/64 · PayAI 64/64` to the hero Spec Card, and made Pillar 02 dynamically reflect live Cleanroom pricing (`From \$0.005 / 1cr`).
+  4. **Eliminated ALL Stale `PayAI 32/32` & Hardcoded `\$0.010` Copy Across Both Domains (`server/main.py`):** Updated `<meta>`, Hero, Spec Card, Who We Serve, Footer, `/shield`, and both domains' `/llms.txt` (`mcpmultitool.com/llms.txt` now includes live PyPI/npm SDK installs, keyless sandbox curl, `128/128` parity, and `POST /api/v1/billing/subscribe`), plus restored `@x402/fetch` autonomous USDC snippet alongside `ai-agentz-cleanroom`.
+  5. **Bundled Cycle #5 Backend Conversion & Telemetry (`server/x402_middleware.py`, `swarm/growth_strategist.py`):** Enriched `_meta["x402/sandbox"]` with Stripe plans/subscribe URLs, live `x402_price_usdc`, `/verify`, and PyPI/npm SDK hints; expanded `/api/operator/growth-brief` `metrics_snapshot["tools"]` to all 32 tools + `zero_settlement_quoted_tools`.
+  6. **Silenced Benign Firefox/148 Directory-Scanner L3 Noise (`swarm/repair_agent.py`):** Added L1 auto-triage for unpaid browser-UA (`Mozilla/5.0` + `Firefox/Chrome/Safari/Gecko`) `GET /api/v1/*:404` scanner bursts while preserving L3 escalation for `BuyerSDK`/API clients and paid 404s.
+- **Sentinel Hygiene:** Acknowledged `3` benign external quote probe opportunities (`acknowledged_count: 3`).
+- **Cycle #7 Measurement Hypotheses (Check at 2026-12-30 16:30 UTC / 10:30 AM CST):**
+  1. Zero repeat benign `Firefox/148` `GET /api/v1/*:404` L3 escalations (all L1 auto-triaged).
+  2. Live HTTPS `/api/operator/growth-brief?live=1` displays `zero_settlement_quoted_tools` for `#18–#32` (`x402_cleanroom_pii_firewall` `\$0.005` quote-to-pay trajectory directly visible without SSH).
+  3. First paid B2B Stripe subscription (`\$19`/`\$79`/`\$349`) or `\$0.005` Cleanroom PII Firewall x402 conversion following upgraded dual-website funnels + warm founder outreach.
+
+
 
