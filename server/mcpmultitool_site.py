@@ -922,7 +922,8 @@ footer.site-footer{{padding:44px 0 36px;color:var(--ink-2);font-size:13.5px}}
     <div class="footer-grid">
       <div>
         <div class="footer-title">mcpmultitool.com</div>
-        <p style="margin:0;max-width:44ch">The deterministic trust, verification, and compliance layer for autonomous agents. Shared stateless execution engine with sister x402 Bazaar clearinghouse <a href="https://ai-agentz.com" rel="noopener">ai-agentz.com</a>.</p>
+        <p style="margin:0 0 10px;max-width:44ch">The deterministic trust, verification, and compliance layer for autonomous agents. Shared stateless execution engine with sister x402 Bazaar clearinghouse <a href="https://ai-agentz.com" rel="noopener">ai-agentz.com</a>.</p>
+        <p style="margin:0;font-size:13px">Enterprise pilots, custom limits &amp; security: <a href="mailto:founder@mcpmultitool.com">founder@mcpmultitool.com</a></p>
       </div>
       <div>
         <div class="footer-title">Verification &amp; Discovery</div>

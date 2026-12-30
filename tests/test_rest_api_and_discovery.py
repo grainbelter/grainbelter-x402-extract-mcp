@@ -380,6 +380,7 @@ async def test_all_public_discovery_and_crawler_routes_return_200(tmp_path: Path
                 assert r_oa.status_code == 200
                 oa = r_oa.json()
                 assert oa["openapi"] == "3.1.0"
+                assert oa["info"]["contact"]["email"] == "founder@mcpmultitool.com"
                 assert len(oa["paths"]) == 40
                 assert "/api/v1/billing/subscribe" in oa["paths"]
                 assert "/api/v1/extract_structured_json" in oa["paths"]
@@ -388,9 +389,14 @@ async def test_all_public_discovery_and_crawler_routes_return_200(tmp_path: Path
                 val_422 = oa["paths"]["/api/v1/validate_json_schema"]["post"]["responses"]["422"]
                 assert "debited_atomic_usdc" in val_422["content"]["application/json"]["schema"]["properties"]
 
+                r_sec = await client.get("/.well-known/security.txt")
+                assert r_sec.status_code == 200
+                assert "Contact: mailto:founder@mcpmultitool.com" in r_sec.text
+
                 # Landing page includes @x402/fetch & MCP quickstarts
                 assert "@x402/fetch" in r_root.text
                 assert "mcpServers" in r_root.text
+                assert "founder@mcpmultitool.com" in r_root.text
 
                 # llms.txt
                 r_llms = await client.get("/llms.txt")

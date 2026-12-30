@@ -513,9 +513,16 @@ class A2ABroker:
                 http_client=self.http_client,
             )
 
+        def _first_nonempty_str(*keys: str) -> str:
+            for k in keys:
+                val = arguments.get(k)
+                if isinstance(val, str) and val.strip():
+                    return val
+            return ""
+
         if tool_name == "x402_cleanroom_pii_firewall":
             return run_cleanroom_pii_firewall(
-                text=str(arguments.get("text", "")),
+                text=_first_nonempty_str("text", "content", "prompt", "input", "raw_text"),
                 redact_mode=str(arguments.get("redact_mode", "mask")),
                 strip_prompt_injection=bool(arguments.get("strip_prompt_injection", True)),
             )
@@ -535,19 +542,19 @@ class A2ABroker:
 
         if tool_name == "x402_cleanroom_hipaa_phi_scrubber":
             return run_cleanroom_hipaa_phi_scrubber(
-                clinical_text=str(arguments.get("clinical_text", "")),
+                clinical_text=_first_nonempty_str("clinical_text", "text", "content", "note"),
                 preserve_zip3=bool(arguments.get("preserve_zip3", True)),
             )
 
         if tool_name == "x402_cleanroom_secret_scanner":
             return run_cleanroom_secret_scanner(
-                content=str(arguments.get("content", "")),
+                content=_first_nonempty_str("content", "text", "code", "payload"),
                 check_high_entropy=bool(arguments.get("check_high_entropy", True)),
             )
 
         if tool_name == "x402_cleanroom_contract_risk_audit":
             return run_cleanroom_contract_risk_audit(
-                contract_text=str(arguments.get("contract_text", "")),
+                contract_text=_first_nonempty_str("contract_text", "text", "content"),
                 contract_type=str(arguments.get("contract_type", "saas")),
             )
 

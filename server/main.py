@@ -4179,14 +4179,30 @@ def create_app(
                 },
             }
         }
+        pii_spec_oa = next(
+            (s for s in active_registry.list_active() if s.tool_name == "x402_cleanroom_pii_firewall"),
+            None,
+        )
+        pii_price_oa = (pii_spec_oa.price_atomic_usdc / 1_000_000) if pii_spec_oa is not None else 0.010
+        oa_cleanroom_price = f"from ${pii_price_oa:.3f}/call" if pii_price_oa < 0.010 else "$0.010/call"
+        oa_title = (
+            "mcpmultitool.com — Deterministic Trust, Verification & Compliance Layer"
+            if "mcpmultitool.com" in base.lower()
+            else "ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse"
+        )
         return JSONResponse(
             {
                 "openapi": "3.1.0",
                 "info": {
-                    "title": "ai-agentz.com — Zero-Retention Privacy Cleanroom & x402 Trust Clearinghouse",
+                    "title": oa_title,
                     "version": "2.5.1",
+                    "contact": {
+                        "name": "mcpmultitool.com Founder",
+                        "email": "founder@mcpmultitool.com",
+                        "url": base,
+                    },
                     "description": (
-                        "Deterministic zero-retention Privacy Cleanroom ($0.010/call or $19/mo Starter, $79/mo Team & $349/mo Agency B2B API keys: "
+                        f"Deterministic zero-retention Privacy Cleanroom ({oa_cleanroom_price} or $19/mo Starter, $79/mo Team & $349/mo Agency B2B API keys: "
                         "PII & Prompt Firewall, HIPAA Safe Harbor, DevSecOps Secret Scanner, Financial Policy Guardrail, "
                         "Legal Contract Risk Audit, and EU AI Act Art. 12 Evidence Packs), Confidential A2A Trust Loop (KYA, Spend Co-Signer, "
                         "ERC-8183 Escrow, AP2 Mandate, Selective-Disclosure Audit Packs, Ootle Privacy Auditor), Anti-RE Shield, "
@@ -5888,7 +5904,7 @@ footer.site-footer{{padding:48px 0 64px;background:var(--surface);border-top:1px
 
     <div class="footer-bottom">
       <span>ai-agentz.com v2.5.1 &mdash; Zero-Retention Privacy Cleanroom, Anti-RE Shield &amp; x402 Clearinghouse (CDP {cdp_total}/{cdp_total} &middot; PayAI {cdp_total}/{cdp_total})</span>
-      <span><a href="https://github.com/grainbelter/grainbelter-x402-extract-mcp">GitHub Repository</a> &middot; <a href="/shield">Anti-RE Shield</a> &middot; <a href="/verify">/verify</a> &middot; <a href="/api/v1/billing/plans">Billing Plans JSON</a> &middot; <a href="/.well-known/security.txt">security.txt</a></span>
+      <span><a href="mailto:founder@mcpmultitool.com">founder@mcpmultitool.com</a> &middot; <a href="https://github.com/grainbelter/grainbelter-x402-extract-mcp">GitHub Repository</a> &middot; <a href="/shield">Anti-RE Shield</a> &middot; <a href="/verify">/verify</a> &middot; <a href="/api/v1/billing/plans">Billing Plans JSON</a> &middot; <a href="/.well-known/security.txt">security.txt</a></span>
     </div>
   </div>
 </footer>
@@ -6152,6 +6168,7 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
         base_clean = base.rstrip("/")
         body = "\n".join(
             [
+                "Contact: mailto:founder@mcpmultitool.com",
                 "Contact: https://github.com/grainbelter/grainbelter-x402-extract-mcp/security/advisories/new",
                 "Expires: 2028-01-01T00:00:00Z",
                 f"Canonical: {base_clean}/.well-known/security.txt",
