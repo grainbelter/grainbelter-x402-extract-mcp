@@ -892,7 +892,14 @@ class AutonomousRepairAgent:
         )
         if (status_code in (400, 404, 405) and "paid_attempt=false" in ev_lower) or is_single_get_api_404:
             is_root_get_404 = status_code == 404 and fingerprint.endswith(":GET /:404")
-            if err_count < 5 or is_root_get_404 or is_browser_get_api_404_scanner:
+            is_root_post_scanner_404 = (
+                status_code == 404
+                and "paid_attempt=false" in ev_lower
+                and fingerprint.endswith(":POST /:404")
+                and ("user-agent='unknown'" in ev_lower or "mozilla/5.0" in ev_lower)
+            )
+            is_root_404 = is_root_get_404 or is_root_post_scanner_404
+            if err_count < 5 or is_root_404 or is_browser_get_api_404_scanner:
                 health_ok, _ = probe_local(client)
                 if health_ok:
                     kind_label = (
@@ -903,7 +910,7 @@ class AutonomousRepairAgent:
                             if is_browser_get_api_404_scanner and err_count >= 5
                             else (
                                 "unpaid root-path HTTP 404 scanner burst"
-                                if is_root_get_404 and err_count >= 5
+                                if is_root_404 and err_count >= 5
                                 else f"low-volume unpaid HTTP {status_code} probe"
                             )
                         )
@@ -919,7 +926,7 @@ class AutonomousRepairAgent:
                             f"local `{target_svc}` `/health` verified 200 OK."
                         ),
                         repair_log=[
-                            f"Verified status={status_code}, count={err_count}, root_404={is_root_get_404}, browser_api_404={is_browser_get_api_404_scanner}, and `/health` 200 OK on `{fingerprint}`.",
+                            f"Verified status={status_code}, count={err_count}, root_404={is_root_404}, browser_api_404={is_browser_get_api_404_scanner}, and `/health` 200 OK on `{fingerprint}`.",
                             "Auto-resolved without L3 escalation (paid errors, 500s, and >=5x SDK/API/MCP/A2A spikes still escalate).",
                         ],
                     )

@@ -626,3 +626,51 @@ def test_triad_adversarial_fixes_no_false_green_per_unit_cap_dry_run_and_redacti
     assert len(lines) >= 3
     assert any(r["fingerprint"] == "bridge_external_probe_failed:auth_bypass" for r in lines)
 
+
+def test_unpaid_root_post_404_scanner_auto_triages_l1(tmp_path: Path) -> None:
+    """Cycle #8: unpaid POST /:404 scanner bursts (unknown/browser UA) auto-triage L1; paid/SDK still escalate L3."""
+    db_path = tmp_path / "ledger.db"
+    db_path.write_bytes(b"")
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"status": "ok"})
+
+    def fake_cmd(cmd: list[str], timeout: float) -> tuple[int, str, str]:
+        return 0, "active\n", ""
+
+    with httpx.Client(transport=httpx.MockTransport(ok_handler)) as ok_client:
+        agent = AutonomousRepairAgent(db_path=db_path, cmd_runner=fake_cmd, http_client=ok_client)
+
+        d_unknown = agent.evaluate_and_repair(
+            fingerprint="caddy_http_error:POST /:404",
+            kind="PROBLEM",
+            severity="HIGH",
+            evidence="Caddy access log recorded 5 response(s) with HTTP 404 on `POST /` (paid_attempt=False, sample User-Agent='unknown').",
+            repair_history={},
+            now=1_900_000_300,
+        )
+        assert d_unknown.tier == "L1_AUTO"
+        assert d_unknown.auto_fixed is True
+        assert d_unknown.escalation_level == "NONE"
+
+        d_sdk = agent.evaluate_and_repair(
+            fingerprint="caddy_http_error:POST /:404",
+            kind="PROBLEM",
+            severity="HIGH",
+            evidence="Caddy access log recorded 5 response(s) with HTTP 404 on `POST /` (paid_attempt=False, sample User-Agent='x402-BuyerSDK/2.0').",
+            repair_history={},
+            now=1_900_000_305,
+        )
+        assert d_sdk.tier == "L3_ESCALATE"
+        assert d_sdk.escalation_level == "L3_ANTIGRAVITY"
+
+        d_paid = agent.evaluate_and_repair(
+            fingerprint="caddy_http_error:POST /:404",
+            kind="PROBLEM",
+            severity="HIGH",
+            evidence="Caddy access log recorded 5 response(s) with HTTP 404 on `POST /` (paid_attempt=True, sample User-Agent='unknown').",
+            repair_history={},
+            now=1_900_000_310,
+        )
+        assert d_paid.tier == "L3_ESCALATE"
+        assert d_paid.escalation_level == "L3_ANTIGRAVITY"

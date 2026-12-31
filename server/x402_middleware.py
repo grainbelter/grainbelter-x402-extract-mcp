@@ -3946,13 +3946,20 @@ class X402PaymentMiddleware:
             challenge_err = f"Payment required: {spec.price_atomic_usdc} atomic USDC for tool '{spec.tool_name}'."
             if spec.tool_name in self._SANDBOX_ALLOWED_TOOLS:
                 challenge_err += (
-                    f" Try free keyless preview with header 'X-Cleanroom-Sandbox: true' (10/day, <=2KB) "
-                    f"or buy $1-$25 Blind-x402 packs at {self.config.public_base_url}/#buy-tokens."
+                    f" Try free keyless preview with header 'X-Cleanroom-Sandbox: true' (10/day, <=2KB), "
+                    f"monthly B2B API keys from $19/mo at {self.config.public_base_url}/api/v1/billing/plans, "
+                    f"or $1-$25 Blind-x402 packs at {self.config.public_base_url}/#buy-tokens."
                 )
             elif spec.category == "privacy-cleanroom":
                 challenge_err += (
-                    f" Supports Base/Solana USDC or unlinkable Blind-x402 tokens ($1-$25 card/USDC packs at "
-                    f"{self.config.public_base_url}/#buy-tokens)."
+                    f" Supports Base/Solana USDC, monthly B2B API keys from $19/mo at "
+                    f"{self.config.public_base_url}/api/v1/billing/plans, or unlinkable Blind-x402 tokens "
+                    f"($1-$25 card/USDC packs at {self.config.public_base_url}/#buy-tokens)."
+                )
+            else:
+                challenge_err += (
+                    f" Pay per call via Base/Solana USDC or start a monthly B2B API key from $19/mo at "
+                    f"{self.config.public_base_url}/api/v1/billing/plans."
                 )
             resp = self._payment_required_response(
                 spec,

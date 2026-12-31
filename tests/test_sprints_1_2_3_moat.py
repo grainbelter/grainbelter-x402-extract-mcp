@@ -1372,5 +1372,58 @@ def test_v242_stripe_webhook_hardening_disputes_and_b2b_telemetry(
         assert ledger.get_api_credit_key_by_hash(hash_k1)["status"] == "revoked"
 
 
+def test_cycle8_rest_alias_normalization_and_universal_402_b2b_cta(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cycle #8: REST alias normalization prevents 422s before Draft 2020-12 check & all 402 errors surface $19/mo B2B plans."""
+    monkeypatch.setenv("X402_LEDGER_DB_PATH", str(tmp_path / "cycle8.db"))
+    monkeypatch.setenv("X402_SANDBOX_DAILY_LIMIT", "5")
+    monkeypatch.setenv("X402_PUBLIC_BASE_URL", "https://ai-agentz.com")
+    monkeypatch.setenv("X402_ALLOW_LOCAL_DEV", "true")
 
+    from server.main import create_app
 
+    app = create_app()
+    with TestClient(app) as client:
+        # 1. Universal 402 error message surfaces /api/v1/billing/plans ($19/mo) on BOTH non-Cleanroom and Cleanroom routes
+        r402_val = client.post(
+            "/api/v1/validate_json_schema",
+            json={"payload": {"a": 1}, "json_schema": {"type": "object"}},
+        )
+        assert r402_val.status_code == 402
+        assert "$19/mo" in r402_val.json()["error"]
+        assert "/api/v1/billing/plans" in r402_val.json()["error"]
+
+        r402_pii = client.post(
+            "/api/v1/x402_cleanroom_pii_firewall",
+            json={"text": "alice@example.com"},
+        )
+        assert r402_pii.status_code == 402
+        assert "$19/mo" in r402_pii.json()["error"]
+        assert "X-Cleanroom-Sandbox: true" in r402_pii.json()["error"]
+
+        # 2. Cleanroom PII firewall accepts `content` alias on live REST route via keyless sandbox (previously 422!)
+        r_alias = client.post(
+            "/api/v1/x402_cleanroom_pii_firewall",
+            headers={"X-Cleanroom-Sandbox": "true"},
+            json={"content": "Reach alice@example.com at 415-555-0199"},
+        )
+        assert r_alias.status_code == 200, r_alias.text
+        data = r_alias.json()["data"]
+        assert "[REDACTED:EMAIL]" in data["redacted_text"]
+        assert "[REDACTED:PHONE]" in data["redacted_text"]
+
+        # 3. Cleanroom secret scanner accepts `text` alias via keyless sandbox
+        r_sec = client.post(
+            "/api/v1/x402_cleanroom_secret_scanner",
+            headers={"X-Cleanroom-Sandbox": "true"},
+            json={"text": "OPENAI_API_KEY=sk-proj-1234567890abcdef1234567890abcdef"},
+        )
+        assert r_sec.status_code == 200, r_sec.text
+        assert r_sec.json()["verified"] is True
+
+        # 4. Unknown keys still strictly rejected with HTTP 422 (additionalProperties=False preserved)
+        r_bad = client.post(
+            "/api/v1/x402_cleanroom_pii_firewall",
+            headers={"X-Cleanroom-Sandbox": "true"},
+            json={"text": "hello", "unexpected_garbage_key": 123},
+        )
+        assert r_bad.status_code == 422

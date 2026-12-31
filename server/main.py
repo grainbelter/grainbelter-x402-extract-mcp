@@ -3594,6 +3594,26 @@ def create_app(
         if spec.tool_name != "firewall_payload":
             validation_body.pop("referrer_wallet", None)
         validation_body.pop("referrerWallet", None)
+        # Normalize common LLM/agent key aliases BEFORE strict additionalProperties=False validation
+        # while keeping canonical Draft 2020-12 Bazaar schemas 100% untouched.
+        _REST_ALIAS_MAP: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
+            "x402_cleanroom_pii_firewall": (("text", ("content", "prompt", "input", "raw_text")),),
+            "x402_cleanroom_hipaa_phi_scrubber": (("clinical_text", ("text", "content", "note")),),
+            "x402_cleanroom_secret_scanner": (("content", ("text", "code", "payload")),),
+            "x402_cleanroom_contract_risk_audit": (("contract_text", ("text", "content")),),
+            "validate_json_schema": (
+                ("json_schema", ("schema",)),
+                ("payload", ("data",)),
+            ),
+        }
+        for _canonical_key, _alias_keys in _REST_ALIAS_MAP.get(spec.tool_name, ()):
+            if _canonical_key not in validation_body:
+                for _ak in _alias_keys:
+                    if _ak in validation_body:
+                        _val = validation_body[_ak]
+                        if _val is not None and (not isinstance(_val, str) or _val.strip()):
+                            validation_body[_canonical_key] = validation_body.pop(_ak)
+                            break
         strict_in_schema = {k: v for k, v in spec.input_schema.items() if k != "$schema"}
         strict_in_schema.setdefault("type", "object")
         strict_in_schema["additionalProperties"] = False
