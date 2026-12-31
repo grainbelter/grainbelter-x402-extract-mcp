@@ -1825,7 +1825,7 @@ def build_full_pricing_registry() -> ToolPricingRegistry:
             price_atomic_usdc=int(os.getenv("X402_CLEANROOM_PII_PRICE_ATOMIC_USDC", "10000")),
             description=(
                 "Zero-retention cleanroom PII, credential/secret, and prompt-injection redaction firewall. "
-                "Supports Blind-x402 (RFC 9578) anonymous tokens and emits ES256 zero_retention audit receipts."
+                "Free keyless preview via X-Cleanroom-Sandbox: true; supports Blind-x402 (RFC 9578) anonymous tokens and emits ES256 zero_retention audit receipts."
             ),
             input_schema={
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1855,7 +1855,7 @@ def build_full_pricing_registry() -> ToolPricingRegistry:
             price_atomic_usdc=int(os.getenv("X402_PRIVATE_FIN_GUARDRAIL_PRICE_ATOMIC_USDC", "10000")),
             description=(
                 "Zero-retention exact-Decimal financial transfer, spend-cap, replay, sanction, and "
-                "counterparty concentration guardrail. Supports Blind-x402 (RFC 9578) anonymous tokens."
+                "counterparty concentration guardrail. Free keyless preview via X-Cleanroom-Sandbox: true; supports Blind-x402 (RFC 9578) anonymous tokens."
             ),
             input_schema={
                 "$schema": "https://json-schema.org/draft/2020-12/schema",

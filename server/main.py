@@ -3605,6 +3605,21 @@ def create_app(
                 ("json_schema", ("schema",)),
                 ("payload", ("data",)),
             ),
+            "extract_structured_json": (
+                ("json_schema", ("schema",)),
+                ("html", ("content", "body")),
+            ),
+            "extract_table_json": (
+                ("html", ("content", "body")),
+                ("row_schema", ("schema",)),
+            ),
+            "firewall_payload": (
+                ("json_schema", ("schema",)),
+                ("payload", ("data", "input")),
+            ),
+            "clean_html_markdown": (("html", ("content", "body")),),
+            "summarize_structured_json": (("text", ("content", "input")),),
+            "web_research_search": (("query", ("q", "search", "topic")),),
         }
         for _canonical_key, _alias_keys in _REST_ALIAS_MAP.get(spec.tool_name, ()):
             if _canonical_key not in validation_body:
@@ -6199,6 +6214,31 @@ footer{{padding:32px 0 48px;border-top:1px solid var(--line);font-size:13px;colo
         )
         return PlainTextResponse(body, media_type="text/plain; charset=utf-8")
 
+    async def oauth_protected_resource_mcp(request: Request) -> JSONResponse:
+        """RFC 9728 Protected Resource Metadata for `/mcp` (x402 / Bearer API key / Blind-x402 / keyless sandbox)."""
+        base, _is_mcp_host = _resolve_request_host_info(request)
+        base_clean = base.rstrip("/")
+        return JSONResponse(
+            {
+                "resource": f"{base_clean}/mcp",
+                "resource_name": "x402-extract-mcp",
+                "resource_documentation": f"{base_clean}/llms.txt",
+                "bearer_methods_supported": ["header"],
+                "scopes_supported": ["mcp:tools", "cleanroom:sandbox"],
+                "x402_payment_supported": True,
+                "authentication_methods": [
+                    "x402-usdc-base-solana",
+                    "bearer-api-key",
+                    "blind-x402-rfc9578",
+                    "cleanroom-keyless-sandbox",
+                ],
+                "b2b_plans_url": f"{base_clean}/api/v1/billing/plans",
+                "blind_x402_discovery": f"{base_clean}/.well-known/blind-x402.json",
+                "mcp_server_card": f"{base_clean}/.well-known/mcp.json",
+            },
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+
     async def mcp_registry_auth_proof(request: Request) -> PlainTextResponse:
         _base, is_mcp_host = _resolve_request_host_info(request)
         proof = ""
@@ -6705,6 +6745,8 @@ th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid #334155}}
             Route("/.well-known/openapi.json", endpoint=openapi_spec, methods=["GET"]),
             Route("/.well-known/x402-trust.txt", endpoint=x402_trust_txt, methods=["GET"]),
             Route("/.well-known/security.txt", endpoint=security_txt, methods=["GET"]),
+            Route("/.well-known/oauth-protected-resource/mcp", endpoint=oauth_protected_resource_mcp, methods=["GET"]),
+            Route("/.well-known/oauth-protected-resource", endpoint=oauth_protected_resource_mcp, methods=["GET"]),
             Route("/.well-known/glama.json", endpoint=glama_manifest, methods=["GET"]),
             Route("/.well-known/mcp-registry-auth", endpoint=mcp_registry_auth_proof, methods=["GET"]),
             Route("/mcp/server-card", endpoint=mcp_server_card, methods=["GET"]),

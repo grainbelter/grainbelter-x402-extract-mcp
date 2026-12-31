@@ -1427,3 +1427,71 @@ def test_cycle8_rest_alias_normalization_and_universal_402_b2b_cta(tmp_path: Pat
             json={"text": "hello", "unexpected_garbage_key": 123},
         )
         assert r_bad.status_code == 422
+
+
+def test_cycle9_rfc9728_mcp_discovery_cleanroom_desc_and_winner_aliases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cycle #9: RFC 9728 /.well-known/oauth-protected-resource/mcp returns 200 OK, 5/5 Cleanroom tools advertise sandbox preview, and expanded REST aliases pass validation."""
+    monkeypatch.setenv("X402_LEDGER_DB_PATH", str(tmp_path / "cycle9.db"))
+    monkeypatch.setenv("X402_PUBLIC_BASE_URL", "https://ai-agentz.com")
+    monkeypatch.setenv("X402_ALLOW_LOCAL_DEV", "true")
+
+    import hashlib
+    from server.main import create_app
+
+    ledger = SwarmLedger(tmp_path / "cycle9.db")
+    app = create_app(ledger=ledger)
+    raw_key = "agz_live_cycle9_test_key_0000000000000001"
+    key_hash = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+    ledger.provision_api_credit_key(
+        key_hash=key_hash,
+        key_prefix="agz_live_cyc9",
+        plan_id="starter_monthly",
+        monthly_allowance=50,
+        stripe_checkout_session_id="cs_cyc9",
+        stripe_customer_id="cus_cyc9",
+        stripe_subscription_id="sub_cyc9",
+    )
+
+    with TestClient(app) as client:
+        # 1. RFC 9728 Protected Resource Metadata returns 200 OK & host-aware resource on both domains
+        for host, expected_base in (("ai-agentz.com", "https://ai-agentz.com"), ("mcpmultitool.com", "https://mcpmultitool.com")):
+            for path in ("/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"):
+                r = client.get(path, headers={"Host": host})
+                assert r.status_code == 200, r.text
+                body = r.json()
+                assert body["resource"] == f"{expected_base}/mcp"
+                assert body["x402_payment_supported"] is True
+                assert body["b2b_plans_url"] == f"{expected_base}/api/v1/billing/plans"
+
+        # 2. All 5 sandbox-enabled Cleanroom tools advertise X-Cleanroom-Sandbox: true in /.well-known/mcp.json
+        mcp_card = client.get("/.well-known/mcp.json").json()
+        by_name = {t["name"]: t["description"] for t in mcp_card["tools"]}
+        for tool in (
+            "x402_cleanroom_pii_firewall",
+            "x402_private_financial_guardrail",
+            "x402_cleanroom_hipaa_phi_scrubber",
+            "x402_cleanroom_secret_scanner",
+            "x402_cleanroom_contract_risk_audit",
+        ):
+            assert "X-Cleanroom-Sandbox: true" in by_name[tool], f"Missing sandbox hint in {tool}"
+
+        # 3. Expanded REST aliases work on top-quoted deterministic tools (firewall_payload & clean_html_markdown)
+        auth = {"Authorization": f"Bearer {raw_key}"}
+        r_fw = client.post(
+            "/api/v1/firewall_payload",
+            headers=auth,
+            json={"data": {"order_id": "ORD-1"}, "schema": {"type": "object", "required": ["order_id"]}},
+        )
+        assert r_fw.status_code == 200, r_fw.text
+        assert r_fw.json()["verified"] is True
+
+        r_md = client.post(
+            "/api/v1/clean_html_markdown",
+            headers=auth,
+            json={"content": "<h1>Hello World</h1><p>Cleanroom test</p>"},
+        )
+        assert r_md.status_code == 200, r_md.text
+        assert r_md.json()["verified"] is True
+
