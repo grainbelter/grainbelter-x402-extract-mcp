@@ -1512,3 +1512,18 @@ def test_cycle9_rfc9728_mcp_discovery_cleanroom_desc_and_winner_aliases(
         ):
             assert "X-Cleanroom-Sandbox: true" in mcp_by_name[tool], f"Missing sandbox hint in /mcp tools/list for {tool}"
 
+        # 5. Cycle #11: /.well-known/x402, /.well-known/x402.json, and /api/v1 surface B2B $19-$349/mo plans, Cleanroom sandbox & contact
+        wk = client.get("/.well-known/x402").json()
+        assert "X-Cleanroom-Sandbox: true" in wk["instructions"]
+        assert "$19-$349/mo" in wk["instructions"]
+        assert wk["billingPlansUrl"].endswith("/api/v1/billing/plans")
+        assert wk["contact"] == "founder@mcpmultitool.com"
+
+        for ep in ("/.well-known/x402.json", "/api/v1"):
+            doc = client.get(ep).json()
+            assert doc["b2bSubscriptions"]["plansUsdMonthly"] == [19, 79, 349]
+            assert doc["cleanroomSandbox"]["header"] == "X-Cleanroom-Sandbox: true"
+            assert "x402_cleanroom_pii_firewall" in doc["cleanroomSandbox"]["tools"]
+            assert doc["contact"] == "founder@mcpmultitool.com"
+            assert len(doc["supportedNetworks"]) >= 1
+

@@ -3441,13 +3441,30 @@ def create_app(
                 ),
                 "auditReceipt": _build_audit_receipt_metadata(base),
                 "partnerProgram": _build_partner_program_metadata(base),
+                "b2bSubscriptions": {
+                    "plansUrl": f"{base}/api/v1/billing/plans",
+                    "subscribeUrl": f"{base}/api/v1/billing/subscribe",
+                    "plansUsdMonthly": [19, 79, 349],
+                    "header": "Authorization: Bearer agz_live_...",
+                },
+                "cleanroomSandbox": {
+                    "header": "X-Cleanroom-Sandbox: true",
+                    "dailyLimitPerIp": max(0, int(os.getenv("X402_SANDBOX_DAILY_LIMIT", "10"))),
+                    "maxBodyBytes": int(os.getenv("X402_SANDBOX_MAX_BODY_BYTES", "2048")),
+                    "tools": sorted(X402PaymentMiddleware._SANDBOX_ALLOWED_TOOLS),
+                },
+                "contact": "founder@mcpmultitool.com",
                 "discoveryEndpoints": {
                     "landing": f"{base}/",
                     "restIndex": f"{base}/api/v1",
                     "openApi": f"{base}/openapi.json",
                     "mcp": f"{base}{active_x402.mcp_path}",
+                    "oauthProtectedResource": f"{base}/.well-known/oauth-protected-resource/mcp",
                     "agentCard": f"{base}/.well-known/agent-card.json",
                     "blindX402": f"{base}/.well-known/blind-x402.json",
+                    "billingPlans": f"{base}/api/v1/billing/plans",
+                    "verifyReceipt": f"{base}/verify",
+                    "shield": f"{base}/shield",
                     "ucp": f"{base}/.well-known/ucp",
                     "erc8004": f"{base}/.well-known/erc-8004.json",
                     "llmsTxt": f"{base}/llms.txt",
@@ -3488,11 +3505,32 @@ def create_app(
                 "apiVersion": "v1",
                 "x402Version": 2,
                 "network": active_x402.network,
+                "supportedNetworks": (
+                    [active_x402.network, active_x402.solana_network]
+                    if active_x402.solana_ready
+                    else [active_x402.network]
+                ),
                 "asset": active_x402.asset,
                 "payTo": active_x402.pay_to,
                 "facilitatorUrl": active_x402.facilitator_url,
                 "eip712Domain": {"name": eip_name, "version": eip_version},
                 "settlementPolicy": "verify_before_compute_settle_only_on_deterministic_pass",
+                "auditReceiptHeader": "X-Swarm-Audit-Receipt",
+                "verifyUrl": f"{base}/verify",
+                "blindX402Discovery": f"{base}/.well-known/blind-x402.json",
+                "b2bSubscriptions": {
+                    "plansUrl": f"{base}/api/v1/billing/plans",
+                    "subscribeUrl": f"{base}/api/v1/billing/subscribe",
+                    "plansUsdMonthly": [19, 79, 349],
+                    "header": "Authorization: Bearer agz_live_...",
+                },
+                "cleanroomSandbox": {
+                    "header": "X-Cleanroom-Sandbox: true",
+                    "dailyLimitPerIp": max(0, int(os.getenv("X402_SANDBOX_DAILY_LIMIT", "10"))),
+                    "maxBodyBytes": int(os.getenv("X402_SANDBOX_MAX_BODY_BYTES", "2048")),
+                    "tools": sorted(X402PaymentMiddleware._SANDBOX_ALLOWED_TOOLS),
+                },
+                "contact": "founder@mcpmultitool.com",
                 "openApiUrl": f"{base}/openapi.json",
                 "mcpEndpoint": f"{base}{active_x402.mcp_path}",
                 "toolCount": len(items),
@@ -3775,6 +3813,12 @@ def create_app(
         base = active_x402.public_base_url
         active_specs = active_registry.list_active()
         net_label = _network_display_label(active_x402.network)
+        supported_nets = (
+            [active_x402.network, active_x402.solana_network]
+            if active_x402.solana_ready
+            else [active_x402.network]
+        )
+        rails_label = f"{net_label} + Solana Mainnet" if active_x402.solana_ready else net_label
         payload: dict[str, Any] = {
             "version": 1,
             "x402Version": 2,
@@ -3794,16 +3838,24 @@ def create_app(
                 for spec in active_specs
             ],
             "instructions": (
-                f"Live Base Mainnet on-chain intel, crypto & DeFi TVL briefs, x402 security audit, multi-source web/code/research search, "
-                f"and deterministic Draft 2020-12 extraction & guardrails on {net_label} via x402 v2 USDC. "
+                f"Zero-Retention Privacy Cleanroom (from $0.005/call; free keyless preview via 'X-Cleanroom-Sandbox: true'), "
+                f"Anti-RE Shield ({base}/shield), Neutral A2A Trust Oracles, live on-chain/crypto/research intel, and "
+                f"deterministic Draft 2020-12 extraction & guardrails on {rails_label} via x402 v2 USDC. "
                 "Send POST /api/v1/<tool_name> with application/json body; payment settles strictly AFTER "
-                "deterministic verification passes (HTTP 422 = 0 atomic USDC debited). "
-                f"Full rich MCP+REST manifest: {base}/.well-known/x402.json | OpenAPI 3.1: {base}/openapi.json"
+                "deterministic verification passes (HTTP 422 = 0 atomic USDC debited), emitting offline-verifiable ES256 audit receipts. "
+                f"Monthly B2B API keys ($19-$349/mo): {base}/api/v1/billing/plans | Blind-x402: {base}/.well-known/blind-x402.json | "
+                f"Full MCP+REST manifest: {base}/.well-known/x402.json | OpenAPI 3.1: {base}/openapi.json"
             ),
             "manifestUrl": f"{base}/.well-known/x402.json",
             "openApiUrl": f"{base}/openapi.json",
             "mcpEndpoint": f"{base}{active_x402.mcp_path}",
+            "billingPlansUrl": f"{base}/api/v1/billing/plans",
+            "blindX402Discovery": f"{base}/.well-known/blind-x402.json",
+            "verifyReceiptUrl": f"{base}/verify",
+            "cleanroomSandboxHeader": "X-Cleanroom-Sandbox: true",
+            "contact": "founder@mcpmultitool.com",
             "network": active_x402.network,
+            "supportedNetworks": supported_nets,
             "asset": active_x402.asset,
             "payTo": active_x402.pay_to,
         }
