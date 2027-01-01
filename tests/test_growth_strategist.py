@@ -824,3 +824,79 @@ def test_growth_strategist_exposes_all_tools_and_zero_settlement_quotes(tmp_path
     assert zero_quoted[0]["challenges_402"] == 11
     assert zero_quoted[0]["settled_calls"] == 0
 
+
+def test_briefing_filters_stale_noise_while_preserving_real_opportunities(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Briefing suppresses readiness_probe/no_such_tool, already-900s cache TTL, and ancient 1-off failures while surfacing real unmet demand and zero-settlement high-quote tools."""
+    db_path = tmp_path / "brief_hygiene.db"
+    ledger = SwarmLedger(db_path)
+    ledger.register_worker("tier1-ollama-primary", "qwen2.5:3b", initial_balance_atomic=50_000)
+    now_ts = 1_800_000_000
+    buyer = "0x1111111111111111111111111111111111111111"
+
+    # 10 settled sales on winning tool so settled_total >= 10
+    for idx in range(10):
+        ledger.record_settlement(
+            tx_id=f"win-tx-{idx}",
+            tool_name="summarize_structured_json",
+            worker_id="tier1-ollama-primary",
+            amount_atomic=6000,
+            compute_cost_atomic=100,
+            payer=buyer,
+            timestamp=now_ts - 3600 + idx,
+        )
+    # 100+ quotes on zero-settlement tool + 20 quotes on winner
+    for idx in range(105):
+        ledger.record_demand_signal("rest_402_challenge", "x402_cleanroom_pii_firewall", now=now_ts - 1000 + idx)
+    for idx in range(20):
+        ledger.record_demand_signal("rest_402_challenge", "summarize_structured_json", now=now_ts - 1000 + idx)
+
+    # Ancient 1-off failure (>48h ago, count=1) + synthetic readiness probe
+    ledger.record_failure(
+        tx_id="old-fail-1",
+        tool_name="compress_fact_preserving",
+        worker_id="tier1-ollama-primary",
+        error_hash="ancient_oneoff_hash_001",
+        compute_cost_atomic=100,
+        payer=buyer,
+        timestamp=now_ts - 200_000,
+    )
+    ledger.record_demand_signal("mcp_unmet", "nagent_readiness_probe_no_such_tool", now=now_ts - 50)
+    ledger.record_demand_signal("mcp_unmet", "nagent_readiness_probe_no_such_tool", now=now_ts - 40)
+
+    monkeypatch.setenv("RESULT_CACHE_TTL_SECONDS", "900")
+    brief = GrowthStrategist(db_path=db_path, use_llm_note=False).generate_brief(persist=False, now=now_ts)
+    owner_by_id = {s.suggestion_id: s for s in brief.owner_suggestions}
+    ai_ids = {s.suggestion_id for s in brief.ai_team_suggestions}
+    leadership_ids = {s.suggestion_id for s in brief.market_leadership_suggestions}
+
+    # 1. Targets zero-settlement high-quote tool instead of discounting top-grossing winner
+    assert "owner-402-funnel-conversion" in owner_by_id
+    assert "x402_cleanroom_pii_firewall" in owner_by_id["owner-402-funnel-conversion"].title
+    # 2. Already at 900s -> no stale 300s->900s cache TTL nag
+    assert "owner-cache-margin-boost" not in owner_by_id
+    # 3. Single ancient 1-off failure (0 in 24h, count=1) -> no stale P0 error nag
+    assert "ai-team-eliminate-zero-debit-clusters" not in ai_ids
+    # 4. Synthetic readiness_probe/no_such_tool filtered out
+    assert "leadership-unmet-mcp-tool-demand" not in leadership_ids
+
+    # 5. Real unmet tool demand STILL fires immediately!
+    ledger.record_demand_signal("mcp_unmet", "pdf_contract_extractor", now=now_ts - 30)
+    ledger.record_demand_signal("mcp_unmet", "pdf_contract_extractor", now=now_ts - 20)
+    # 6. Fresh 24h failure STILL fires P0 immediately!
+    ledger.record_failure(
+        tx_id="fresh-fail-1",
+        tool_name="extract_table_json",
+        worker_id="tier1-ollama-primary",
+        error_hash="fresh_err_hash_002",
+        compute_cost_atomic=100,
+        payer=buyer,
+        timestamp=now_ts - 60,
+    )
+    brief2 = GrowthStrategist(db_path=db_path, use_llm_note=False).generate_brief(persist=False, now=now_ts)
+    assert any(
+        s.suggestion_id == "leadership-unmet-mcp-tool-demand" and "pdf_contract_extractor" in s.title
+        for s in brief2.market_leadership_suggestions
+    )
+    assert any(s.suggestion_id == "ai-team-eliminate-zero-debit-clusters" for s in brief2.ai_team_suggestions)

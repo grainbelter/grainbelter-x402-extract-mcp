@@ -62,6 +62,10 @@ DEFAULT_PARTNER_RECRUITING_MIN_24H_GROSS_ATOMIC = 1_000_000  # $1.00/day consist
 _SYNTHETIC_PROBE_TOKENS: tuple[str, ...] = (
     "auth_probe",
     "nonexistent",
+    "no_such_tool",
+    "readiness_probe",
+    "invalid_tool",
+    "fake_tool",
     "healthcheck",
     "health_check",
     "smoke_test",
@@ -875,12 +879,17 @@ def _build_stakeholder_suggestions(
 
     settled_total = int(m["settled_total"])
     settled_24h = int(m["settled_24h"])
+    failed_24h = int(m.get("failed_24h", 0))
     gross_total = int(m["gross_total_atomic"])
     gross_24h = int(m["gross_24h_atomic"])
     owner_unswept = int(m["treasury"]["owner_sweep_atomic"])
     reserve_atomic = int(m["treasury"]["swarm_reserve_atomic"])
     funded_cycles = int(m["treasury"]["funded_evolution_cycles"])
     cache_rate = float(m["cache_hit_rate"])
+    try:
+        current_cache_ttl = int(os.getenv("RESULT_CACHE_TTL_SECONDS", "300"))
+    except ValueError:
+        current_cache_ttl = 300
     t1_rate = float(m["tier1_autonomy_rate"])
     frozen_w = int(m["workers"]["frozen"])
     active_w = int(m["workers"]["active"])
@@ -895,14 +904,49 @@ def _build_stakeholder_suggestions(
     # ------------------------------------------------------------------
     # 1. OWNER REWARDS ("myself" -> 10% owner_sweep cold-wallet USDC)
     # ------------------------------------------------------------------
-    low_conv_tools = [
-        t
-        for t in tools
-        if int(t["challenges_402"]) >= 10
-        and int(t["settled_calls"]) >= 1
-        and float(t["conversion_rate"]) < 0.25
-    ]
-    if low_conv_tools:
+    zero_settle_high_quote = sorted(
+        [
+            t
+            for t in tools
+            if settled_total >= 10
+            and int(t["challenges_402"]) >= 100
+            and int(t["settled_calls"]) == 0
+        ],
+        key=lambda t: (-int(t["challenges_402"]), str(t["tool_name"])),
+    )
+    low_conv_tools = sorted(
+        [
+            t
+            for t in tools
+            if int(t["challenges_402"]) >= 10
+            and int(t["settled_calls"]) >= 1
+            and float(t["conversion_rate"]) < 0.25
+        ],
+        key=lambda t: (float(t["conversion_rate"]), -int(t["challenges_402"])),
+    )
+    if zero_settle_high_quote:
+        top_zs = zero_settle_high_quote[0]
+        owner_list.append(
+            GrowthSuggestion(
+                suggestion_id="owner-402-funnel-conversion",
+                priority="P0",
+                pillar="owner",
+                stakeholders_benefited=("owner", "ai_team", "human_partners", "ai_partners"),
+                title=f"Unlock First 402->Paid Conversion on Zero-Settlement Tool '{top_zs['tool_name']}'",
+                evidence=(
+                    f"Tool '{top_zs['tool_name']}' issued {top_zs['challenges_402']} HTTP 402 challenges "
+                    f"with 0 organic settlements across {settled_total} total catalog sales."
+                ),
+                recommended_action=(
+                    f"Audit Bazaar input schema, sandbox preview discoverability, and intro pricing on "
+                    f"'{top_zs['tool_name']}' to convert waiting high-quote buyers without discounting winning tools."
+                ),
+                expected_reward_impact=(
+                    "Converting even 0.5%-1.0% of zero-settlement high-quote endpoints adds net-new USDC revenue and compounds your 10% Rabby owner_sweep."
+                ),
+            )
+        )
+    elif low_conv_tools:
         top_lc = low_conv_tools[0]
         owner_list.append(
             GrowthSuggestion(
@@ -913,19 +957,19 @@ def _build_stakeholder_suggestions(
                 title=f"Unlock 402->Paid Conversion on '{top_lc['tool_name']}'",
                 evidence=(
                     f"Tool '{top_lc['tool_name']}' issued {top_lc['challenges_402']} HTTP 402 challenges "
-                    f"with {top_lc['settled_calls']} settled payments ({top_lc['conversion_rate'] * 100:.1f}% conversion)."
+                    f"with {top_lc['settled_calls']} settled payments ({top_lc['conversion_rate'] * 100:.2f}% conversion)."
                 ),
                 recommended_action=(
-                    f"Test a 20% introductory atomic USDC price reduction or richer Bazaar input example for "
-                    f"'{top_lc['tool_name']}' in .env to convert probing x402 buyers into repeat payers."
+                    f"Test a richer Bazaar input example, parameter alias coverage, or introductory pricing on "
+                    f"'{top_lc['tool_name']}' to lift its lowest-in-catalog conversion rate."
                 ),
                 expected_reward_impact=(
-                    "Lifting 402 conversion from <25% toward 50%+ directly multiplies gross USDC and your 10% daily Rabby owner_sweep."
+                    "Lifting lagging 402 conversion directly multiplies gross USDC and your 10% daily Rabby owner_sweep."
                 ),
             )
         )
 
-    if settled_total > 0 and cache_rate < 0.20:
+    if settled_total > 0 and cache_rate < 0.20 and current_cache_ttl < 900:
         owner_list.append(
             GrowthSuggestion(
                 suggestion_id="owner-cache-margin-boost",
@@ -935,10 +979,10 @@ def _build_stakeholder_suggestions(
                 title="Expand P1-2 Verified-Result Cache Hit Rate for ~99% Net Margin Calls",
                 evidence=(
                     f"Current P1-2 cache hit rate is {cache_rate * 100:.1f}% across {settled_total} settled calls "
-                    f"(gross {_fmt_usdc(gross_total)})."
+                    f"(gross {_fmt_usdc(gross_total)}, RESULT_CACHE_TTL_SECONDS={current_cache_ttl}s)."
                 ),
                 recommended_action=(
-                    "Increase RESULT_CACHE_TTL_SECONDS from 300s to 900s for deterministic/static URL schemas so "
+                    f"Increase RESULT_CACHE_TTL_SECONDS from {current_cache_ttl}s to 900s for deterministic/static URL schemas so "
                     "repeat agent queries settle instantly at zero LLM compute cost."
                 ),
                 expected_reward_impact=(
@@ -993,10 +1037,12 @@ def _build_stakeholder_suggestions(
     # ------------------------------------------------------------------
     # 2. THE A.I. TEAM REWARDS (60% operating_reinvestment + 30% swarm_reserve)
     # ------------------------------------------------------------------
-    if frozen_w > 0 or top_errors:
+    recurring_errors = [e for e in top_errors if int(e.get("count", 0)) >= 3]
+    if frozen_w > 0 or failed_24h > 0 or recurring_errors:
+        primary_err = recurring_errors[0] if recurring_errors else (top_errors[0] if top_errors else None)
         err_summary = (
-            f"top error_hash '{top_errors[0]['error_hash'][:16]}' ({top_errors[0]['count']} zero-debit failures on {','.join(top_errors[0]['tools'])})"
-            if top_errors
+            f"top error_hash '{primary_err['error_hash'][:16]}' ({primary_err['count']} zero-debit failures on {','.join(primary_err['tools'])}; 24h failures={failed_24h})"
+            if primary_err is not None
             else f"{frozen_w} frozen circuit-breaker worker(s)"
         )
         ai_list.append(
