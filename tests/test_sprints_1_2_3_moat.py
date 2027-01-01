@@ -1495,3 +1495,20 @@ def test_cycle9_rfc9728_mcp_discovery_cleanroom_desc_and_winner_aliases(
         assert r_md.status_code == 200, r_md.text
         assert r_md.json()["verified"] is True
 
+        # 4. Cycle #10: Live POST /mcp tools/list also advertises X-Cleanroom-Sandbox: true on all 5 Cleanroom tools
+        r_tools = client.post(
+            "/mcp",
+            headers={"Host": "ai-agentz.com", "Accept": "application/json, text/event-stream"},
+            json={"jsonrpc": "2.0", "id": 10, "method": "tools/list", "params": {}},
+        )
+        assert r_tools.status_code == 200, r_tools.text
+        mcp_by_name = {t["name"]: t["description"] for t in r_tools.json()["result"]["tools"]}
+        for tool in (
+            "x402_cleanroom_pii_firewall",
+            "x402_private_financial_guardrail",
+            "x402_cleanroom_hipaa_phi_scrubber",
+            "x402_cleanroom_secret_scanner",
+            "x402_cleanroom_contract_risk_audit",
+        ):
+            assert "X-Cleanroom-Sandbox: true" in mcp_by_name[tool], f"Missing sandbox hint in /mcp tools/list for {tool}"
+

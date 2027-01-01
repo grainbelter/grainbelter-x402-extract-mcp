@@ -643,7 +643,7 @@ def create_app(
             name="x402_cleanroom_pii_firewall",
             description=(
                 "Zero-retention cleanroom PII, credential/secret, and prompt-injection redaction firewall. "
-                "Supports Blind-x402 (RFC 9578) anonymous tokens and emits ES256 zero_retention audit receipts."
+                "Free keyless preview via X-Cleanroom-Sandbox: true; supports Blind-x402 (RFC 9578) anonymous tokens and emits ES256 zero_retention audit receipts."
             ),
             annotations=_ann_local,
         )
@@ -667,7 +667,7 @@ def create_app(
             name="x402_private_financial_guardrail",
             description=(
                 "Zero-retention exact-Decimal financial transfer, spend-cap, replay, sanction, and "
-                "counterparty concentration guardrail. Supports Blind-x402 (RFC 9578) anonymous tokens."
+                "counterparty concentration guardrail. Free keyless preview via X-Cleanroom-Sandbox: true; supports Blind-x402 (RFC 9578) anonymous tokens."
             ),
             annotations=_ann_local,
         )
@@ -718,7 +718,7 @@ def create_app(
             name="x402_cleanroom_secret_scanner",
             description=(
                 "Zero-retention DevSecOps & AI agent code/config/prompt secret leak scanner (AWS, OpenAI, "
-                "Anthropic, GitHub, Stripe, PEM, EVM keys, DB URIs, high-entropy tokens)."
+                "Anthropic, GitHub, Stripe, PEM, EVM keys, DB URIs, high-entropy tokens). Free keyless preview via X-Cleanroom-Sandbox: true."
             ),
             annotations=_ann_local,
         )
@@ -737,7 +737,7 @@ def create_app(
             name="x402_cleanroom_contract_risk_audit",
             description=(
                 "Zero-retention confidential legal/NDA/SaaS contract risk clause auditor detecting unlimited "
-                "liability, AI data-training rights, IP assignment, auto-renewal, and missing DPA/caps."
+                "liability, AI data-training rights, IP assignment, auto-renewal, and missing DPA/caps. Free keyless preview via X-Cleanroom-Sandbox: true."
             ),
             annotations=_ann_local,
         )
@@ -3619,6 +3619,10 @@ def create_app(
             ),
             "clean_html_markdown": (("html", ("content", "body")),),
             "summarize_structured_json": (("text", ("content", "input")),),
+            "classify_content_json": (
+                ("categories", ("labels", "classes")),
+                ("text", ("content", "input")),
+            ),
             "web_research_search": (("query", ("q", "search", "topic")),),
         }
         for _canonical_key, _alias_keys in _REST_ALIAS_MAP.get(spec.tool_name, ()):
