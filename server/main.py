@@ -2778,9 +2778,13 @@ def create_app(
                     "solana": active_x402.solana_pay_to if active_x402.solana_ready else None,
                 },
                 "verifiableAuditJwks": f"{base}/.well-known/agent-card.json",
+                "billingPlansUrl": f"{base}/api/v1/billing/plans",
+                "cleanroomSandboxHeader": "X-Cleanroom-Sandbox: true",
+                "contact": "founder@mcpmultitool.com",
                 "activeToolCount": len(active_specs),
                 "paymentBackedExecutionStats": {
-                    "settledCallsTotal": int(summary.get("settled_calls", 0)),
+                    "settledCallsTotal": int(summary.get("settled_transactions", summary.get("settled_calls", 0))),
+                    "confirmedSweepsTotal": int(summary.get("confirmed_sweeps", 0)),
                     "zeroDebitOnFailurePolicy": True,
                     "auditReceiptHeader": "X-Swarm-Audit-Receipt",
                     "hashChainHeader": "X-Swarm-Prev-Receipt",
@@ -4448,26 +4452,53 @@ def create_app(
     async def agents_json(_request: Request) -> JSONResponse:
         base = active_x402.public_base_url
         active_specs = active_registry.list_active()
+        supported_nets = (
+            [active_x402.network, active_x402.solana_network]
+            if active_x402.solana_ready
+            else [active_x402.network]
+        )
         return JSONResponse(
             {
                 "schemaVersion": "1.0",
                 "name": "x402-extract-mcp",
                 "description": (
-                    "Deterministic Draft 2020-12 AI micro-service swarm over direct HTTP REST (/api/v1), "
-                    "stateless MCP (/mcp), and A2A (/a2a) with x402 v2 Zero-Debit-on-Failure settlement."
+                    "Zero-Retention Privacy Cleanroom (from $0.005/call; free keyless preview via X-Cleanroom-Sandbox: true), "
+                    "Anti-RE Shield, Neutral A2A Trust Oracles, and deterministic Draft 2020-12 AI micro-service swarm over "
+                    "direct HTTP REST (/api/v1), stateless MCP (/mcp), and A2A (/a2a) with Base + Solana x402 v2 Zero-Debit-on-Failure "
+                    "settlement and monthly B2B API keys ($19-$349/mo)."
                 ),
                 "baseUrl": base,
                 "openApiUrl": f"{base}/openapi.json",
                 "llmsTxtUrl": f"{base}/llms.txt",
+                "verifyReceiptUrl": f"{base}/verify",
+                "contact": "founder@mcpmultitool.com",
+                "b2bSubscriptions": {
+                    "plansUrl": f"{base}/api/v1/billing/plans",
+                    "subscribeUrl": f"{base}/api/v1/billing/subscribe",
+                    "plansUsdMonthly": [19, 79, 349],
+                    "header": "Authorization: Bearer agz_live_...",
+                },
+                "cleanroomSandbox": {
+                    "header": "X-Cleanroom-Sandbox: true",
+                    "dailyLimitPerIp": max(0, int(os.getenv("X402_SANDBOX_DAILY_LIMIT", "10"))),
+                    "maxBodyBytes": int(os.getenv("X402_SANDBOX_MAX_BODY_BYTES", "2048")),
+                    "tools": sorted(X402PaymentMiddleware._SANDBOX_ALLOWED_TOOLS),
+                },
                 "protocols": {
                     "rest": {"index": f"{base}/api/v1", "openApi": f"{base}/openapi.json"},
-                    "mcp": {"endpoint": f"{base}{active_x402.mcp_path}", "transport": "streamable-http"},
+                    "mcp": {
+                        "endpoint": f"{base}{active_x402.mcp_path}",
+                        "transport": "streamable-http",
+                        "oauthProtectedResource": f"{base}/.well-known/oauth-protected-resource/mcp",
+                    },
                     "a2a": {"endpoint": f"{base}/a2a", "agentCard": f"{base}/.well-known/agent.json"},
                     "x402": {
                         "version": 2,
                         "discovery": f"{base}/.well-known/x402",
                         "manifest": f"{base}/.well-known/x402.json",
+                        "blindX402": f"{base}/.well-known/blind-x402.json",
                         "network": active_x402.network,
+                        "supportedNetworks": supported_nets,
                         "asset": active_x402.asset,
                         "payTo": active_x402.pay_to,
                         "settlementPolicy": "verify_before_compute_settle_only_on_deterministic_pass",
@@ -4492,21 +4523,28 @@ def create_app(
     async def glama_manifest(_request: Request) -> JSONResponse:
         base = active_x402.public_base_url
         net_label = _network_display_label(active_x402.network)
+        rails_label = f"{net_label} + Solana Mainnet" if active_x402.solana_ready else net_label
         return JSONResponse(
             {
                 "$schema": "https://glama.ai/mcp/schemas/connector.json",
                 "name": "x402-extract-mcp",
                 "description": (
-                    "Deterministic Draft 2020-12 structured extraction, schema validation, checkout guardrails, "
-                    f"and prompt-injection firewall over stateless MCP & HTTP REST with x402 v2 {net_label} settlement."
+                    "Zero-Retention Privacy Cleanroom (PII/HIPAA/Secrets/Finance/Contracts; free keyless preview via "
+                    "X-Cleanroom-Sandbox: true), Anti-RE Shield, Neutral A2A Trust Oracles, and deterministic Draft 2020-12 "
+                    f"extraction & guardrails over stateless MCP & HTTP REST with {rails_label} x402 v2 settlement and $19-$349/mo B2B API keys."
                 ),
                 "maintainers": ["grainbelter"],
+                "contact": "founder@mcpmultitool.com",
                 "endpoints": {
                     "mcp": f"{base}{active_x402.mcp_path}",
+                    "oauthProtectedResource": f"{base}/.well-known/oauth-protected-resource/mcp",
                     "rest": f"{base}/api/v1",
                     "openApi": f"{base}/openapi.json",
+                    "billingPlans": f"{base}/api/v1/billing/plans",
                     "x402": f"{base}/.well-known/x402",
                     "x402Manifest": f"{base}/.well-known/x402.json",
+                    "blindX402": f"{base}/.well-known/blind-x402.json",
+                    "verifyReceipt": f"{base}/verify",
                 },
             }
         )
@@ -4747,6 +4785,7 @@ def create_app(
             f"{base}/shield",
             f"{base}/verify",
             f"{base}/api/v1",
+            f"{base}/api/v1/billing/plans",
             f"{base}/openapi.json",
             f"{base}/llms.txt",
             f"{base}/agents.json",
@@ -4755,6 +4794,8 @@ def create_app(
             f"{base}/.well-known/x402.json",
             f"{base}/.well-known/paycheck.json",
             f"{base}/.well-known/mcp.json",
+            f"{base}/.well-known/oauth-protected-resource/mcp",
+            f"{base}/.well-known/security.txt",
             f"{base}/.well-known/agent.json",
             f"{base}/.well-known/agent-card.json",
             f"{base}/.well-known/ucp",

@@ -1527,3 +1527,31 @@ def test_cycle9_rfc9728_mcp_discovery_cleanroom_desc_and_winner_aliases(
             assert doc["contact"] == "founder@mcpmultitool.com"
             assert len(doc["supportedNetworks"]) >= 1
 
+        # 6. Cycle #12: /.well-known/erc-8004.json reports real non-zero settledCallsTotal (not 0!), plus /agents.json, glama.json & sitemap.xml
+        ledger.register_worker("tier1-erc8004-test", "qwen2.5:3b", initial_balance_atomic=10_000)
+        ledger.record_settlement(
+            tx_id="0xerc8004-settled-1",
+            tool_name="validate_json_schema",
+            worker_id="tier1-erc8004-test",
+            payer="0x2222222222222222222222222222222222222222",
+            amount_atomic=1000,
+        )
+        erc = client.get("/.well-known/erc-8004.json").json()
+        assert erc["paymentBackedExecutionStats"]["settledCallsTotal"] >= 1
+        assert erc["contact"] == "founder@mcpmultitool.com"
+        assert erc["billingPlansUrl"].endswith("/api/v1/billing/plans")
+
+        ag = client.get("/agents.json").json()
+        assert ag["b2bSubscriptions"]["plansUsdMonthly"] == [19, 79, 349]
+        assert ag["cleanroomSandbox"]["header"] == "X-Cleanroom-Sandbox: true"
+        assert ag["contact"] == "founder@mcpmultitool.com"
+
+        gl = client.get("/.well-known/glama.json").json()
+        assert gl["contact"] == "founder@mcpmultitool.com"
+        assert gl["endpoints"]["billingPlans"].endswith("/api/v1/billing/plans")
+
+        sm = client.get("/sitemap.xml").text
+        assert "/api/v1/billing/plans" in sm
+        assert "/.well-known/oauth-protected-resource/mcp" in sm
+        assert "/.well-known/security.txt" in sm
+
