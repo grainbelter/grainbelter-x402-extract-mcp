@@ -674,3 +674,28 @@ def test_unpaid_root_post_404_scanner_auto_triages_l1(tmp_path: Path) -> None:
         )
         assert d_paid.tier == "L3_ESCALATE"
         assert d_paid.escalation_level == "L3_ANTIGRAVITY"
+
+        # Low-volume (<5x) unpaid HTTP 499 client-closed-request probe -> L1 auto-triage
+        d_499_low = agent.evaluate_and_repair(
+            fingerprint="caddy_http_error:POST /api/v1/*:499",
+            kind="PROBLEM",
+            severity="HIGH",
+            evidence="Caddy access log recorded 4 response(s) with HTTP 499 on `POST /api/v1/*` (paid_attempt=False, sample User-Agent='SettledProbe/0.1').",
+            repair_history={},
+            now=1_900_000_320,
+        )
+        assert d_499_low.tier == "L1_AUTO"
+        assert d_499_low.auto_fixed is True
+
+        # High-volume (>=5x) HTTP 499 spike still escalates to L3 (could signal latency/timeout)
+        d_499_spike = agent.evaluate_and_repair(
+            fingerprint="caddy_http_error:POST /api/v1/*:499",
+            kind="PROBLEM",
+            severity="HIGH",
+            evidence="Caddy access log recorded 6 response(s) with HTTP 499 on `POST /api/v1/*` (paid_attempt=False, sample User-Agent='SettledProbe/0.1').",
+            repair_history={},
+            now=1_900_000_325,
+        )
+        assert d_499_spike.tier == "L3_ESCALATE"
+        assert d_499_spike.escalation_level == "L3_ANTIGRAVITY"
+

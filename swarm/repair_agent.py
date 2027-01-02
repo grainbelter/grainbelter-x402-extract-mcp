@@ -890,7 +890,7 @@ class AutonomousRepairAgent:
             and "mozilla/5.0" in ev_lower
             and any(tok in ev_lower for tok in ("firefox/", "chrome/", "safari/", "gecko/"))
         )
-        if (status_code in (400, 404, 405) and "paid_attempt=false" in ev_lower) or is_single_get_api_404:
+        if (status_code in (400, 404, 405, 499) and "paid_attempt=false" in ev_lower) or is_single_get_api_404:
             is_root_get_404 = status_code == 404 and fingerprint.endswith(":GET /:404")
             is_root_post_scanner_404 = (
                 status_code == 404
